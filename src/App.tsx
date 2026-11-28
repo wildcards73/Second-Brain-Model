@@ -1,0 +1,2642 @@
+import React, { useState, useEffect, useCallback, useRef } from 'react';
+import {
+  Brain,
+  Eraser,
+  FlaskConical,
+  Maximize2,
+  Minimize2,
+  RotateCcw,
+} from 'lucide-react';
+import {
+  createBlankBrainState,
+  DEFAULT_AI_PROVIDERS,
+  INITIAL_BRAIN_STATE,
+} from './data/initialBrainData';
+import {
+  ActivityEvent,
+  AiProvider,
+  BackendProviderId,
+  BrainAgent,
+  BrainInsight,
+  BrainNode,
+  BrainProject,
+  BrainScanCluster,
+  BrainState,
+  CenterTab,
+  ConnectedFolder,
+  GeminiQueryResult,
+  LifeDomain,
+  MapViewMode,
+  NodeSnapshot,
+  ProviderStatusItem,
+  UserProfile,
+  VaultDocSummary,
+  VaultStatusInfo,
+  WorkspaceMode,
+} from './types/brain';
+import { TopHeader } from './components/TopHeader';
+import { LeftSidebar } from './components/LeftSidebar';
+import { RightSidebar } from './components/RightSidebar';
+import { KnowledgeMapCanvas } from './components/KnowledgeMapCanvas';
+import { CenterSubViews } from './components/CenterSubViews';
+import { BottomCenterStrip } from './components/BottomCenterStrip';
+import { NodeInspectorModal } from './components/NodeInspectorModal';
+import { ActionModals, ActiveModalType } from './components/ActionModals';
+import { IngestCommitItem } from './components/FileIngestModal';
+import { FolderCommitPayload } from './components/FolderConnectModal';
+import {
+  LiveAiChatWidget,
+  type LiveChatWidgetMode,
+} from './components/LiveAiChatWidget';
+import { deleteStoredFileCopy } from './utils/fileStorage';
+import {
+  mapBackendToRouterProviderId,
+  resolveBackendIdFromRouterProvider,
+  resolveRouterProviderToBackend,
+  type SelectedBackendTarget,
+} from './utils/aiProviderSync';
+import {
+  appendShiftedExcerptToText,
+  stripExcerptFromText,
+} from './utils/nodeContentShift';
+
+const LEGACY_STORAGE_KEY = 'second-brain-os-v1';
+const WORKSPACE_MODE_KEY = 'second-brain-os-workspace-mode-v1';
+const MY_BRAIN_STORAGE_KEY = 'second-brain-os-mybrain-v1';
+const SIMULATION_STORAGE_KEY = 'second-brain-os-simulation-v1';
+
+function getStorageKeyForMode(mode: WorkspaceMode): string {
+  return mode === 'simulation' ? SIMULATION_STORAGE_KEY : MY_BRAIN_STORAGE_KEY;
+}
+
+function loadInitialWorkspaceMode(): WorkspaceMode {
+  try {
+    const saved = localStorage.getItem(WORKSPACE_MODE_KEY);
+    if (saved === 'simulation' || saved === 'my-brain') {
+      return saved;
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return 'my-brain';
+}
+
+function loadBrainForMode(mode: WorkspaceMode): BrainState {
+  try {
+    const primaryKey = getStorageKeyForMode(mode);
+    const raw = localStorage.getItem(primaryKey);
+    if (raw) {
+      const parsed = JSON.parse(raw) as BrainState;
+      if (parsed && Array.isArray(parsed.nodes) && parsed.profile) {
+        return parsed;
+      }
+    }
+    if (mode === 'simulation') {
+      const legacyRaw = localStorage.getItem(LEGACY_STORAGE_KEY);
+      if (legacyRaw) {
+        const legacyParsed = JSON.parse(legacyRaw) as BrainState;
+        if (legacyParsed && Array.isArray(legacyParsed.nodes) && legacyParsed.profile) {
+          localStorage.setItem(SIMULATION_STORAGE_KEY, legacyRaw);
+          return legacyParsed;
+        }
+      }
+      return INITIAL_BRAIN_STATE;
+    }
+  } catch {
+    // Fallback below
+  }
+  return mode === 'simulation' ? INITIAL_BRAIN_STATE : createBlankBrainState();
+}
+
+function getCurrentTimeLabel(): string {
+  return new Date().toLocaleTimeString('en-US', {
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  });
+}
+
+export default function App() {
+  const [workspaceMode, setWorkspaceMode] = useState<WorkspaceMode>(loadInitialWorkspaceMode);
+  const [brain, setBrain] = useState<BrainState>(() => loadBrainForMode(loadInitialWorkspaceMode()));
+  const [confirmingBlankStart, setConfirmingBlankStart] = useState(false);
+  const [isSwitchingWorkspace, setIsSwitchingWorkspace] = useState(false);
+  const initialVaultSyncedRef = useRef(false);
+  const [centerTab, setCenterTab] = useState<CenterTab>('knowledge-map');
+  const [mapViewMode, setMapViewMode] = useState<MapViewMode>('graph');
+  const [isCenterExpanded, setIsCenterExpanded] = useState(false);
+  const [focusMode, setFocusMode] = useState(true);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [selectedDomainFilter, setSelectedDomainFilter] = useState<string | null>(null);
+  const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
+  const [isQueryingAI, setIsQueryingAI] = useState(false);
+  const [isSyncingSources, setIsSyncingSources] = useState(false);
+  const [activeModal, setActiveModal] = useState<ActiveModalType>(null);
+
+  // Local Vault & Two-Way Knowledge Map Sync state
+  const [vaultStatus, setVaultStatus] = useState<VaultStatusInfo | null>(null);
+  const [recentVaultDocs, setRecentVaultDocs] = useState<VaultDocSummary[]>([]);
+  const [openVaultPath, setOpenVaultPath] = useState<string | null>(null);
+  const [backendStatuses, setBackendStatuses] = useState<ProviderStatusItem[]>([]);
+  const [preferredModelsByProvider, setPreferredModelsByProvider] = useState<
+    Partial<Record<BackendProviderId, string>>
+  >({});
+  const [quickNoteFocusTrigger, setQuickNoteFocusTrigger] = useState(0);
+  const [sampleBannerDismissed, setSampleBannerDismissed] = useState(false);
+  const [liveChatOpen, setLiveChatOpen] = useState(false);
+  const [liveChatMode, setLiveChatMode] = useState<LiveChatWidgetMode>('chat');
+
+  const loadBackendProviders = useCallback(async () => {
+    try {
+      const res = await fetch('/api/providers/status');
+      if (!res.ok) return;
+      const data = (await res.json()) as {
+        providers: ProviderStatusItem[];
+        customConfig?: { baseUrl: string; modelId: string };
+      };
+      setBackendStatuses(data.providers);
+      setPreferredModelsByProvider((prev) => {
+        const next: Partial<Record<BackendProviderId, string>> = { ...prev };
+        for (const p of data.providers) {
+          if (!next[p.id] && p.models[0]?.id) {
+            next[p.id] = p.models[0].id;
+          }
+        }
+        if (data.customConfig?.modelId && !next.custom) {
+          next.custom = data.customConfig.modelId;
+        }
+        return next;
+      });
+      if (data.customConfig?.baseUrl) {
+        setBrain((prev) =>
+          prev.activeCustomBaseUrl === data.customConfig?.baseUrl
+            ? prev
+            : { ...prev, activeCustomBaseUrl: data.customConfig?.baseUrl }
+        );
+      }
+    } catch {
+      // Ignore transient offline probe error
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadBackendProviders();
+  }, [loadBackendProviders]);
+
+  const syncVaultToMap = useCallback(async () => {
+    try {
+      const res = await fetch('/api/vault/status');
+      if (!res.ok) return;
+      const data = (await res.json()) as {
+        status: VaultStatusInfo;
+        docs: VaultDocSummary[];
+      };
+      setVaultStatus(data.status);
+      setRecentVaultDocs(data.docs.slice(0, 8));
+
+      setBrain((prev) => {
+        const preservedNodes = prev.nodes.filter((n) => n.ingestionMode !== 'vault-sync');
+        const byPath = new Map<string, BrainNode>();
+        preservedNodes.forEach((n) => {
+          if (n.vaultRelativePath) byPath.set(n.vaultRelativePath, n);
+        });
+
+        const nextVaultNodes: BrainNode[] = data.docs
+          .filter((d) => !byPath.has(d.relativePath) && d.searchable)
+          .slice(0, 32)
+          .map((d, idx) => {
+            const hub = preservedNodes.find(
+              (n) => n.kind === 'hub' && n.domainId === d.domainId
+            );
+            const anchorX = hub ? hub.x : 0;
+            const anchorY = hub ? hub.y : 0;
+            const angle = ((idx + 1) / Math.max(data.docs.length, 1)) * Math.PI * 2;
+            const radius = 92 + (idx % 3) * 26;
+            const x = Math.round(Math.max(-410, Math.min(410, anchorX + Math.cos(angle) * radius)));
+            const y = Math.round(Math.max(-290, Math.min(290, anchorY + Math.sin(angle) * radius)));
+            return {
+              id: `vault-${d.id}`,
+              title: d.title,
+              domainId: prev.domains.some((dom) => dom.id === d.domainId)
+                ? d.domainId
+                : prev.domains[0]?.id || 'projects',
+              kind: 'satellite' as const,
+              summary: d.summary || `Markdown note in ${d.folder}`,
+              content: `Vault file: ${d.relativePath}`,
+              tags: d.tags.length ? d.tags : ['vault'],
+              x,
+              y,
+              links: hub ? [hub.id] : ['you'],
+              updatedAt: new Date(d.updatedAt).toLocaleDateString(),
+              importance: 7,
+              status: 'active' as const,
+              ingestionMode: 'vault-sync' as const,
+              vaultRelativePath: d.relativePath,
+              locationTag: `vault:${d.relativePath}`,
+            };
+          });
+
+        return {
+          ...prev,
+          nodes: [...preservedNodes, ...nextVaultNodes],
+        };
+      });
+    } catch {
+      // ignore initial boot probe errors
+    }
+  }, []);
+
+  useEffect(() => {
+    if (initialVaultSyncedRef.current) return;
+    initialVaultSyncedRef.current = true;
+    const initWorkspaceVault = async () => {
+      try {
+        await fetch(workspaceMode === 'simulation' ? '/api/vault/sample' : '/api/vault/blank', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ reset: false }),
+        });
+      } catch {
+        // ignore transient boot error
+      }
+      await syncVaultToMap();
+    };
+    void initWorkspaceVault();
+  }, [syncVaultToMap, workspaceMode]);
+
+  useEffect(() => {
+    const onGlobalKey = (e: KeyboardEvent) => {
+      if ((e.ctrlKey && e.shiftKey && e.key.toLowerCase() === 'n') || (e.altKey && e.key.toLowerCase() === 'n')) {
+        e.preventDefault();
+        setCenterTab('knowledge-map');
+        setQuickNoteFocusTrigger((c) => c + 1);
+      } else if (e.ctrlKey && e.key === '/') {
+        e.preventDefault();
+        setLiveChatOpen((prev) => !prev);
+      }
+    };
+    window.addEventListener('keydown', onGlobalKey);
+    return () => window.removeEventListener('keydown', onGlobalKey);
+  }, []);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(getStorageKeyForMode(workspaceMode), JSON.stringify(brain));
+      localStorage.setItem(WORKSPACE_MODE_KEY, workspaceMode);
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [brain, workspaceMode]);
+
+  const handleSwitchWorkspaceMode = useCallback(
+    async (nextMode: WorkspaceMode) => {
+      if (nextMode === workspaceMode || isSwitchingWorkspace) return;
+      setIsSwitchingWorkspace(true);
+      setConfirmingBlankStart(false);
+
+      try {
+        localStorage.setItem(getStorageKeyForMode(workspaceMode), JSON.stringify(brain));
+        localStorage.setItem(WORKSPACE_MODE_KEY, nextMode);
+      } catch {
+        // ignore
+      }
+
+      const loadedTarget = loadBrainForMode(nextMode);
+      const nextState: BrainState = {
+        ...loadedTarget,
+        aiProviders: brain.aiProviders?.length ? brain.aiProviders : loadedTarget.aiProviders,
+        activeProviderId: brain.activeProviderId ?? loadedTarget.activeProviderId,
+        activeBackendProviderId:
+          brain.activeBackendProviderId ?? loadedTarget.activeBackendProviderId,
+        activeBackendModelId: brain.activeBackendModelId ?? loadedTarget.activeBackendModelId,
+        activeCustomBaseUrl: brain.activeCustomBaseUrl ?? loadedTarget.activeCustomBaseUrl,
+      };
+
+      setWorkspaceMode(nextMode);
+      setBrain(nextState);
+      setSelectedDomainFilter(null);
+      setSelectedNodeId(null);
+      setOpenVaultPath(null);
+
+      try {
+        await fetch(nextMode === 'simulation' ? '/api/vault/sample' : '/api/vault/blank', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ reset: false }),
+        });
+      } catch {
+        // ignore offline errors
+      }
+      await syncVaultToMap();
+      setIsSwitchingWorkspace(false);
+    },
+    [brain, isSwitchingWorkspace, syncVaultToMap, workspaceMode]
+  );
+
+  const hasMyBrainContent =
+    workspaceMode === 'my-brain' &&
+    (brain.nodes.some((n) => n.kind !== 'core') ||
+      brain.domains.length > 0 ||
+      brain.projects.length > 0 ||
+      brain.objectives.length > 0 ||
+      brain.agents.length > 0);
+
+  const handleBlankStart = useCallback(
+    async (skipConfirm = false) => {
+      if (!skipConfirm && hasMyBrainContent) {
+        setConfirmingBlankStart(true);
+        return;
+      }
+
+      setConfirmingBlankStart(false);
+      setIsSwitchingWorkspace(true);
+
+      // Save simulation edits before switching away if currently in Simulation
+      if (workspaceMode === 'simulation') {
+        try {
+          localStorage.setItem(SIMULATION_STORAGE_KEY, JSON.stringify(brain));
+        } catch {
+          // ignore
+        }
+      }
+
+      const blank = createBlankBrainState({
+        aiProviders: brain.aiProviders,
+        activeProviderId: brain.activeProviderId,
+        activeBackendProviderId: brain.activeBackendProviderId,
+        activeBackendModelId: brain.activeBackendModelId,
+        activeCustomBaseUrl: brain.activeCustomBaseUrl,
+      });
+
+      try {
+        localStorage.setItem(MY_BRAIN_STORAGE_KEY, JSON.stringify(blank));
+        localStorage.setItem(WORKSPACE_MODE_KEY, 'my-brain');
+      } catch {
+        // ignore
+      }
+
+      setWorkspaceMode('my-brain');
+      setBrain(blank);
+      setSelectedDomainFilter(null);
+      setSelectedNodeId(null);
+      setOpenVaultPath(null);
+      setCenterTab('knowledge-map');
+
+      try {
+        await fetch('/api/vault/blank', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ reset: true }),
+        });
+      } catch {
+        // ignore
+      }
+      await syncVaultToMap();
+      setIsSwitchingWorkspace(false);
+    },
+    [brain, hasMyBrainContent, syncVaultToMap, workspaceMode]
+  );
+
+  const handleResetSimulation = useCallback(async () => {
+    setIsSwitchingWorkspace(true);
+    const freshSim: BrainState = {
+      ...INITIAL_BRAIN_STATE,
+      aiProviders: brain.aiProviders?.length ? brain.aiProviders : INITIAL_BRAIN_STATE.aiProviders,
+      activeProviderId: brain.activeProviderId ?? INITIAL_BRAIN_STATE.activeProviderId,
+      activeBackendProviderId:
+        brain.activeBackendProviderId ?? INITIAL_BRAIN_STATE.activeBackendProviderId,
+      activeBackendModelId: brain.activeBackendModelId ?? INITIAL_BRAIN_STATE.activeBackendModelId,
+      activeCustomBaseUrl: brain.activeCustomBaseUrl ?? INITIAL_BRAIN_STATE.activeCustomBaseUrl,
+    };
+
+    try {
+      localStorage.setItem(SIMULATION_STORAGE_KEY, JSON.stringify(freshSim));
+      localStorage.setItem(WORKSPACE_MODE_KEY, 'simulation');
+    } catch {
+      // ignore
+    }
+
+    setWorkspaceMode('simulation');
+    setBrain(freshSim);
+    setSelectedDomainFilter(null);
+    setSelectedNodeId(null);
+    setOpenVaultPath(null);
+
+    try {
+      await fetch('/api/vault/sample', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ reset: true }),
+      });
+    } catch {
+      // ignore
+    }
+    await syncVaultToMap();
+    setIsSwitchingWorkspace(false);
+  }, [brain, syncVaultToMap]);
+
+  const appendActivity = useCallback(
+    (title: string, subtitle: string, category: string, nodeId?: string) => {
+      const entry: ActivityEvent = {
+        id: `act-${Date.now()}`,
+        time: getCurrentTimeLabel(),
+        title,
+        subtitle,
+        category,
+        nodeId,
+      };
+      setBrain((prev) => ({
+        ...prev,
+        activities: [entry, ...prev.activities].slice(0, 24),
+      }));
+    },
+    []
+  );
+
+  const handleToggleObjective = (id: string) => {
+    setBrain((prev) => {
+      const target = prev.objectives.find((o) => o.id === id);
+      const nextObjectives = prev.objectives.map((o) =>
+        o.id === id
+          ? { ...o, completed: !o.completed, progress: !o.completed ? 100 : 60 }
+          : o
+      );
+      const completedRatio =
+        nextObjectives.filter((o) => o.completed).length /
+        Math.max(nextObjectives.length, 1);
+      const nextFocus = Math.min(99, Math.max(62, Math.round(65 + completedRatio * 30)));
+
+      return {
+        ...prev,
+        objectives: nextObjectives,
+        profile: {
+          ...prev.profile,
+          focusScore: nextFocus,
+        },
+        activities: target
+          ? [
+              {
+                id: `act-${Date.now()}`,
+                time: getCurrentTimeLabel(),
+                title: target.completed ? 'Objective Reopened' : 'Objective Completed',
+                subtitle: target.title,
+                category: 'Objectives',
+              },
+              ...prev.activities,
+            ].slice(0, 24)
+          : prev.activities,
+      };
+    });
+  };
+
+  const handleAddObjective = (title: string) => {
+    setBrain((prev) => ({
+      ...prev,
+      objectives: [
+        ...prev.objectives,
+        {
+          id: `obj-${Date.now()}`,
+          title,
+          domainId: selectedDomainFilter || 'projects',
+          completed: false,
+          progress: 0,
+          dueDate: 'This Month',
+        },
+      ],
+    }));
+    appendActivity('New Objective', title, 'Planning');
+  };
+
+  const handleDeleteObjective = (id: string) => {
+    setBrain((prev) => {
+      const target = prev.objectives.find((o) => o.id === id);
+      const nextObjectives = prev.objectives.filter((o) => o.id !== id);
+      const completedRatio =
+        nextObjectives.filter((o) => o.completed).length /
+        Math.max(nextObjectives.length, 1);
+      const nextFocus = Math.min(99, Math.max(62, Math.round(65 + completedRatio * 30)));
+
+      return {
+        ...prev,
+        objectives: nextObjectives,
+        profile: {
+          ...prev.profile,
+          focusScore: nextFocus,
+        },
+        activities: target
+          ? [
+              {
+                id: `act-${Date.now()}`,
+                time: getCurrentTimeLabel(),
+                title: 'Objective Deleted',
+                subtitle: target.title,
+                category: 'Objectives',
+              },
+              ...prev.activities,
+            ].slice(0, 24)
+          : prev.activities,
+      };
+    });
+  };
+
+  const handleToggleProject = (id: string) => {
+    setBrain((prev) => {
+      const target = prev.projects.find((p) => p.id === id);
+      if (!target) return prev;
+      const isCurrentlyComplete =
+        Boolean(target.completed) || target.status === 'Completed' || target.status === 'Shipped';
+
+      const nextProjects: BrainProject[] = prev.projects.map((p) => {
+        if (p.id !== id) return p;
+        if (isCurrentlyComplete) {
+          const restoredProgress =
+            typeof p.previousProgress === 'number'
+              ? p.previousProgress
+              : p.progress === 100
+                ? 60
+                : p.progress;
+          return {
+            ...p,
+            completed: false,
+            status: p.previousStatus ?? 'Active',
+            progress: restoredProgress,
+          };
+        }
+        return {
+          ...p,
+          completed: true,
+          previousStatus: p.status === 'Planning' ? 'Planning' : 'Active',
+          previousProgress: p.progress,
+          status: 'Completed',
+          progress: 100,
+        };
+      });
+
+      return {
+        ...prev,
+        projects: nextProjects,
+        activities: [
+          {
+            id: `act-${Date.now()}`,
+            time: getCurrentTimeLabel(),
+            title: isCurrentlyComplete ? 'Project Reopened' : 'Project Completed',
+            subtitle: target.name,
+            category: 'Projects',
+          },
+          ...prev.activities,
+        ].slice(0, 24),
+      };
+    });
+  };
+
+  const handleDeleteProject = (id: string) => {
+    setBrain((prev) => {
+      const target = prev.projects.find((p) => p.id === id);
+      if (!target) return prev;
+      return {
+        ...prev,
+        projects: prev.projects.filter((p) => p.id !== id),
+        activities: [
+          {
+            id: `act-${Date.now()}`,
+            time: getCurrentTimeLabel(),
+            title: 'Project Removed',
+            subtitle: target.name,
+            category: 'Projects',
+          },
+          ...prev.activities,
+        ].slice(0, 24),
+      };
+    });
+  };
+
+  const handleAddAgent = (input: {
+    name: string;
+    role: string;
+    personality: string;
+    accentColor: string;
+  }) => {
+    const cleanName = input.name.trim();
+    const cleanRole = input.role.trim() || 'Custom Specialist';
+    const cleanPersonality = input.personality.trim();
+    if (!cleanName) return;
+
+    const created: BrainAgent = {
+      id: `agent-${Date.now()}`,
+      name: cleanName,
+      role: cleanRole,
+      personality: cleanPersonality || undefined,
+      status: 'Idle',
+      currentTask: cleanPersonality || `Ready to assist as ${cleanRole}.`,
+      accentColor: input.accentColor || '#38bdf8',
+    };
+
+    setBrain((prev) => ({
+      ...prev,
+      agents: [...prev.agents, created],
+      activities: [
+        {
+          id: `act-${Date.now()}`,
+          time: getCurrentTimeLabel(),
+          title: 'Agent Added',
+          subtitle: `${created.name} · ${created.role}`,
+          category: 'AI Agent',
+        },
+        ...prev.activities,
+      ].slice(0, 24),
+    }));
+  };
+
+  const handleUpdateAgent = (
+    id: string,
+    updates: { name: string; role: string; personality: string; accentColor: string }
+  ) => {
+    const cleanName = updates.name.trim();
+    if (!cleanName) return;
+
+    setBrain((prev) => ({
+      ...prev,
+      agents: prev.agents.map((a) =>
+        a.id === id
+          ? {
+              ...a,
+              name: cleanName,
+              role: updates.role.trim() || a.role,
+              personality: updates.personality.trim() || undefined,
+              accentColor: updates.accentColor || a.accentColor,
+            }
+          : a
+      ),
+      activities: [
+        {
+          id: `act-${Date.now()}`,
+          time: getCurrentTimeLabel(),
+          title: 'Agent Updated',
+          subtitle: `${cleanName} persona updated`,
+          category: 'AI Agent',
+        },
+        ...prev.activities,
+      ].slice(0, 24),
+    }));
+  };
+
+  const handleDeleteAgent = (id: string) => {
+    setBrain((prev) => {
+      const target = prev.agents.find((a) => a.id === id);
+      if (!target) return prev;
+      return {
+        ...prev,
+        agents: prev.agents.filter((a) => a.id !== id),
+        activities: [
+          {
+            id: `act-${Date.now()}`,
+            time: getCurrentTimeLabel(),
+            title: 'Agent Removed',
+            subtitle: target.name,
+            category: 'AI Agent',
+          },
+          ...prev.activities,
+        ].slice(0, 24),
+      };
+    });
+  };
+
+  const handleMoveNode = (nodeId: string, x: number, y: number) => {
+    setBrain((prev) => ({
+      ...prev,
+      nodes: prev.nodes.map((n) => (n.id === nodeId ? { ...n, x, y } : n)),
+    }));
+  };
+
+  const buildSnapshotFromNode = (
+    target: BrainNode,
+    note: string
+  ): NodeSnapshot => ({
+    id: `snap-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    savedAt: `${new Date().toLocaleDateString('en-US', {
+      month: 'short',
+      day: 'numeric',
+    })}, ${getCurrentTimeLabel()}`,
+    title: target.title,
+    domainId: target.domainId,
+    summary: target.summary,
+    content: target.content,
+    tags: [...target.tags],
+    customColor: target.customColor,
+    note,
+  });
+
+  const handleSaveNode = (updated: BrainNode) => {
+    setBrain((prev) => ({
+      ...prev,
+      nodes: prev.nodes.map((n) => {
+        if (n.id !== updated.id) return n;
+        const hasContentChange =
+          n.title !== updated.title ||
+          n.domainId !== updated.domainId ||
+          n.summary !== updated.summary ||
+          n.content !== updated.content ||
+          n.customColor !== updated.customColor ||
+          n.tags.join(',') !== updated.tags.join(',');
+
+        const existingHistory = n.history ?? [];
+        const nextHistory = hasContentChange
+          ? [buildSnapshotFromNode(n, 'Previous version before edit'), ...existingHistory].slice(0, 25)
+          : existingHistory;
+
+        return {
+          ...updated,
+          history: nextHistory,
+        };
+      }),
+    }));
+    appendActivity('Updated Node', updated.title, 'Knowledge Graph', updated.id);
+    if (updated.vaultRelativePath) {
+      void fetch('/api/vault/note', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          relativePath: updated.vaultRelativePath,
+          title: updated.title,
+          domainId: updated.domainId,
+          tags: updated.tags,
+          summary: updated.summary,
+          body: updated.content,
+        }),
+      }).then(() => void syncVaultToMap());
+    }
+  };
+
+  const handleCreateSnapshot = (nodeId: string) => {
+    const target = brain.nodes.find((n) => n.id === nodeId);
+    if (!target) return;
+    setBrain((prev) => ({
+      ...prev,
+      nodes: prev.nodes.map((n) =>
+        n.id === nodeId
+          ? {
+              ...n,
+              history: [
+                buildSnapshotFromNode(n, 'Manual checkpoint'),
+                ...(n.history ?? []),
+              ].slice(0, 25),
+            }
+          : n
+      ),
+    }));
+    appendActivity('Saved Snapshot', target.title, 'Version History', nodeId);
+  };
+
+  const handleRevertSnapshot = (nodeId: string, snapshotId: string) => {
+    const target = brain.nodes.find((n) => n.id === nodeId);
+    const snap = target?.history?.find((s) => s.id === snapshotId);
+    if (!target || !snap) return;
+
+    setBrain((prev) => ({
+      ...prev,
+      nodes: prev.nodes.map((n) => {
+        if (n.id !== nodeId) return n;
+        const preRevertSnap = buildSnapshotFromNode(n, `Before revert to ${snap.savedAt}`);
+        return {
+          ...n,
+          title: n.kind === 'core' ? n.title : snap.title,
+          domainId: snap.domainId,
+          summary: snap.summary,
+          content: snap.content,
+          tags: [...snap.tags],
+          customColor: snap.customColor,
+          updatedAt: `Reverted (${getCurrentTimeLabel()})`,
+          history: [preRevertSnap, ...(n.history ?? [])].slice(0, 25),
+        };
+      }),
+    }));
+    appendActivity('Reverted Node', `${target.title} → ${snap.savedAt}`, 'Version History', nodeId);
+  };
+
+  const handleDeleteNode = (nodeId: string) => {
+    const targetNode = brain.nodes.find((n) => n.id === nodeId);
+    if (targetNode?.storedCopy?.copyId) {
+      void deleteStoredFileCopy(targetNode.storedCopy.copyId);
+    }
+    setBrain((prev) => ({
+      ...prev,
+      nodes: prev.nodes
+        .filter((n) => n.id !== nodeId)
+        .map((n) => ({
+          ...n,
+          links: n.links.filter((l) => l !== nodeId),
+        })),
+    }));
+    if (selectedNodeId === nodeId) setSelectedNodeId(null);
+  };
+
+  const handleToggleLink = (sourceId: string, targetId: string) => {
+    setBrain((prev) => {
+      const source = prev.nodes.find((n) => n.id === sourceId);
+      if (!source) return prev;
+      const exists = source.links.includes(targetId);
+      return {
+        ...prev,
+        nodes: prev.nodes.map((n) => {
+          if (n.id === sourceId) {
+            return {
+              ...n,
+              links: exists
+                ? n.links.filter((l) => l !== targetId)
+                : [...n.links, targetId],
+            };
+          }
+          if (n.id === targetId) {
+            return {
+              ...n,
+              links: exists
+                ? n.links.filter((l) => l !== sourceId)
+                : [...n.links, sourceId],
+            };
+          }
+          return n;
+        }),
+      };
+    });
+  };
+
+  const handleShiftNodeContent = (payload: {
+    sourceNodeId: string;
+    targetNodeId: string;
+    excerpt: string;
+    mode: 'move' | 'copy';
+    draftSourceContent?: string;
+  }): { nextSourceContent: string; removedFromSource: boolean } => {
+    const cleanExcerpt = payload.excerpt.trim();
+    const currentSource = brain.nodes.find((n) => n.id === payload.sourceNodeId);
+    const currentTarget = brain.nodes.find((n) => n.id === payload.targetNodeId);
+    if (!currentSource || !currentTarget || !cleanExcerpt) {
+      return {
+        nextSourceContent: payload.draftSourceContent ?? currentSource?.content ?? '',
+        removedFromSource: false,
+      };
+    }
+
+    const baseSourceContent = payload.draftSourceContent ?? currentSource.content;
+    const stripResult =
+      payload.mode === 'move'
+        ? stripExcerptFromText(baseSourceContent, cleanExcerpt)
+        : { nextContent: baseSourceContent, removed: false };
+    const nextTargetContent = appendShiftedExcerptToText(
+      currentTarget.content,
+      cleanExcerpt,
+      currentSource.title
+    );
+    const updatedSource = {
+      ...currentSource,
+      content: stripResult.nextContent,
+      updatedAt: `Just now`,
+      links: currentSource.links.includes(currentTarget.id)
+        ? currentSource.links
+        : [...currentSource.links, currentTarget.id],
+    };
+    const updatedTarget = {
+      ...currentTarget,
+      content: nextTargetContent,
+      updatedAt: `Just now`,
+      links: currentTarget.links.includes(currentSource.id)
+        ? currentTarget.links
+        : [...currentTarget.links, currentSource.id],
+    };
+
+    setBrain((prev) => ({
+      ...prev,
+      nodes: prev.nodes.map((n) => {
+        if (n.id === payload.sourceNodeId) {
+          const prevSnap = buildSnapshotFromNode(
+            n,
+            payload.mode === 'move' && stripResult.removed
+              ? `Before moving info to ${currentTarget.title}`
+              : `Before linking & copying info to ${currentTarget.title}`
+          );
+          return {
+            ...n,
+            content: stripResult.nextContent,
+            updatedAt: 'Just now',
+            links: n.links.includes(payload.targetNodeId)
+              ? n.links
+              : [...n.links, payload.targetNodeId],
+            history: [prevSnap, ...(n.history ?? [])].slice(0, 25),
+          };
+        }
+        if (n.id === payload.targetNodeId) {
+          const targetSnap = buildSnapshotFromNode(
+            n,
+            `Before receiving shifted info from ${currentSource.title}`
+          );
+          return {
+            ...n,
+            content: appendShiftedExcerptToText(n.content, cleanExcerpt, currentSource.title),
+            updatedAt: 'Just now',
+            links: n.links.includes(payload.sourceNodeId)
+              ? n.links
+              : [...n.links, payload.sourceNodeId],
+            history: [targetSnap, ...(n.history ?? [])].slice(0, 25),
+          };
+        }
+        return n;
+      }),
+      activities: [
+        {
+          id: `act-${Date.now()}`,
+          time: getCurrentTimeLabel(),
+          title:
+            payload.mode === 'move' && stripResult.removed
+              ? 'Moved Info Between Nodes'
+              : 'Copied Info Between Nodes',
+          subtitle: `${currentSource.title} → ${currentTarget.title}`,
+          category: 'Knowledge Graph',
+          nodeId: currentTarget.id,
+        },
+        ...prev.activities,
+      ].slice(0, 24),
+    }));
+
+    const vaultSyncs: Promise<unknown>[] = [];
+    if (updatedSource.vaultRelativePath && payload.mode === 'move' && stripResult.removed) {
+      vaultSyncs.push(
+        fetch('/api/vault/note', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            relativePath: updatedSource.vaultRelativePath,
+            title: updatedSource.title,
+            domainId: updatedSource.domainId,
+            tags: updatedSource.tags,
+            summary: updatedSource.summary,
+            body: updatedSource.content,
+          }),
+        })
+      );
+    }
+    if (updatedTarget.vaultRelativePath) {
+      vaultSyncs.push(
+        fetch('/api/vault/note', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            relativePath: updatedTarget.vaultRelativePath,
+            title: updatedTarget.title,
+            domainId: updatedTarget.domainId,
+            tags: updatedTarget.tags,
+            summary: updatedTarget.summary,
+            body: updatedTarget.content,
+          }),
+        })
+      );
+    }
+    if (vaultSyncs.length > 0) {
+      void Promise.all(vaultSyncs).then(() => void syncVaultToMap());
+    }
+
+    return {
+      nextSourceContent: stripResult.nextContent,
+      removedFromSource: stripResult.removed,
+    };
+  };
+
+  const handleCreateSuggestedNode = (payload: {
+    sourceNodeId: string;
+    title: string;
+    domainId: string;
+    summary: string;
+    tags: string[];
+    shiftExcerpt?: string;
+    shiftMode?: 'move' | 'copy';
+    draftSourceContent?: string;
+  }): {
+    createdNodeId: string;
+    nextSourceContent: string;
+    removedFromSource: boolean;
+  } => {
+    const newId = `node-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    const cleanExcerpt = (payload.shiftExcerpt ?? '').trim();
+    const currentSource = brain.nodes.find((n) => n.id === payload.sourceNodeId);
+    const baseSourceContent = payload.draftSourceContent ?? currentSource?.content ?? '';
+    const stripResult =
+      cleanExcerpt && payload.shiftMode === 'move'
+        ? stripExcerptFromText(baseSourceContent, cleanExcerpt)
+        : { nextContent: baseSourceContent, removed: false };
+
+    setBrain((prev) => {
+      const resolvedDomainId = payload.domainId || currentSource?.domainId || 'general';
+      let nextDomains = prev.domains;
+      let nextBaseNodes = prev.nodes;
+
+      if (!nextDomains.some((d) => d.id === resolvedDomainId)) {
+        const autoDomain: LifeDomain = {
+          id: resolvedDomainId,
+          name: resolvedDomainId === 'general' ? 'General' : resolvedDomainId,
+          color: '#38bdf8',
+          glowColor: 'rgba(56, 189, 248, 0.55)',
+          description: 'Personal notes and ideas',
+          baseCount: 0,
+        };
+        const autoHub: BrainNode = {
+          id: `hub-${resolvedDomainId}`,
+          title: autoDomain.name,
+          domainId: resolvedDomainId,
+          kind: 'hub',
+          summary: autoDomain.description,
+          content: '',
+          tags: [],
+          x: 150,
+          y: -90,
+          links: ['you'],
+          updatedAt: 'Today',
+          importance: 9,
+          status: 'evergreen',
+        };
+        nextDomains = [...nextDomains, autoDomain];
+        nextBaseNodes = nextBaseNodes.map((n) =>
+          n.id === 'you' ? { ...n, links: [...n.links, autoHub.id] } : n
+        );
+        nextBaseNodes = [...nextBaseNodes, autoHub];
+      }
+
+      const sourceInState = nextBaseNodes.find((n) => n.id === payload.sourceNodeId);
+      const hub = nextBaseNodes.find(
+        (n) => n.kind === 'hub' && n.domainId === resolvedDomainId
+      );
+      const anchorX = sourceInState ? sourceInState.x : hub ? hub.x : 0;
+      const anchorY = sourceInState ? sourceInState.y : hub ? hub.y : 0;
+      const angle = Math.random() * Math.PI * 2;
+      const radius = 85 + Math.random() * 45;
+      const x = Math.round(
+        Math.max(-410, Math.min(410, anchorX + Math.cos(angle) * radius))
+      );
+      const y = Math.round(
+        Math.max(-290, Math.min(290, anchorY + Math.sin(angle) * radius))
+      );
+
+      const linkTargets = Array.from(
+        new Set([
+          ...(hub ? [hub.id] : ['you']),
+          ...(sourceInState ? [sourceInState.id] : []),
+        ])
+      );
+
+      const newNode: BrainNode = {
+        id: newId,
+        title: payload.title.trim(),
+        domainId: resolvedDomainId,
+        kind: 'satellite',
+        summary: payload.summary.trim() || payload.title.trim(),
+        content: cleanExcerpt || payload.summary.trim(),
+        tags: payload.tags,
+        x,
+        y,
+        links: linkTargets,
+        updatedAt: 'Just now',
+        importance: 8,
+        status: 'active',
+      };
+
+      const updatedNodes = nextBaseNodes.map((n) => {
+        if (n.id === payload.sourceNodeId) {
+          const nextLinks = n.links.includes(newId) ? n.links : [...n.links, newId];
+          if (stripResult.removed) {
+            const snap = buildSnapshotFromNode(
+              n,
+              `Before shifting info to new node ${newNode.title}`
+            );
+            return {
+              ...n,
+              content: stripResult.nextContent,
+              updatedAt: 'Just now',
+              links: nextLinks,
+              history: [snap, ...(n.history ?? [])].slice(0, 25),
+            };
+          }
+          return {
+            ...n,
+            links: nextLinks,
+          };
+        }
+        if (linkTargets.includes(n.id)) {
+          return {
+            ...n,
+            links: n.links.includes(newId) ? n.links : [...n.links, newId],
+          };
+        }
+        return n;
+      });
+
+      const nextGrowthBars = [...prev.profile.growthBars];
+      if (nextGrowthBars.length > 0) {
+        nextGrowthBars[nextGrowthBars.length - 1] += 1;
+      }
+
+      return {
+        ...prev,
+        domains: nextDomains,
+        nodes: [...updatedNodes, newNode],
+        profile: {
+          ...prev.profile,
+          weeklyGrowth: prev.profile.weeklyGrowth + 1,
+          growthBars: nextGrowthBars,
+        },
+        activities: [
+          {
+            id: `act-${Date.now()}`,
+            time: getCurrentTimeLabel(),
+            title: cleanExcerpt
+              ? 'Created Node & Shifted Info'
+              : 'Created Node from Suggestion',
+            subtitle: currentSource
+              ? `${currentSource.title} → ${newNode.title}`
+              : newNode.title,
+            category: 'Knowledge Graph',
+            nodeId: newId,
+          },
+          ...prev.activities,
+        ].slice(0, 24),
+      };
+    });
+
+    if (currentSource?.vaultRelativePath && stripResult.removed) {
+      void fetch('/api/vault/note', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          relativePath: currentSource.vaultRelativePath,
+          title: currentSource.title,
+          domainId: currentSource.domainId,
+          tags: currentSource.tags,
+          summary: currentSource.summary,
+          body: stripResult.nextContent,
+        }),
+      }).then(() => void syncVaultToMap());
+    }
+
+    return {
+      createdNodeId: newId,
+      nextSourceContent: stripResult.nextContent,
+      removedFromSource: stripResult.removed,
+    };
+  };
+
+  const handleCreateNode = (payload: {
+    title: string;
+    domainId: string;
+    summary: string;
+    content: string;
+    tags: string[];
+    connectToIds?: string[];
+  }) => {
+    const newId = `node-${Date.now()}`;
+    setBrain((prev) => {
+      const resolvedDomainId = payload.domainId || 'general';
+      let nextDomains = prev.domains;
+      let nextBaseNodes = prev.nodes;
+      if (!nextDomains.some((d) => d.id === resolvedDomainId)) {
+        const autoDomain: LifeDomain = {
+          id: resolvedDomainId,
+          name: resolvedDomainId === 'general' ? 'General' : resolvedDomainId,
+          color: '#38bdf8',
+          glowColor: 'rgba(56, 189, 248, 0.55)',
+          description: 'Personal notes and ideas',
+          baseCount: 0,
+        };
+        const autoHub: BrainNode = {
+          id: `hub-${resolvedDomainId}`,
+          title: autoDomain.name,
+          domainId: resolvedDomainId,
+          kind: 'hub',
+          summary: autoDomain.description,
+          content: '',
+          tags: [],
+          x: 150,
+          y: -90,
+          links: ['you'],
+          updatedAt: 'Today',
+          importance: 9,
+          status: 'evergreen',
+        };
+        nextDomains = [...nextDomains, autoDomain];
+        nextBaseNodes = nextBaseNodes.map((n) =>
+          n.id === 'you' ? { ...n, links: [...n.links, autoHub.id] } : n
+        );
+        nextBaseNodes = [...nextBaseNodes, autoHub];
+      }
+
+      const hub = nextBaseNodes.find(
+        (n) => n.kind === 'hub' && n.domainId === resolvedDomainId
+      );
+      const anchorX = hub ? hub.x : 0;
+      const anchorY = hub ? hub.y : 0;
+      const angle = Math.random() * Math.PI * 2;
+      const radius = 85 + Math.random() * 45;
+      const x = Math.round(
+        Math.max(-410, Math.min(410, anchorX + Math.cos(angle) * radius))
+      );
+      const y = Math.round(
+        Math.max(-290, Math.min(290, anchorY + Math.sin(angle) * radius))
+      );
+
+      const linkTargets = Array.from(
+        new Set([
+          ...(hub ? [hub.id] : ['you']),
+          ...(payload.connectToIds ?? []),
+        ])
+      );
+
+      const newNode: BrainNode = {
+        id: newId,
+        title: payload.title,
+        domainId: resolvedDomainId,
+        kind: 'satellite',
+        summary: payload.summary,
+        content: payload.content,
+        tags: payload.tags,
+        x,
+        y,
+        links: linkTargets,
+        updatedAt: 'Just now',
+        importance: 8,
+        status: 'active',
+      };
+
+      const updatedNodes = nextBaseNodes.map((n) =>
+        linkTargets.includes(n.id)
+          ? { ...n, links: [...n.links, newId] }
+          : n
+      );
+
+      const nextGrowthBars = [...prev.profile.growthBars];
+      nextGrowthBars[nextGrowthBars.length - 1] += 1;
+
+      return {
+        ...prev,
+        domains: nextDomains,
+        nodes: [...updatedNodes, newNode],
+        profile: {
+          ...prev.profile,
+          weeklyGrowth: prev.profile.weeklyGrowth + 1,
+          growthBars: nextGrowthBars,
+        },
+        activities: [
+          {
+            id: `act-${Date.now()}`,
+            time: getCurrentTimeLabel(),
+            title: 'New Node Added',
+            subtitle: payload.title,
+            category: 'Quick Capture',
+            nodeId: newId,
+          },
+          ...prev.activities,
+        ].slice(0, 24),
+      };
+    });
+    setSelectedNodeId(newId);
+  };
+
+  const handleBatchCreateNodes = (items: IngestCommitItem[]) => {
+    if (items.length === 0) return;
+    const timestamp = Date.now();
+    let lastCreatedId: string | null = null;
+
+    setBrain((prev) => {
+      let currentNodes = [...prev.nodes];
+      const addedNodes: BrainNode[] = [];
+
+      items.forEach((payload, index) => {
+        const newId = `node-${timestamp}-${index}`;
+        lastCreatedId = newId;
+        const hub = currentNodes.find(
+          (n) => n.kind === 'hub' && n.domainId === payload.domainId
+        );
+        const anchorX = hub ? hub.x : 0;
+        const anchorY = hub ? hub.y : 0;
+        const angle = ((index + 1) / Math.max(items.length, 1)) * Math.PI * 2 + Math.random() * 0.6;
+        const radius = 85 + (index % 3) * 24;
+        const x = Math.round(
+          Math.max(-410, Math.min(410, anchorX + Math.cos(angle) * radius))
+        );
+        const y = Math.round(
+          Math.max(-290, Math.min(290, anchorY + Math.sin(angle) * radius))
+        );
+
+        const linkTargets = Array.from(
+          new Set([
+            ...(hub ? [hub.id] : ['you']),
+            ...(payload.connectToIds ?? []),
+          ])
+        );
+
+        const newNode: BrainNode = {
+          id: newId,
+          title: payload.title,
+          domainId: payload.domainId,
+          kind: 'satellite',
+          summary: payload.summary,
+          content: payload.content,
+          tags: payload.tags,
+          x,
+          y,
+          links: linkTargets,
+          updatedAt: 'Just now',
+          importance: 8,
+          status: 'active',
+          ingestionMode: payload.ingestionMode,
+          storedCopy: payload.storedCopy,
+        };
+
+        currentNodes = currentNodes.map((n) =>
+          linkTargets.includes(n.id) ? { ...n, links: [...n.links, newId] } : n
+        );
+        addedNodes.push(newNode);
+      });
+
+      const nextGrowthBars = [...prev.profile.growthBars];
+      nextGrowthBars[nextGrowthBars.length - 1] += items.length;
+
+      const nextSources = prev.contextSources.map((src) => {
+        if (src.name !== 'Files') return src;
+        const match = src.metricText.match(/\d+/);
+        const prevCount = match ? Number(match[0]) : 0;
+        return {
+          ...src,
+          metricText: `${prevCount + items.length} new`,
+          lastSyncedAt: getCurrentTimeLabel(),
+        };
+      });
+
+      return {
+        ...prev,
+        nodes: [...currentNodes, ...addedNodes],
+        profile: {
+          ...prev.profile,
+          weeklyGrowth: prev.profile.weeklyGrowth + items.length,
+          growthBars: nextGrowthBars,
+        },
+        contextSources: nextSources,
+        activities: [
+          {
+            id: `act-${timestamp}`,
+            time: getCurrentTimeLabel(),
+            title: items.length === 1 ? 'File Ingested' : `Ingested ${items.length} Files`,
+            subtitle:
+              items.length === 1
+                ? `${items[0].title} (${items[0].storedCopy.convertedFormat})`
+                : `Converted & stored ${items.length} copies across ${new Set(items.map((i) => i.domainId)).size} domains`,
+            category: 'File Ingestion',
+            nodeId: lastCreatedId ?? undefined,
+          },
+          ...prev.activities,
+        ].slice(0, 24),
+      };
+    });
+
+    if (lastCreatedId) {
+      setCenterTab('knowledge-map');
+      setSelectedNodeId(lastCreatedId);
+    }
+  };
+
+  const handleCommitFolderNodes = (payload: FolderCommitPayload) => {
+    const { folder, items } = payload;
+    if (items.length === 0) return;
+
+    const timestamp = Date.now();
+    const fileIdToNodeId = new Map<string, string>();
+    items.forEach((item, index) => {
+      fileIdToNodeId.set(item.fileId, `node-${timestamp}-${index}`);
+    });
+    const firstCreatedId = fileIdToNodeId.get(items[0].fileId) ?? null;
+
+    setBrain((prev) => {
+      let currentNodes = [...prev.nodes];
+      const addedNodes: BrainNode[] = [];
+
+      items.forEach((item, index) => {
+        const newId = fileIdToNodeId.get(item.fileId)!;
+        const hub = currentNodes.find(
+          (n) => n.kind === 'hub' && n.domainId === item.domainId
+        );
+        const anchorX = hub ? hub.x : 0;
+        const anchorY = hub ? hub.y : 0;
+        const angle =
+          ((index + 1) / Math.max(items.length, 1)) * Math.PI * 2 +
+          Math.random() * 0.5;
+        const radius = 85 + (index % 3) * 26;
+        const x = Math.round(
+          Math.max(-410, Math.min(410, anchorX + Math.cos(angle) * radius))
+        );
+        const y = Math.round(
+          Math.max(-290, Math.min(290, anchorY + Math.sin(angle) * radius))
+        );
+
+        const siblingNodeIds = item.relatedFileIds
+          .map((fid) => fileIdToNodeId.get(fid))
+          .filter((id): id is string => Boolean(id) && id !== newId);
+
+        const linkTargets = Array.from(
+          new Set([
+            ...(hub ? [hub.id] : ['you']),
+            ...item.connectToIds,
+            ...siblingNodeIds,
+          ])
+        );
+
+        const newNode: BrainNode = {
+          id: newId,
+          title: item.title,
+          domainId: item.domainId,
+          kind: 'satellite',
+          summary: item.summary,
+          content: item.content,
+          tags: item.tags,
+          x,
+          y,
+          links: linkTargets,
+          updatedAt: 'Just now',
+          importance: 8,
+          status: 'active',
+          ingestionMode: 'connected-reference',
+          sourceFolderId: folder.id,
+          sourceFolderName: folder.name,
+          sourcePath: item.relativePath,
+          sourceFileType: item.sourceFileType,
+          sourceSizeBytes: item.sourceSizeBytes,
+          sourceLastModified: item.sourceLastModified,
+          locationTag: item.locationTag,
+          analysisReady: item.analysisReady,
+          infoAssessment: item.infoAssessment,
+          requiredInfoCriteria: item.requiredInfoCriteria,
+        };
+
+        currentNodes = currentNodes.map((n) =>
+          item.connectToIds.includes(n.id) || n.id === hub?.id
+            ? { ...n, links: Array.from(new Set([...n.links, newId])) }
+            : n
+        );
+        addedNodes.push(newNode);
+      });
+
+      // Ensure bidirectional links between sibling nodes created in the same folder batch
+      const addedById = new Map(addedNodes.map((n) => [n.id, n]));
+      addedNodes.forEach((n) => {
+        n.links.forEach((targetId) => {
+          const sibling = addedById.get(targetId);
+          if (sibling && !sibling.links.includes(n.id)) {
+            sibling.links.push(n.id);
+          }
+        });
+      });
+
+      const nextGrowthBars = [...prev.profile.growthBars];
+      nextGrowthBars[nextGrowthBars.length - 1] += items.length;
+
+      const prevFolders = prev.connectedFolders ?? [];
+      const existingFolder = prevFolders.find((cf) => cf.id === folder.id);
+      const mergedPaths = Array.from(
+        new Set([
+          ...(existingFolder?.ingestedFilePaths ?? []),
+          ...folder.scannedRelativePaths,
+        ])
+      );
+      const updatedFolder: ConnectedFolder = {
+        id: folder.id,
+        name: folder.name,
+        lastScannedAt: getCurrentTimeLabel(),
+        totalFilesFound: folder.totalFilesFound,
+        addedCount: mergedPaths.length,
+        ingestedFilePaths: mergedPaths,
+        hasLiveHandle: folder.hasLiveHandle,
+        requiredInfoCriteria: folder.requiredInfoCriteria,
+      };
+      const nextFolders = existingFolder
+        ? prevFolders.map((cf) => (cf.id === folder.id ? updatedFolder : cf))
+        : [updatedFolder, ...prevFolders];
+
+      const nextSources = prev.contextSources.map((src) => {
+        if (src.name !== 'Files') return src;
+        const match = src.metricText.match(/\d+/);
+        const prevCount = match ? Number(match[0]) : 0;
+        return {
+          ...src,
+          metricText: `${prevCount + items.length} new`,
+          lastSyncedAt: getCurrentTimeLabel(),
+        };
+      });
+
+      return {
+        ...prev,
+        nodes: [...currentNodes, ...addedNodes],
+        connectedFolders: nextFolders,
+        profile: {
+          ...prev.profile,
+          weeklyGrowth: prev.profile.weeklyGrowth + items.length,
+          growthBars: nextGrowthBars,
+        },
+        contextSources: nextSources,
+        activities: [
+          {
+            id: `act-${timestamp}`,
+            time: getCurrentTimeLabel(),
+            title: `Folder Connected: ${folder.name}`,
+            subtitle: `Tagged ${items.length} file ${items.length === 1 ? 'location' : 'locations'} across ${new Set(items.map((i) => i.domainId)).size} domains`,
+            category: 'Folder Sync',
+            nodeId: firstCreatedId ?? undefined,
+          },
+          ...prev.activities,
+        ].slice(0, 24),
+      };
+    });
+
+    if (firstCreatedId) {
+      setCenterTab('knowledge-map');
+      setSelectedNodeId(firstCreatedId);
+    }
+  };
+
+  const handleRemoveConnectedFolder = (folderId: string) => {
+    setBrain((prev) => ({
+      ...prev,
+      connectedFolders: (prev.connectedFolders ?? []).filter(
+        (cf) => cf.id !== folderId
+      ),
+    }));
+  };
+
+  const aiProviders =
+    brain.aiProviders && brain.aiProviders.length > 0
+      ? brain.aiProviders
+      : DEFAULT_AI_PROVIDERS;
+  const activeProviderId = brain.activeProviderId || aiProviders[0]?.id || 'gemini';
+  const activeProvider =
+    aiProviders.find((p) => p.id === activeProviderId) ?? aiProviders[0];
+
+  const activeBackendTarget: SelectedBackendTarget = React.useMemo(() => {
+    if (brain.activeBackendProviderId) {
+      const routerBackendId = resolveBackendIdFromRouterProvider(activeProvider);
+      if (
+        !activeProvider ||
+        routerBackendId === brain.activeBackendProviderId ||
+        (brain.activeBackendProviderId === 'custom' &&
+          !mapBackendToRouterProviderId('custom', aiProviders))
+      ) {
+        const st = backendStatuses.find((s) => s.id === brain.activeBackendProviderId);
+        const modelId =
+          brain.activeBackendModelId ||
+          preferredModelsByProvider[brain.activeBackendProviderId] ||
+          st?.models[0]?.id ||
+          'qwen3:4b';
+        return {
+          providerId: brain.activeBackendProviderId,
+          modelId,
+          customBaseUrl:
+            brain.activeBackendProviderId === 'custom'
+              ? brain.activeCustomBaseUrl || st?.baseUrl
+              : undefined,
+          displayName: `${st?.name || activeProvider?.name || brain.activeBackendProviderId} · ${modelId}`,
+          canExecuteViaBackend: true,
+        };
+      }
+    }
+
+    return resolveRouterProviderToBackend(
+      activeProvider,
+      backendStatuses,
+      preferredModelsByProvider,
+      brain.activeCustomBaseUrl
+    );
+  }, [
+    activeProvider,
+    aiProviders,
+    backendStatuses,
+    brain.activeBackendModelId,
+    brain.activeBackendProviderId,
+    brain.activeCustomBaseUrl,
+    preferredModelsByProvider,
+  ]);
+
+  const activeProviderLabel = activeBackendTarget.canExecuteViaBackend
+    ? activeBackendTarget.displayName
+    : `${activeProvider?.name || 'AI'} (Web Handoff)`;
+
+  const handleSelectProvider = (providerId: string) => {
+    const target = aiProviders.find((p) => p.id === providerId);
+    const resolved = resolveRouterProviderToBackend(
+      target,
+      backendStatuses,
+      preferredModelsByProvider,
+      brain.activeCustomBaseUrl
+    );
+    setBrain((prev) => ({
+      ...prev,
+      aiProviders: prev.aiProviders?.length ? prev.aiProviders : DEFAULT_AI_PROVIDERS,
+      activeProviderId: providerId,
+      activeBackendProviderId: resolved.canExecuteViaBackend ? resolved.providerId : undefined,
+      activeBackendModelId: resolved.canExecuteViaBackend ? resolved.modelId : undefined,
+      activeCustomBaseUrl: resolved.customBaseUrl ?? prev.activeCustomBaseUrl,
+    }));
+    if (target) {
+      appendActivity(
+        'Shifted AI Engine',
+        resolved.canExecuteViaBackend
+          ? `${target.name} (${resolved.modelId})`
+          : `${target.name} (Web Handoff)`,
+        'AI Router'
+      );
+    }
+  };
+
+  const handleSelectBackendEngine = useCallback(
+    (backendId: BackendProviderId, modelId: string, customBaseUrl?: string) => {
+      setPreferredModelsByProvider((prev) => ({ ...prev, [backendId]: modelId }));
+      setBrain((prev) => {
+        const currentProviders = prev.aiProviders?.length
+          ? prev.aiProviders
+          : DEFAULT_AI_PROVIDERS;
+        const mappedRouterId = mapBackendToRouterProviderId(backendId, currentProviders);
+        return {
+          ...prev,
+          activeProviderId: mappedRouterId ?? prev.activeProviderId,
+          activeBackendProviderId: backendId,
+          activeBackendModelId: modelId,
+          activeCustomBaseUrl:
+            backendId === 'custom' && customBaseUrl
+              ? customBaseUrl
+              : prev.activeCustomBaseUrl,
+        };
+      });
+    },
+    []
+  );
+
+  const handleAddProvider = (payload: Omit<AiProvider, 'id' | 'isBuiltIn'>) => {
+    const newId = `provider-${Date.now()}`;
+    const created: AiProvider = {
+      ...payload,
+      id: newId,
+      isBuiltIn: false,
+    };
+    const resolved = resolveRouterProviderToBackend(
+      created,
+      backendStatuses,
+      preferredModelsByProvider,
+      brain.activeCustomBaseUrl
+    );
+    setBrain((prev) => {
+      const current = prev.aiProviders?.length ? prev.aiProviders : DEFAULT_AI_PROVIDERS;
+      return {
+        ...prev,
+        aiProviders: [...current, created],
+        activeProviderId: newId,
+        activeBackendProviderId: resolved.canExecuteViaBackend ? resolved.providerId : undefined,
+        activeBackendModelId: resolved.canExecuteViaBackend ? resolved.modelId : undefined,
+        activeCustomBaseUrl: resolved.customBaseUrl ?? prev.activeCustomBaseUrl,
+      };
+    });
+    appendActivity('Added AI Engine', `${created.name} (${created.vendor})`, 'AI Router');
+  };
+
+  const handleRemoveProvider = (providerId: string) => {
+    setBrain((prev) => {
+      const current = prev.aiProviders?.length ? prev.aiProviders : DEFAULT_AI_PROVIDERS;
+      const nextList = current.filter((p) => p.id !== providerId);
+      const nextActive =
+        prev.activeProviderId === providerId
+          ? nextList[0]?.id ?? 'gemini'
+          : prev.activeProviderId;
+      const nextProv = nextList.find((p) => p.id === nextActive);
+      const resolved = resolveRouterProviderToBackend(
+        nextProv,
+        backendStatuses,
+        preferredModelsByProvider,
+        prev.activeCustomBaseUrl
+      );
+      return {
+        ...prev,
+        aiProviders: nextList,
+        activeProviderId: nextActive,
+        activeBackendProviderId: resolved.canExecuteViaBackend ? resolved.providerId : undefined,
+        activeBackendModelId: resolved.canExecuteViaBackend ? resolved.modelId : undefined,
+      };
+    });
+  };
+
+  const handleRunAIQuery = async (
+    prompt: string,
+    agent?: BrainAgent,
+    options?: { provider?: AiProvider; domainScopeId?: string }
+  ) => {
+    const targetProvider = options?.provider ?? activeProvider;
+    const explicitTarget = options?.provider
+      ? resolveRouterProviderToBackend(
+          options.provider,
+          backendStatuses,
+          preferredModelsByProvider,
+          brain.activeCustomBaseUrl
+        )
+      : activeBackendTarget;
+    const labelName = agent?.name ?? targetProvider?.name ?? explicitTarget.displayName;
+
+    if (!explicitTarget.canExecuteViaBackend) {
+      setActiveModal({
+        type: 'ai-result',
+        prompt,
+        agentName: labelName,
+        loading: false,
+        error: explicitTarget.reasonIfUnsupported,
+      });
+      return;
+    }
+
+    setIsQueryingAI(true);
+    setActiveModal({
+      type: 'ai-result',
+      prompt,
+      agentName: labelName,
+      loading: true,
+    });
+
+    try {
+      const scopedNodes = options?.domainScopeId
+        ? brain.nodes.filter(
+            (n) => n.kind === 'core' || n.domainId === options.domainScopeId
+          )
+        : brain.nodes;
+
+      const response = await fetch('/api/brain/query', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          prompt,
+          mode: agent
+            ? 'agent-objective'
+            : targetProvider
+              ? `engine-${targetProvider.id}`
+              : 'omnibar-synthesis',
+          agentName: labelName,
+          agentRole: agent?.role,
+          agentPersonality: agent?.personality,
+          providerId: explicitTarget.providerId,
+          modelId: explicitTarget.modelId,
+          customBaseUrl: explicitTarget.customBaseUrl,
+          mission: brain.profile.missionTitle,
+          contextNodes: scopedNodes.map((n) => ({
+            title: n.title,
+            domain: brain.domains.find((d) => d.id === n.domainId)?.name ?? n.domainId,
+            summary: n.summary,
+            tags: n.tags,
+          })),
+          activeObjectives: brain.objectives.map((o) => ({
+            title: o.title,
+            completed: o.completed,
+          })),
+        }),
+      });
+
+      const data = await response.json();
+      if (!response.ok) {
+        setActiveModal({
+          type: 'ai-result',
+          prompt,
+          agentName: labelName,
+          loading: false,
+          error: data.error || `Request failed with status ${response.status}.`,
+        });
+        return;
+      }
+
+      const result = data as GeminiQueryResult;
+      setActiveModal({
+        type: 'ai-result',
+        prompt,
+        agentName: labelName,
+        loading: false,
+        result,
+      });
+
+      if (agent) {
+        setBrain((prev) => ({
+          ...prev,
+          agents: prev.agents.map((a) =>
+            a.id === agent.id
+              ? {
+                  ...a,
+                  currentTask: prompt,
+                  lastOutput: result.answer,
+                  lastRunAt: getCurrentTimeLabel(),
+                }
+              : a
+          ),
+        }));
+      }
+
+      const usedLabel = result.usedProvider
+        ? `${result.usedProvider.providerName} · ${result.usedProvider.modelId}`
+        : explicitTarget.displayName;
+      appendActivity(
+        agent ? `${agent.name}` : `AI Synthesis (${usedLabel})`,
+        prompt.slice(0, 42),
+        'AI Agent'
+      );
+    } catch (err: unknown) {
+      const msg =
+        err instanceof Error ? err.message : 'Unable to reach Second Brain backend.';
+      setActiveModal({
+        type: 'ai-result',
+        prompt,
+        agentName: labelName,
+        loading: false,
+        error: msg,
+      });
+    } finally {
+      setIsQueryingAI(false);
+    }
+  };
+
+  const handleSyncAllSources = () => {
+    setIsSyncingSources(true);
+    setTimeout(() => {
+      const nowTime = getCurrentTimeLabel();
+      setBrain((prev) => ({
+        ...prev,
+        contextSources: prev.contextSources.map((s) => ({
+          ...s,
+          lastSyncedAt: nowTime,
+        })),
+      }));
+      appendActivity('Context Synced', 'All active sources refreshed', 'Context Engine');
+      setIsSyncingSources(false);
+    }, 600);
+  };
+
+  const handleApplyBrainScan = async (
+    clusters: BrainScanCluster[],
+    createFilingRules: boolean
+  ) => {
+    const res = await fetch('/api/brain/scan/apply', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        clusters: clusters.map((c) => ({
+          ...c,
+          createFilingRule: createFilingRules,
+        })),
+      }),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      throw new Error(data.error || 'Failed to apply Brain Scan organization.');
+    }
+
+    const movedList: Array<{
+      nodeId: string;
+      oldPath: string;
+      newPath: string;
+      subDomainId: string;
+    }> = Array.isArray(data.movedPaths) ? data.movedPaths : [];
+    const movedByNodeId = new Map(movedList.map((m) => [m.nodeId, m]));
+    const movedByOldPath = new Map(movedList.map((m) => [m.oldPath, m]));
+
+    setBrain((prev) => {
+      const nextDomains: LifeDomain[] = [...prev.domains];
+      let nextNodes: BrainNode[] = prev.nodes.map((n) => ({
+        ...n,
+        links: [...n.links],
+      }));
+
+      clusters.forEach((cluster, cIdx) => {
+        const parentDomain = nextDomains.find((d) => d.id === cluster.mainDomainId);
+        if (!nextDomains.some((d) => d.id === cluster.subDomainId)) {
+          nextDomains.push({
+            id: cluster.subDomainId,
+            name: cluster.subDomainTitle,
+            color: parentDomain?.color ?? '#38bdf8',
+            glowColor: parentDomain?.glowColor ?? 'rgba(56, 189, 248, 0.45)',
+            description: `Sub-domain under ${cluster.mainDomainName}: ${cluster.rationale}`,
+            baseCount: 0,
+            parentDomainId: cluster.mainDomainId,
+            isSubDomain: true,
+          });
+        }
+
+        const subHubId = `hub-${cluster.subDomainId}`;
+        const parentHubIdx = nextNodes.findIndex(
+          (n) => n.kind === 'hub' && n.domainId === cluster.mainDomainId
+        );
+        const parentHub = parentHubIdx >= 0 ? nextNodes[parentHubIdx] : undefined;
+
+        const baseAngle = parentHub ? Math.atan2(parentHub.y, parentHub.x) : (cIdx * 1.4);
+        const spreadAngle = baseAngle + (cIdx % 2 === 0 ? 1 : -1) * (0.28 + Math.floor(cIdx / 2) * 0.25);
+        const hubX = Math.round(
+          Math.max(-390, Math.min(390, (parentHub?.x ?? 0) + Math.cos(spreadAngle) * 110))
+        );
+        const hubY = Math.round(
+          Math.max(-270, Math.min(270, (parentHub?.y ?? 0) + Math.sin(spreadAngle) * 90))
+        );
+
+        let subHubIdx = nextNodes.findIndex((n) => n.id === subHubId);
+        const groupedIds: string[] = [];
+
+        cluster.notes.forEach((noteRef, nIdx) => {
+          const targetIdx = nextNodes.findIndex(
+            (n) =>
+              n.id === noteRef.nodeId ||
+              (noteRef.vaultRelativePath && n.vaultRelativePath === noteRef.vaultRelativePath)
+          );
+          if (targetIdx < 0) return;
+
+          const existing = nextNodes[targetIdx];
+          groupedIds.push(existing.id);
+
+          const moved =
+            movedByNodeId.get(noteRef.nodeId) ||
+            (noteRef.vaultRelativePath ? movedByOldPath.get(noteRef.vaultRelativePath) : undefined);
+
+          const satAngle = ((nIdx + 1) / Math.max(cluster.notes.length, 1)) * Math.PI * 2;
+          const satRadius = 72 + (nIdx % 2) * 18;
+          const sx = Math.round(Math.max(-415, Math.min(415, hubX + Math.cos(satAngle) * satRadius)));
+          const sy = Math.round(Math.max(-295, Math.min(295, hubY + Math.sin(satAngle) * satRadius)));
+
+          const nextLinks = existing.links.filter((l) => !parentHub || l !== parentHub.id);
+          if (!nextLinks.includes(subHubId)) {
+            nextLinks.push(subHubId);
+          }
+
+          nextNodes[targetIdx] = {
+            ...existing,
+            domainId: cluster.subDomainId,
+            x: sx,
+            y: sy,
+            links: nextLinks,
+            vaultRelativePath: moved?.newPath ?? existing.vaultRelativePath,
+            locationTag: moved?.newPath
+              ? `vault:${moved.newPath}`
+              : existing.locationTag,
+          };
+        });
+
+        const subHubLinks = Array.from(
+          new Set([
+            ...(parentHub ? [parentHub.id] : ['you']),
+            ...groupedIds,
+          ])
+        );
+
+        if (subHubIdx < 0) {
+          nextNodes.push({
+            id: subHubId,
+            title: cluster.subDomainTitle,
+            domainId: cluster.subDomainId,
+            kind: 'hub',
+            isSubDomainHub: true,
+            summary: cluster.rationale,
+            content: `Sub-domain created by Brain Scan under ${cluster.mainDomainName} grouping ${cluster.notes.length} similar notes.`,
+            tags: ['sub-domain', cluster.mainDomainId],
+            x: hubX,
+            y: hubY,
+            links: subHubLinks,
+            updatedAt: 'Today',
+            importance: 8,
+            status: 'active',
+          });
+        } else {
+          nextNodes[subHubIdx] = {
+            ...nextNodes[subHubIdx],
+            title: cluster.subDomainTitle,
+            links: Array.from(new Set([...nextNodes[subHubIdx].links, ...subHubLinks])),
+          };
+        }
+
+        if (parentHubIdx >= 0 && !nextNodes[parentHubIdx].links.includes(subHubId)) {
+          nextNodes[parentHubIdx] = {
+            ...nextNodes[parentHubIdx],
+            links: [...nextNodes[parentHubIdx].links, subHubId],
+          };
+        }
+      });
+
+      const summaryNames = clusters
+        .slice(0, 3)
+        .map((c) => c.subDomainTitle)
+        .join(', ');
+      const totalMovedNotes = clusters.reduce((sum, c) => sum + c.notes.length, 0);
+      const actEntry: ActivityEvent = {
+        id: `act-${Date.now()}`,
+        time: getCurrentTimeLabel(),
+        title: 'Brain Scan Organized',
+        subtitle: `${clusters.length} sub-domain(s) (${summaryNames}) · ${totalMovedNotes} notes`,
+        category: 'Brain Scan',
+      };
+
+      return {
+        ...prev,
+        domains: nextDomains,
+        nodes: nextNodes,
+        activities: [actEntry, ...prev.activities].slice(0, 24),
+      };
+    });
+
+    await syncVaultToMap();
+  };
+
+  const handleQuickAction = (
+    action:
+      | 'new-note'
+      | 'new-task'
+      | 'capture-idea'
+      | 'import-file'
+      | 'connect-folder'
+      | 'brain-scan'
+      | 'daily-review'
+      | 'synthesize'
+  ) => {
+    switch (action) {
+      case 'new-note':
+        setActiveModal({
+          type: 'capture',
+          defaultDomainId: selectedDomainFilter || 'learning',
+          presetKindLabel: 'New Knowledge Note',
+        });
+        break;
+      case 'capture-idea':
+        setActiveModal({
+          type: 'capture',
+          defaultDomainId: 'ideas',
+          presetKindLabel: 'Capture Quick Idea',
+        });
+        break;
+      case 'new-task':
+        setActiveModal({ type: 'add-upcoming' });
+        break;
+      case 'import-file':
+        setActiveModal({ type: 'import-file' });
+        break;
+      case 'connect-folder':
+        setActiveModal({ type: 'connect-folder' });
+        break;
+      case 'brain-scan':
+        setActiveModal({ type: 'brain-scan' });
+        break;
+      case 'daily-review':
+        setActiveModal({ type: 'daily-review' });
+        break;
+      case 'synthesize':
+        handleRunAIQuery(
+          'Synthesize the strongest cross-domain connections across my active projects, AI & Technology notes, and current objectives, and suggest one high-leverage next milestone.'
+        );
+        break;
+    }
+  };
+
+  const handleSelectInsight = (insight: BrainInsight) => {
+    if (insight.relatedNodeId) {
+      setCenterTab('knowledge-map');
+      setMapViewMode('graph');
+      setSelectedNodeId(insight.relatedNodeId);
+    } else if (insight.relatedDomainId) {
+      setCenterTab('analytics');
+      setSelectedDomainFilter(insight.relatedDomainId);
+    }
+  };
+
+  const inspectedNode = brain.nodes.find((n) => n.id === selectedNodeId) ?? null;
+
+  const tabs: { id: CenterTab; label: string }[] = [
+    { id: 'knowledge-map', label: 'KNOWLEDGE MAP' },
+    { id: 'ask-chat', label: 'ASK & CHAT' },
+    { id: 'vault-search', label: 'VAULT & SEARCH' },
+    { id: 'sources-web', label: 'SOURCES & WEB' },
+    { id: 'plugins-backup', label: 'PLUGINS & BACKUP' },
+    { id: 'timeline', label: 'TIMELINE' },
+    { id: 'projects', label: 'PROJECTS' },
+    { id: 'goals', label: 'GOALS' },
+    { id: 'agents', label: 'AGENTS' },
+    { id: 'ai-router', label: 'AI ROUTER' },
+    { id: 'analytics', label: 'ANALYTICS' },
+  ];
+
+  const handleOpenVaultNoteFromUi = (relativePath: string) => {
+    setOpenVaultPath(relativePath);
+    setCenterTab('vault-search');
+  };
+
+  return (
+    <div className="min-h-screen flex flex-col bg-[#030812] text-slate-100 overflow-x-hidden">
+      {/* Top Command Header */}
+      <TopHeader
+        motto={brain.profile.headerMotto}
+        onUpdateMotto={(headerMotto) =>
+          setBrain((prev) => ({
+            ...prev,
+            profile: { ...prev.profile, headerMotto },
+          }))
+        }
+        focusMode={focusMode}
+        onToggleFocusMode={() => setFocusMode((f) => !f)}
+        searchQuery={searchQuery}
+        onSearchChange={setSearchQuery}
+        onSubmitQuery={(q) => handleRunAIQuery(q)}
+        isQueryingAI={isQueryingAI}
+        onOpenDomainsModal={() => setActiveModal({ type: 'manage-domains' })}
+        onOpenQuickCapture={() =>
+          setActiveModal({
+            type: 'capture',
+            defaultDomainId: selectedDomainFilter || 'ai-tech',
+            presetKindLabel: 'Quick Capture Node',
+          })
+        }
+        nodes={brain.nodes}
+        domains={brain.domains}
+        onSelectNode={(nodeId) => {
+          setCenterTab('knowledge-map');
+          setSelectedNodeId(nodeId);
+        }}
+        activeProvider={activeProvider}
+        onOpenAiRouter={() => setCenterTab('ai-router')}
+      />
+
+      {/* Workspace Mode Tabs: My Brain (Blank-Startable) vs Simulation (Testing Sandbox) */}
+      <div className="px-4 py-1.5 border-b border-cyan-500/20 bg-[#040d1c]/95 flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-1.5">
+          <div className="inline-flex items-center p-0.5 rounded-lg border border-cyan-500/30 bg-[#030814]">
+            <button
+              type="button"
+              disabled={isSwitchingWorkspace}
+              onClick={() => void handleSwitchWorkspaceMode('my-brain')}
+              className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-md text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                workspaceMode === 'my-brain'
+                  ? 'bg-cyan-500/25 text-white border border-cyan-400/50'
+                  : 'text-slate-400 hover:text-slate-200 border border-transparent'
+              }`}
+            >
+              <Brain className="w-3.5 h-3.5 text-cyan-300" />
+              <span>My Brain</span>
+              {workspaceMode === 'my-brain' && (
+                <span className="font-mono text-[10px] text-cyan-200 tabular-nums">
+                  · {brain.nodes.filter((n) => n.kind !== 'core').length} nodes
+                </span>
+              )}
+            </button>
+
+            <button
+              type="button"
+              disabled={isSwitchingWorkspace}
+              onClick={() => void handleSwitchWorkspaceMode('simulation')}
+              className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-md text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                workspaceMode === 'simulation'
+                  ? 'bg-amber-500/20 text-amber-100 border border-amber-400/50'
+                  : 'text-slate-400 hover:text-amber-200 border border-transparent'
+              }`}
+            >
+              <FlaskConical className="w-3.5 h-3.5 text-amber-300" />
+              <span>Simulation</span>
+            </button>
+          </div>
+
+          <span className="hidden md:inline text-[11px] text-slate-400 ml-1.5">
+            {workspaceMode === 'simulation'
+              ? 'Testing sandbox · isolated from your personal brain'
+              : vaultStatus && !vaultStatus.isSampleVault
+                ? `Vault: ${vaultStatus.vaultPath.split(/[\\/]/).pop() || 'Personal Vault'}`
+                : 'Personal workspace'}
+          </span>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {confirmingBlankStart ? (
+            <div className="flex flex-wrap items-center gap-2 px-2.5 py-1 rounded-lg border border-amber-400/45 bg-amber-500/10 text-xs text-amber-100">
+              <span>Clear My Brain to start completely blank? (Simulation stays intact)</span>
+              <button
+                type="button"
+                onClick={() => void handleBlankStart(true)}
+                className="px-2.5 py-0.5 rounded bg-rose-500/30 hover:bg-rose-500/45 border border-rose-400/60 text-white font-semibold cursor-pointer whitespace-nowrap"
+              >
+                Confirm Blank Start
+              </button>
+              <button
+                type="button"
+                onClick={() => setConfirmingBlankStart(false)}
+                className="px-2 py-0.5 rounded border border-slate-600 text-slate-300 hover:text-white cursor-pointer whitespace-nowrap"
+              >
+                Cancel
+              </button>
+            </div>
+          ) : workspaceMode === 'my-brain' ? (
+            <button
+              type="button"
+              disabled={isSwitchingWorkspace}
+              onClick={() => void handleBlankStart(false)}
+              title="Reset My Brain to a completely blank slate with nothing in it"
+              className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg border border-cyan-400/45 bg-cyan-500/15 hover:bg-cyan-500/25 text-xs font-medium text-cyan-100 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <Eraser className="w-3.5 h-3.5 text-cyan-300" />
+              <span>Blank Start</span>
+            </button>
+          ) : (
+            <>
+              <button
+                type="button"
+                disabled={isSwitchingWorkspace}
+                onClick={() => void handleResetSimulation()}
+                title="Restore Simulation sandbox back to its original seeded test data"
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-amber-400/40 bg-amber-500/10 hover:bg-amber-500/20 text-xs font-medium text-amber-100 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                <span>Reset Simulation</span>
+              </button>
+              <button
+                type="button"
+                disabled={isSwitchingWorkspace}
+                onClick={() => void handleBlankStart(true)}
+                title="Open My Brain with a completely blank start"
+                className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg border border-cyan-400/50 bg-cyan-500/20 hover:bg-cyan-500/35 text-xs font-semibold text-white transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <Eraser className="w-3.5 h-3.5 text-cyan-300" />
+                <span>Start Blank Brain</span>
+              </button>
+            </>
+          )}
+        </div>
+      </div>
+
+      {workspaceMode === 'simulation' && vaultStatus?.isSampleVault && !sampleBannerDismissed && (
+        <div className="px-4 py-1.5 border-b border-amber-400/30 bg-amber-500/10 text-xs text-amber-100 flex flex-wrap items-center justify-between gap-2">
+          <span>
+            <strong>Simulation Tab Active:</strong> Browsing fictional sample data &amp; sample vault for testing. Switch to <strong>My Brain</strong> or click <strong>Start Blank Brain</strong> when ready to build your own.
+          </span>
+          <button
+            type="button"
+            onClick={() => setSampleBannerDismissed(true)}
+            className="text-[11px] text-amber-200/80 hover:text-white cursor-pointer"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
+
+      {/* Main 3-Column HUD Workspace */}
+      <main className="flex-1 p-3 flex flex-col lg:flex-row gap-3 max-w-[1920px] w-full mx-auto">
+        {!isCenterExpanded && (
+          <LeftSidebar
+            profile={brain.profile}
+            objectives={brain.objectives}
+            domains={brain.domains}
+            nodes={brain.nodes}
+            selectedDomainFilter={selectedDomainFilter}
+            onSelectDomainFilter={(domainId) => {
+              setSelectedDomainFilter(domainId);
+              if (centerTab !== 'knowledge-map') {
+                setCenterTab('knowledge-map');
+              }
+            }}
+            onToggleObjective={handleToggleObjective}
+            onAddObjective={handleAddObjective}
+            onDeleteObjective={handleDeleteObjective}
+            onEditProfile={() => setActiveModal({ type: 'edit-profile' })}
+            onManageDomains={() => setActiveModal({ type: 'manage-domains' })}
+            onOpenBrainScan={() => setActiveModal({ type: 'brain-scan' })}
+            focusMode={focusMode}
+          />
+        )}
+
+        {/* Center Main Viewport + Bottom Activity/Upcoming/Quick Actions */}
+        <div className="flex-1 min-w-0 flex flex-col gap-3">
+          {/* Center HUD Frame */}
+          <section className="hud-panel hud-panel-glow flex-1 flex flex-col overflow-hidden min-h-[520px]">
+            {/* Tab Bar + View Mode Switcher */}
+            <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2 border-b border-cyan-500/25 bg-[#051022]/90">
+              <nav className="flex items-center gap-1 overflow-x-auto">
+                {tabs.map((tab) => {
+                  const active = centerTab === tab.id;
+                  return (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      onClick={() => setCenterTab(tab.id)}
+                      className={`px-3 py-1.5 text-[11px] font-semibold tracking-wider whitespace-nowrap shrink-0 rounded-t transition-colors cursor-pointer border-b-2 ${
+                        active
+                          ? 'text-white border-cyan-300 bg-cyan-500/15'
+                          : 'text-slate-400 border-transparent hover:text-cyan-200 hover:bg-cyan-500/5'
+                      }`}
+                      style={{ fontFamily: 'var(--font-display)' }}
+                    >
+                      {tab.label}
+                    </button>
+                  );
+                })}
+              </nav>
+
+              <div className="flex items-center gap-2 shrink-0">
+                {centerTab === 'knowledge-map' && (
+                  <div className="flex items-center p-0.5 rounded-lg border border-cyan-500/30 bg-[#040c1a]">
+                    {(['graph', 'list', 'map'] as const).map((mode) => (
+                      <button
+                        key={mode}
+                        type="button"
+                        onClick={() => setMapViewMode(mode)}
+                        className={`px-2.5 py-1 rounded-md text-[11px] font-medium capitalize transition-colors cursor-pointer ${
+                          mapViewMode === mode
+                            ? 'bg-cyan-500/25 text-white border border-cyan-400/50'
+                            : 'text-slate-400 hover:text-slate-200 border border-transparent'
+                        }`}
+                      >
+                        {mode}
+                      </button>
+                    ))}
+                  </div>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => setIsCenterExpanded((v) => !v)}
+                  title={isCenterExpanded ? 'Exit expanded view' : 'Expand center canvas'}
+                  className="p-1.5 rounded-lg border border-cyan-500/30 bg-[#040c1a] text-cyan-300 hover:text-white hover:border-cyan-400 transition-colors cursor-pointer"
+                >
+                  {isCenterExpanded ? (
+                    <Minimize2 className="w-3.5 h-3.5" />
+                  ) : (
+                    <Maximize2 className="w-3.5 h-3.5" />
+                  )}
+                </button>
+              </div>
+            </div>
+
+            {/* Active Center Viewport */}
+            <div className="flex-1 min-h-0 relative">
+              {centerTab === 'knowledge-map' ? (
+                <KnowledgeMapCanvas
+                  nodes={brain.nodes}
+                  domains={brain.domains}
+                  viewMode={mapViewMode}
+                  selectedDomainFilter={selectedDomainFilter}
+                  onClearDomainFilter={() => setSelectedDomainFilter(null)}
+                  searchQuery={searchQuery}
+                  selectedNodeId={selectedNodeId}
+                  onSelectNode={(id) => setSelectedNodeId(id)}
+                  onMoveNode={handleMoveNode}
+                  onQuickCreateInDomain={(domainId) =>
+                    setActiveModal({
+                      type: 'capture',
+                      defaultDomainId: domainId,
+                      presetKindLabel: 'Add Domain Node',
+                    })
+                  }
+                  workspaceMode={workspaceMode}
+                  onAddFirstNote={() =>
+                    setActiveModal({
+                      type: 'capture',
+                      defaultDomainId: brain.domains[0]?.id || 'general',
+                      presetKindLabel: 'Add Your First Note',
+                    })
+                  }
+                  onAddFirstDomain={() => setActiveModal({ type: 'manage-domains' })}
+                  onOpenVaultTab={() => setCenterTab('vault-search')}
+                  onOpenSimulationTab={() => void handleSwitchWorkspaceMode('simulation')}
+                />
+              ) : (
+                <CenterSubViews
+                  activeTab={centerTab}
+                  activities={brain.activities}
+                  projects={brain.projects}
+                  objectives={brain.objectives}
+                  agents={brain.agents}
+                  providers={aiProviders}
+                  activeProviderId={activeProviderId}
+                  activeBackendTarget={activeBackendTarget}
+                  domains={brain.domains}
+                  nodes={brain.nodes}
+                  profile={brain.profile}
+                  openVaultPath={openVaultPath}
+                  onVaultChanged={() => void syncVaultToMap()}
+                  onOpenVaultNote={handleOpenVaultNoteFromUi}
+                  onSelectBackendEngine={handleSelectBackendEngine}
+                  onRefreshBackendProviders={() => void loadBackendProviders()}
+                  onOpenLiveTroubleshoot={() => {
+                    setLiveChatMode('troubleshoot');
+                    setLiveChatOpen(true);
+                  }}
+                  onSelectNode={(id) => {
+                    setCenterTab('knowledge-map');
+                    setSelectedNodeId(id);
+                  }}
+                  onToggleObjective={handleToggleObjective}
+                  onAddObjective={handleAddObjective}
+                  onDeleteObjective={handleDeleteObjective}
+                  onAddProject={(proj) => {
+                    const created: BrainProject = {
+                      ...proj,
+                      id: `proj-${Date.now()}`,
+                    };
+                    setBrain((prev) => ({
+                      ...prev,
+                      projects: [created, ...prev.projects],
+                    }));
+                    appendActivity('New Project', proj.name, 'Projects');
+                  }}
+                  onToggleProject={handleToggleProject}
+                  onDeleteProject={handleDeleteProject}
+                  onRunAgentPrompt={(agent, prompt) => handleRunAIQuery(prompt, agent)}
+                  onAddAgent={handleAddAgent}
+                  onUpdateAgent={handleUpdateAgent}
+                  onDeleteAgent={handleDeleteAgent}
+                  onSelectProvider={handleSelectProvider}
+                  onAddProvider={handleAddProvider}
+                  onRemoveProvider={handleRemoveProvider}
+                  onRunProviderQuery={(prompt, provider, domainScopeId) =>
+                    handleRunAIQuery(prompt, undefined, { provider, domainScopeId })
+                  }
+                />
+              )}
+            </div>
+          </section>
+
+          {/* Bottom Strip (Quick Note Bar + Quick Actions) */}
+          {!isCenterExpanded && (
+            <BottomCenterStrip
+              onQuickAction={handleQuickAction}
+              vaultStatus={vaultStatus}
+              recentVaultDocs={recentVaultDocs}
+              activeProviderLabel={activeProviderLabel}
+              onOpenVaultNote={handleOpenVaultNoteFromUi}
+              onOpenImportSource={() => setCenterTab('sources-web')}
+              onOpenAskMyNotes={() => setCenterTab('ask-chat')}
+              onOpenLiveChat={(nextMode) => {
+                setLiveChatMode(nextMode);
+                setLiveChatOpen(true);
+              }}
+              onVaultChanged={() => void syncVaultToMap()}
+              quickNoteFocusTrigger={quickNoteFocusTrigger}
+            />
+          )}
+        </div>
+
+        {!isCenterExpanded && (
+          <RightSidebar
+            agents={brain.agents}
+            contextSources={brain.contextSources}
+            insights={brain.insights}
+            connectedFoldersCount={(brain.connectedFolders ?? []).length}
+            onOpenConnectFolder={() => setActiveModal({ type: 'connect-folder' })}
+            onSelectAgent={(agent) =>
+              setActiveModal({ type: 'assign-objective', agent })
+            }
+            onAssignObjective={() => setActiveModal({ type: 'assign-objective' })}
+            onManageAgents={() => setCenterTab('agents')}
+            onToggleContextSource={(id) =>
+              setBrain((prev) => ({
+                ...prev,
+                contextSources: prev.contextSources.map((s) =>
+                  s.id === id ? { ...s, enabled: !s.enabled } : s
+                ),
+              }))
+            }
+            onSyncAllSources={handleSyncAllSources}
+            isSyncingSources={isSyncingSources}
+            onSelectInsight={handleSelectInsight}
+            focusMode={focusMode}
+          />
+        )}
+      </main>
+
+      {/* Node Inspector Drawer */}
+      <NodeInspectorModal
+        node={inspectedNode}
+        allNodes={brain.nodes}
+        domains={brain.domains}
+        activeBackendTarget={activeBackendTarget}
+        onClose={() => setSelectedNodeId(null)}
+        onSaveNode={handleSaveNode}
+        onDeleteNode={handleDeleteNode}
+        onToggleLink={handleToggleLink}
+        onSelectNode={(id) => setSelectedNodeId(id)}
+        onCreateSnapshot={handleCreateSnapshot}
+        onRevertSnapshot={handleRevertSnapshot}
+        onShiftNodeContent={handleShiftNodeContent}
+        onCreateSuggestedNode={handleCreateSuggestedNode}
+        onAskAIAboutNode={(node) => {
+          setSelectedNodeId(null);
+          handleRunAIQuery(
+            `Analyze the node "${node.title}" (${node.summary}) in relation to my mission "${brain.profile.missionTitle}" and suggest high-value connections or next actions.`
+          );
+        }}
+      />
+
+      {/* Action & AI Modals */}
+      <ActionModals
+        modal={activeModal}
+        onClose={() => setActiveModal(null)}
+        onSwitchModal={(next) => setActiveModal(next)}
+        domains={brain.domains}
+        nodes={brain.nodes}
+        connectedFolders={brain.connectedFolders ?? []}
+        activeProvider={activeProvider}
+        activeBackendTarget={activeBackendTarget}
+        profile={brain.profile}
+        agents={brain.agents}
+        workspaceMode={workspaceMode}
+        onCreateNode={handleCreateNode}
+        onBatchCreateNodes={handleBatchCreateNodes}
+        onCommitFolderNodes={handleCommitFolderNodes}
+        onRemoveConnectedFolder={handleRemoveConnectedFolder}
+        onApplyBrainScan={handleApplyBrainScan}
+        onUpdateProfile={(profile: UserProfile) =>
+          setBrain((prev) => ({ ...prev, profile }))
+        }
+        onResetWorkspace={() => {
+          if (workspaceMode === 'simulation') {
+            void handleResetSimulation();
+          } else {
+            void handleBlankStart(true);
+          }
+        }}
+        onAddDomain={(name, color, description) => {
+          const id = name
+            .toLowerCase()
+            .replace(/[^a-z0-9]+/g, '-')
+            .replace(/(^-|-$)/g, '');
+          if (!id) return;
+          setBrain((prev) => {
+            if (prev.domains.some((d) => d.id === id)) return prev;
+            const existingHubs = prev.nodes.filter((n) => n.kind === 'hub' && !n.isSubDomainHub).length;
+            const angle = (existingHubs * 2.39996) % (Math.PI * 2);
+            const hubId = `hub-${id}`;
+            const hubNode: BrainNode = {
+              id: hubId,
+              title: name,
+              domainId: id,
+              kind: 'hub',
+              summary: description || 'Custom life domain',
+              content: '',
+              tags: [],
+              x: Math.round(Math.cos(angle) * 195),
+              y: Math.round(Math.sin(angle) * 145),
+              links: ['you'],
+              updatedAt: 'Today',
+              importance: 9,
+              status: 'evergreen',
+            };
+            const hasHub = prev.nodes.some((n) => n.id === hubId);
+            const nextNodes = hasHub
+              ? prev.nodes
+              : [
+                  ...prev.nodes.map((n) =>
+                    n.id === 'you' ? { ...n, links: [...n.links, hubId] } : n
+                  ),
+                  hubNode,
+                ];
+            return {
+              ...prev,
+              domains: [
+                ...prev.domains,
+                {
+                  id,
+                  name,
+                  color,
+                  glowColor: `${color}88`,
+                  description: description || 'Custom life domain',
+                  baseCount: 0,
+                },
+              ],
+              nodes: nextNodes,
+            };
+          });
+        }}
+        onAddUpcomingItem={(time, title, domainId) => {
+          setBrain((prev) => ({
+            ...prev,
+            upcoming: [
+              ...prev.upcoming,
+              {
+                id: `up-${Date.now()}`,
+                time,
+                title,
+                domainId,
+                completed: false,
+              },
+            ].sort((a, b) => a.time.localeCompare(b.time)),
+          }));
+          appendActivity('Scheduled Block', `${time} · ${title}`, 'Schedule');
+        }}
+        onRunAIQuery={handleRunAIQuery}
+      />
+
+      {/* Global Live AI Chat & Approval-Gated Program Troubleshooter */}
+      <LiveAiChatWidget
+        isOpen={liveChatOpen}
+        mode={liveChatMode}
+        activeBackendTarget={activeBackendTarget}
+        activeRouterProviderName={activeProvider?.name ?? 'AI'}
+        onOpen={(nextMode) => {
+          if (nextMode) setLiveChatMode(nextMode);
+          setLiveChatOpen(true);
+        }}
+        onClose={() => setLiveChatOpen(false)}
+        onChangeMode={(nextMode) => setLiveChatMode(nextMode)}
+        onSelectBackendEngine={handleSelectBackendEngine}
+        onVaultChanged={() => void syncVaultToMap()}
+      />
+    </div>
+  );
+}

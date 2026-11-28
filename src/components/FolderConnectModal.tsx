@@ -1,0 +1,1017 @@
+import React, { useMemo, useRef, useState } from 'react';
+import {
+  X,
+  FolderSync,
+  FolderOpen,
+  Sparkles,
+  Loader2,
+  FileText,
+  CheckCircle2,
+  Trash2,
+  RefreshCw,
+  Search,
+  Check,
+  AlertCircle,
+  Link2,
+  MapPin,
+  ShieldCheck,
+  AlertTriangle,
+} from 'lucide-react';
+import { BrainNode, ConnectedFolder, LifeDomain } from '../types/brain';
+import type { SelectedBackendTarget } from '../utils/aiProviderSync';
+import {
+  canUseNativeDirectoryPicker,
+  deleteDirectoryHandle,
+  FolderScanResult,
+  loadDirectoryHandle,
+  saveDirectoryHandle,
+  ScannedFolderFile,
+  scanFromDataTransfer,
+  scanFromDirectoryHandle,
+  scanFromFileList,
+} from '../utils/folderScanner';
+import { cacheSessionFile } from '../utils/universalFileReader';
+
+export interface AnalyzedFolderItem extends ScannedFolderFile {
+  selected: boolean;
+  alreadyAdded: boolean;
+  analyzed: boolean;
+  title: string;
+  domainId: string;
+  summary: string;
+  detectedFormat: string;
+  tags: string[];
+  locationTag: string;
+  analysisReady: boolean;
+  infoAssessment: string;
+  connectToIds: string[];
+  relatedFileIds: string[];
+  priority: 'high' | 'medium' | 'low';
+  rationale?: string;
+}
+
+export interface FolderOverviewSummary {
+  detectedTheme: string;
+  summary: string;
+  recommendedDomainId: string;
+}
+
+export interface FolderCommitPayload {
+  folder: {
+    id: string;
+    name: string;
+    totalFilesFound: number;
+    hasLiveHandle: boolean;
+    scannedRelativePaths: string[];
+    requiredInfoCriteria?: string;
+  };
+  items: Array<{
+    fileId: string;
+    relativePath: string;
+    title: string;
+    domainId: string;
+    summary: string;
+    content: string;
+    tags: string[];
+    connectToIds: string[];
+    relatedFileIds: string[];
+    sourceFileType: string;
+    sourceSizeBytes: number;
+    sourceLastModified: number;
+    locationTag: string;
+    analysisReady: boolean;
+    infoAssessment: string;
+    requiredInfoCriteria?: string;
+  }>;
+}
+
+interface FolderConnectModalProps {
+  domains: LifeDomain[];
+  nodes: BrainNode[];
+  connectedFolders: ConnectedFolder[];
+  activeBackendTarget?: SelectedBackendTarget;
+  onClose: () => void;
+  onSwitchToFileIngest: () => void;
+  onRemoveConnectedFolder: (folderId: string) => void;
+  onCommitFolderNodes: (payload: FolderCommitPayload) => void;
+}
+
+function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+export const FolderConnectModal: React.FC<FolderConnectModalProps> = ({
+  domains,
+  nodes,
+  connectedFolders,
+  activeBackendTarget,
+  onClose,
+  onSwitchToFileIngest,
+  onRemoveConnectedFolder,
+  onCommitFolderNodes,
+}) => {
+  const folderInputRef = useRef<HTMLInputElement | null>(null);
+
+  const [activeFolderId, setActiveFolderId] = useState<string | null>(null);
+  const [activeFolderName, setActiveFolderName] = useState<string>('');
+  const [hasLiveHandle, setHasLiveHandle] = useState(false);
+  const [requiredInfoCriteria, setRequiredInfoCriteria] = useState('');
+  const [scanStats, setScanStats] = useState<{
+    totalSeen: number;
+    skippedCount: number;
+  } | null>(null);
+
+  const [items, setItems] = useState<AnalyzedFolderItem[]>([]);
+  const [folderOverview, setFolderOverview] =
+    useState<FolderOverviewSummary | null>(null);
+  const [filterText, setFilterText] = useState('');
+  const [isDragging, setIsDragging] = useState(false);
+  const [isScanning, setIsScanning] = useState(false);
+  const [isAnalyzing, setIsAnalyzing] = useState(false);
+  const [analysisProgress, setAnalysisProgress] = useState('');
+  const [error, setError] = useState<string | null>(null);
+
+  const defaultDomainId =
+    domains.find((d) => d.id === 'learning')?.id ?? domains[0]?.id ?? 'learning';
+
+  const applyScanResult = (
+    result: FolderScanResult,
+    existingFolder?: ConnectedFolder,
+    liveHandleFlag = false
+  ) => {
+    const matchedFolder =
+      existingFolder ??
+      connectedFolders.find(
+        (cf) => cf.name.toLowerCase() === result.folderName.toLowerCase()
+      );
+    const folderId =
+      matchedFolder?.id ??
+      `folder-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+
+    if (matchedFolder?.requiredInfoCriteria && !requiredInfoCriteria) {
+      setRequiredInfoCriteria(matchedFolder.requiredInfoCriteria);
+    }
+
+    const knownPaths = new Set<string>([
+      ...(matchedFolder?.ingestedFilePaths ?? []),
+      ...nodes
+        .filter((n) => n.sourceFolderId === folderId && n.sourcePath)
+        .map((n) => n.sourcePath as string),
+    ]);
+
+    const staged: AnalyzedFolderItem[] = result.files.map((file) => {
+      if (file.rawFile) {
+        cacheSessionFile(folderId, file.relativePath, file.rawFile);
+      }
+
+      const alreadyAdded = knownPaths.has(file.relativePath);
+      const cleanTitle = file.fileName.replace(/\.[^.]+$/, '');
+      const locationTag = `loc:${result.folderName}/${file.relativePath}`;
+      const subParts = file.relativePath.split('/');
+      const subTag =
+        subParts.length > 1
+          ? subParts[0].toLowerCase().replace(/[^a-z0-9-]+/g, '-')
+          : '';
+      const hasSubstantiveData = file.size > 0 && file.encoding !== 'metadata-only';
+
+      return {
+        ...file,
+        selected: !alreadyAdded,
+        alreadyAdded,
+        analyzed: false,
+        title: cleanTitle || file.fileName,
+        domainId: defaultDomainId,
+        summary: `Connected reference at ${result.folderName}/${file.relativePath} (${file.formatLabel}, ${formatBytes(file.size)})`,
+        detectedFormat: file.formatLabel,
+        tags: [
+          'folder-ref',
+          ...(subTag ? [subTag] : []),
+          hasSubstantiveData ? 'analysis-ready' : 'needs-info',
+          locationTag,
+        ],
+        locationTag,
+        analysisReady: hasSubstantiveData,
+        infoAssessment: hasSubstantiveData
+          ? 'File readable; click Read & Tag Selected for full AI summary and info check.'
+          : 'Large binary metadata only; verify or tag required context.',
+        connectToIds: [],
+        relatedFileIds: [],
+        priority: 'medium',
+      };
+    });
+
+    setActiveFolderId(folderId);
+    setActiveFolderName(result.folderName);
+    setHasLiveHandle(liveHandleFlag || Boolean(matchedFolder?.hasLiveHandle));
+    setScanStats({
+      totalSeen: result.totalSeen,
+      skippedCount: result.skippedCount,
+    });
+    setFolderOverview(null);
+    setItems(staged);
+
+    if (staged.length === 0) {
+      setError(
+        `No files were found inside "${result.folderName}" (system junk and build directories like node_modules/.git are skipped automatically).`
+      );
+    }
+  };
+
+  const handleConnectNewFolder = async (targetFolder?: ConnectedFolder) => {
+    setError(null);
+    if (canUseNativeDirectoryPicker()) {
+      try {
+        setIsScanning(true);
+        const win = window as unknown as {
+          showDirectoryPicker: (opts?: { mode?: 'read' }) => Promise<{
+            name: string;
+            kind: 'directory';
+          }>;
+        };
+        const dirHandle = await win.showDirectoryPicker({ mode: 'read' });
+        const result = await scanFromDirectoryHandle(dirHandle);
+        const folderId =
+          targetFolder?.id ??
+          connectedFolders.find(
+            (cf) => cf.name.toLowerCase() === result.folderName.toLowerCase()
+          )?.id ??
+          `folder-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+        await saveDirectoryHandle(folderId, dirHandle);
+        applyScanResult(
+          result,
+          {
+            ...(targetFolder ?? {
+              id: folderId,
+              name: result.folderName,
+              lastScannedAt: '',
+              totalFilesFound: 0,
+              addedCount: 0,
+              ingestedFilePaths: [],
+            }),
+            id: folderId,
+          },
+          true
+        );
+        return;
+      } catch (err: unknown) {
+        const errName = (err as { name?: string })?.name;
+        if (errName === 'AbortError') {
+          return;
+        }
+        setError(
+          err instanceof Error ? err.message : 'Unable to access selected folder.'
+        );
+        return;
+      } finally {
+        setIsScanning(false);
+      }
+    }
+
+    folderInputRef.current?.click();
+  };
+
+  const handleRescanConnectedFolder = async (folder: ConnectedFolder) => {
+    setError(null);
+    const savedHandle = await loadDirectoryHandle(folder.id);
+    if (savedHandle && canUseNativeDirectoryPicker()) {
+      try {
+        setIsScanning(true);
+        const result = await scanFromDirectoryHandle(savedHandle);
+        applyScanResult(result, folder, true);
+        return;
+      } catch (err: unknown) {
+        setError(
+          err instanceof Error
+            ? err.message
+            : `Re-scan permission for "${folder.name}" failed. Re-select the folder below.`
+        );
+      } finally {
+        setIsScanning(false);
+      }
+    }
+
+    folderInputRef.current?.click();
+  };
+
+  const handleFolderInputChange = async (
+    e: React.ChangeEvent<HTMLInputElement>
+  ) => {
+    const fileList = e.target.files;
+    if (!fileList || fileList.length === 0) return;
+    setError(null);
+    setIsScanning(true);
+    try {
+      const result = await scanFromFileList(fileList);
+      applyScanResult(result);
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Failed to scan folder.');
+    } finally {
+      setIsScanning(false);
+      e.target.value = '';
+    }
+  };
+
+  const handleFolderDrop = async (e: React.DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    setIsDragging(false);
+    setError(null);
+    setIsScanning(true);
+    try {
+      const result = await scanFromDataTransfer(e.dataTransfer);
+      applyScanResult(result);
+    } catch (err: unknown) {
+      setError(
+        err instanceof Error ? err.message : 'Failed to read dropped folder.'
+      );
+    } finally {
+      setIsScanning(false);
+    }
+  };
+
+  const selectedItems = useMemo(
+    () => items.filter((item) => item.selected),
+    [items]
+  );
+
+  const visibleItems = useMemo(() => {
+    const q = filterText.trim().toLowerCase();
+    if (!q) return items;
+    return items.filter(
+      (item) =>
+        item.title.toLowerCase().includes(q) ||
+        item.relativePath.toLowerCase().includes(q) ||
+        item.detectedFormat.toLowerCase().includes(q) ||
+        item.tags.some((t) => t.toLowerCase().includes(q))
+    );
+  }, [items, filterText]);
+
+  const handleAnalyzeSelected = async () => {
+    const targets = selectedItems;
+    if (targets.length === 0) return;
+    if (activeBackendTarget && !activeBackendTarget.canExecuteViaBackend) {
+      setError(activeBackendTarget.reasonIfUnsupported || 'Selected assistant is web-only.');
+      return;
+    }
+
+    setIsAnalyzing(true);
+    setError(null);
+    setAnalysisProgress('');
+
+    // Payload-aware chunking so binary/media files remain lightweight per HTTP batch
+    const batches: AnalyzedFolderItem[][] = [];
+    let currentBatch: AnalyzedFolderItem[] = [];
+    let currentBytes = 0;
+
+    for (const item of targets) {
+      const weight = item.data.length;
+      if (
+        currentBatch.length > 0 &&
+        (currentBatch.length >= 5 || currentBytes + weight > 6 * 1024 * 1024)
+      ) {
+        batches.push(currentBatch);
+        currentBatch = [];
+        currentBytes = 0;
+      }
+      currentBatch.push(item);
+      currentBytes += weight;
+    }
+    if (currentBatch.length > 0) batches.push(currentBatch);
+
+    let latestOverview: FolderOverviewSummary | null = folderOverview;
+
+    try {
+      for (let batchIdx = 0; batchIdx < batches.length; batchIdx++) {
+        const chunk = batches[batchIdx];
+        setAnalysisProgress(
+          batches.length > 1
+            ? `Reading & Tagging batch ${batchIdx + 1}/${batches.length}...`
+            : `Reading & Tagging ${chunk.length} files...`
+        );
+
+        const response = await fetch('/api/brain/analyze-folder', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            providerId: activeBackendTarget?.providerId,
+            modelId: activeBackendTarget?.modelId,
+            customBaseUrl: activeBackendTarget?.customBaseUrl,
+            folderName: activeFolderName,
+            requiredInfoCriteria: requiredInfoCriteria.trim() || undefined,
+            files: chunk.map((f) => ({
+              id: f.id,
+              fileName: f.fileName,
+              relativePath: f.relativePath,
+              mimeType: f.mimeType,
+              size: f.size,
+              encoding: f.encoding,
+              data: f.data,
+            })),
+            domains: domains.map((d) => ({
+              id: d.id,
+              name: d.name,
+              description: d.description,
+            })),
+            existingNodes: nodes
+              .filter((n) => n.kind !== 'core')
+              .map((n) => ({
+                id: n.id,
+                title: n.title,
+                domainId: n.domainId,
+                summary: n.summary,
+              })),
+          }),
+        });
+
+        const data = await response.json();
+        if (!response.ok) {
+          setError(data.error || `Folder analysis failed (${response.status}).`);
+          return;
+        }
+
+        if (batchIdx === 0 && data.folderOverview) {
+          latestOverview = data.folderOverview as FolderOverviewSummary;
+          setFolderOverview(latestOverview);
+        }
+
+        const analyzedMap = new Map<
+          string,
+          {
+            fileId: string;
+            title: string;
+            domainId: string;
+            summary: string;
+            detectedFormat: string;
+            tags: string[];
+            locationTag: string;
+            analysisReady: boolean;
+            infoAssessment: string;
+            connectToIds: string[];
+            relatedFileIds: string[];
+            priority: 'high' | 'medium' | 'low';
+            rationale: string;
+          }
+        >();
+        for (const entry of data.analyzedFiles ?? []) {
+          analyzedMap.set(entry.fileId, entry);
+        }
+
+        setItems((prev) =>
+          prev.map((item) => {
+            const match = analyzedMap.get(item.id);
+            if (!match) return item;
+            return {
+              ...item,
+              analyzed: true,
+              title: match.title || item.title,
+              domainId: match.domainId || item.domainId,
+              summary: match.summary || item.summary,
+              detectedFormat: match.detectedFormat || item.detectedFormat,
+              tags: match.tags?.length ? match.tags : item.tags,
+              locationTag: match.locationTag || item.locationTag,
+              analysisReady: Boolean(match.analysisReady),
+              infoAssessment: match.infoAssessment || item.infoAssessment,
+              connectToIds: match.connectToIds ?? [],
+              relatedFileIds: match.relatedFileIds ?? [],
+              priority: match.priority ?? 'medium',
+              rationale: match.rationale,
+            };
+          })
+        );
+      }
+    } catch (err: unknown) {
+      setError(
+        err instanceof Error ? err.message : 'Unable to analyze folder contents.'
+      );
+    } finally {
+      setIsAnalyzing(false);
+      setAnalysisProgress('');
+    }
+  };
+
+  const handleToggleAnalysisReady = (fileId: string) => {
+    setItems((prev) =>
+      prev.map((item) => {
+        if (item.id !== fileId) return item;
+        const nextReady = !item.analysisReady;
+        const cleanedTags = item.tags.filter(
+          (t) => t !== 'analysis-ready' && t !== 'needs-info'
+        );
+        return {
+          ...item,
+          analysisReady: nextReady,
+          tags: [
+            ...cleanedTags,
+            nextReady ? 'analysis-ready' : 'needs-info',
+          ],
+        };
+      })
+    );
+  };
+
+  const handleCommit = () => {
+    if (!activeFolderId || selectedItems.length === 0) return;
+
+    const cleanFolder = activeFolderName || 'Connected Folder';
+    onCommitFolderNodes({
+      folder: {
+        id: activeFolderId,
+        name: cleanFolder,
+        totalFilesFound: items.length,
+        hasLiveHandle,
+        scannedRelativePaths: selectedItems.map((i) => i.relativePath),
+        requiredInfoCriteria: requiredInfoCriteria.trim() || undefined,
+      },
+      items: selectedItems.map((item) => {
+        const referenceContent = [
+          `Connected File Reference (Live Location Link — no duplicate copy stored)`,
+          `Location: ${cleanFolder}/${item.relativePath}`,
+          `Location Tag: ${item.locationTag}`,
+          `Format: ${item.detectedFormat} (${item.mimeType}) · ${formatBytes(item.size)}`,
+          `Analysis Readiness: ${item.analysisReady ? 'Ready — tagged with required information' : 'Needs additional info tag before analysis'}`,
+          item.infoAssessment ? `Info Assessment: ${item.infoAssessment}` : '',
+          '',
+          `Summary:`,
+          item.summary,
+        ]
+          .filter(Boolean)
+          .join('\n');
+
+        return {
+          fileId: item.id,
+          relativePath: item.relativePath,
+          title: item.title.trim() || item.fileName,
+          domainId: item.domainId,
+          summary:
+            item.summary.trim() ||
+            `Connected reference at ${cleanFolder}/${item.relativePath}`,
+          content: referenceContent,
+          tags: item.tags,
+          connectToIds: item.connectToIds,
+          relatedFileIds: item.relatedFileIds,
+          sourceFileType: item.detectedFormat || item.formatLabel,
+          sourceSizeBytes: item.size,
+          sourceLastModified: item.lastModified,
+          locationTag: item.locationTag,
+          analysisReady: item.analysisReady,
+          infoAssessment: item.infoAssessment,
+          requiredInfoCriteria: requiredInfoCriteria.trim() || undefined,
+        };
+      }),
+    });
+    onClose();
+  };
+
+  const newCount = items.filter((i) => !i.alreadyAdded).length;
+  const analyzedCount = selectedItems.filter((i) => i.analyzed).length;
+
+  return (
+    <div className="space-y-4">
+      {/* Hidden webkitdirectory input (sync click works inside iframes & all browsers) */}
+      <input
+        ref={folderInputRef}
+        type="file"
+        multiple
+        onChange={handleFolderInputChange}
+        className="hidden"
+        {...({
+          webkitdirectory: '',
+          directory: '',
+        } as React.InputHTMLAttributes<HTMLInputElement>)}
+      />
+
+      {/* Modal Header */}
+      <div className="flex items-center justify-between border-b border-cyan-500/20 pb-2.5">
+        <div className="flex items-center gap-2">
+          <FolderSync className="w-4 h-4 text-cyan-300" />
+          <h3 className="text-base font-semibold text-white">
+            Connect Folder (Summarize &amp; Tag Location)
+          </h3>
+        </div>
+        <button
+          type="button"
+          onClick={onClose}
+          className="text-slate-400 hover:text-white cursor-pointer"
+          aria-label="Close folder connection modal"
+        >
+          <X className="w-4 h-4" />
+        </button>
+      </div>
+
+      <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-300">
+        <p className="leading-relaxed">
+          Reads <strong className="text-white">any file type</strong> in a folder, creates a lightweight summary, and tags its exact location + required info readiness so matching files can be opened for deep analysis on demand.
+        </p>
+        <button
+          type="button"
+          onClick={onSwitchToFileIngest}
+          className="text-[11px] text-cyan-300 hover:text-cyan-100 underline-offset-2 hover:underline whitespace-nowrap shrink-0 cursor-pointer"
+        >
+          Or ingest &amp; convert full copies →
+        </button>
+      </div>
+
+      {/* Connected Folders Registry */}
+      {connectedFolders.length > 0 && (
+        <div className="space-y-2">
+          <div className="text-[11px] font-semibold tracking-wider text-cyan-300 uppercase">
+            Connected Folders ({connectedFolders.length})
+          </div>
+          <ul className="divide-y divide-cyan-500/15 rounded-lg border border-cyan-500/25 bg-[#051022]/85">
+            {connectedFolders.map((folder) => (
+              <li
+                key={folder.id}
+                className="flex items-center justify-between gap-3 px-3 py-2"
+              >
+                <div className="min-w-0 flex items-center gap-2.5">
+                  <FolderOpen className="w-4 h-4 text-cyan-300 shrink-0" />
+                  <div className="min-w-0">
+                    <div className="text-xs font-semibold text-white truncate">
+                      {folder.name}
+                    </div>
+                    <div className="text-[11px] text-slate-400 tabular-nums">
+                      {folder.addedCount} tagged · {folder.totalFilesFound} scanned · Last sync {folder.lastScannedAt}
+                    </div>
+                  </div>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => void handleRescanConnectedFolder(folder)}
+                    disabled={isScanning}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-cyan-500/35 bg-[#071832] hover:border-cyan-300 text-[11px] font-medium text-cyan-200 cursor-pointer disabled:opacity-50"
+                  >
+                    <RefreshCw className="w-3 h-3" />
+                    <span>Re-scan</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void deleteDirectoryHandle(folder.id);
+                      onRemoveConnectedFolder(folder.id);
+                    }}
+                    title="Disconnect folder"
+                    className="p-1 text-slate-400 hover:text-rose-300 cursor-pointer"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+
+      {/* Optional Required Information Filter for Analysis */}
+      <div className="rounded-lg border border-cyan-500/25 bg-[#051022]/85 px-3 py-2.5 space-y-1.5">
+        <label className="block text-[11px] font-medium text-cyan-200">
+          Required Information to Unlock Analysis (optional)
+        </label>
+        <input
+          type="text"
+          value={requiredInfoCriteria}
+          onChange={(e) => setRequiredInfoCriteria(e.target.value)}
+          placeholder="e.g., architecture specs, financial metrics, API schemas, or leave blank for auto-check"
+          className="w-full rounded border border-cyan-500/30 bg-[#040d1d] px-2.5 py-1.5 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-cyan-300"
+        />
+      </div>
+
+      {/* Dropzone & Folder Picker */}
+      <div
+        onDragOver={(e) => {
+          e.preventDefault();
+          setIsDragging(true);
+        }}
+        onDragLeave={() => setIsDragging(false)}
+        onDrop={(e) => void handleFolderDrop(e)}
+        className={`rounded-xl border border-dashed p-5 transition-colors flex flex-col items-center justify-center gap-2.5 text-center ${
+          isDragging
+            ? 'border-cyan-300 bg-cyan-500/15'
+            : 'border-cyan-400/45 bg-[#051022] hover:bg-cyan-500/5'
+        }`}
+      >
+        {isScanning ? (
+          <Loader2 className="w-6 h-6 text-cyan-300 animate-spin" />
+        ) : (
+          <FolderOpen className="w-6 h-6 text-cyan-300" />
+        )}
+
+        <div className="text-xs font-medium text-cyan-100">
+          {isScanning
+            ? 'Scanning all files in folder...'
+            : 'Drag & drop a folder here, or select a pre-existing directory'}
+        </div>
+
+        <div className="text-[11px] text-slate-400">
+          Reads PDF, DOCX, XLSX, PPTX, images, audio, video, code, archives &amp; text · Skips node_modules &amp; .git
+        </div>
+
+        <button
+          type="button"
+          onClick={() => void handleConnectNewFolder()}
+          disabled={isScanning}
+          className="mt-0.5 inline-flex items-center gap-1.5 px-4 py-2 rounded-lg border border-cyan-400/55 bg-cyan-500/20 hover:bg-cyan-500/35 text-xs font-semibold text-white cursor-pointer disabled:opacity-55"
+        >
+          <FolderSync className="w-3.5 h-3.5 text-cyan-200" />
+          <span>{activeFolderName ? 'Choose Another Folder' : 'Connect Folder'}</span>
+        </button>
+      </div>
+
+      {error && (
+        <div className="flex items-start gap-2 rounded-lg border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-xs text-rose-200">
+          <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+          <span>{error}</span>
+        </div>
+      )}
+
+      {/* Scanned Folder Preview & Analysis */}
+      {items.length > 0 && (
+        <div className="space-y-3 pt-1">
+          {/* Folder Scan Header Bar */}
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-cyan-500/20 pb-2">
+            <div>
+              <div className="text-xs font-semibold text-white">
+                {activeFolderName}
+              </div>
+              <div className="text-[11px] text-slate-400 tabular-nums">
+                {items.length} files indexed · {newCount} new · {items.length - newCount} already tagged
+                {scanStats && scanStats.skippedCount > 0
+                  ? ` · ${scanStats.skippedCount} system/ignored skipped`
+                  : ''}
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => void handleAnalyzeSelected()}
+              disabled={isAnalyzing || selectedItems.length === 0}
+              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg border border-cyan-400/60 bg-cyan-500/25 hover:bg-cyan-500/40 text-xs font-semibold text-white disabled:opacity-50 cursor-pointer whitespace-nowrap shrink-0"
+            >
+              {isAnalyzing ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Sparkles className="w-3.5 h-3.5 text-cyan-200" />
+              )}
+              <span>
+                {isAnalyzing
+                  ? analysisProgress || 'Reading & Tagging...'
+                  : `Read, Summarize & Tag (${selectedItems.length})`}
+              </span>
+            </button>
+          </div>
+
+          {/* AI Folder Synthesis Overview */}
+          {folderOverview && (
+            <div className="rounded-lg border border-cyan-400/35 bg-cyan-500/10 p-3 space-y-1">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs font-semibold text-cyan-100">
+                  {folderOverview.detectedTheme}
+                </span>
+                <span className="text-[11px] text-cyan-300">
+                  Primary Domain:{' '}
+                  {domains.find((d) => d.id === folderOverview.recommendedDomainId)
+                    ?.name ?? folderOverview.recommendedDomainId}
+                </span>
+              </div>
+              <p className="text-[11px] text-slate-200 leading-relaxed">
+                {folderOverview.summary}
+              </p>
+            </div>
+          )}
+
+          {/* Filter & Bulk Selection Controls */}
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="relative flex-1 min-w-[180px]">
+              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={filterText}
+                onChange={(e) => setFilterText(e.target.value)}
+                placeholder="Filter by file name, location, format, or tag..."
+                className="w-full rounded-lg border border-cyan-500/25 bg-[#040d1d] pl-8 pr-3 py-1.5 text-xs text-white focus:outline-none focus:border-cyan-300"
+              />
+            </div>
+
+            <div className="flex items-center gap-1.5 text-[11px]">
+              <button
+                type="button"
+                onClick={() =>
+                  setItems((prev) => prev.map((i) => ({ ...i, selected: true })))
+                }
+                className="px-2 py-1 rounded border border-cyan-500/25 bg-[#061428] hover:border-cyan-400 text-slate-200 cursor-pointer"
+              >
+                Select All
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  setItems((prev) =>
+                    prev.map((i) => ({ ...i, selected: !i.alreadyAdded }))
+                  )
+                }
+                className="px-2 py-1 rounded border border-cyan-500/25 bg-[#061428] hover:border-cyan-400 text-slate-200 cursor-pointer"
+              >
+                New Only
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  setItems((prev) => prev.map((i) => ({ ...i, selected: false })))
+                }
+                className="px-2 py-1 rounded border border-cyan-500/25 bg-[#061428] hover:border-cyan-400 text-slate-400 hover:text-slate-200 cursor-pointer"
+              >
+                Clear
+              </button>
+            </div>
+          </div>
+
+          {/* Scanned / Analyzed File List */}
+          <ul className="space-y-2 max-h-64 overflow-y-auto pr-1">
+            {visibleItems.map((item) => {
+              const domain = domains.find((d) => d.id === item.domainId);
+              const existingLinkTitles = item.connectToIds
+                .map((id) => nodes.find((n) => n.id === id)?.title)
+                .filter(Boolean);
+              const siblingLinkTitles = item.relatedFileIds
+                .map((id) => items.find((other) => other.id === id)?.title)
+                .filter(Boolean);
+
+              return (
+                <li
+                  key={item.id}
+                  className={`rounded-lg border p-3 space-y-1.5 transition-colors ${
+                    item.selected
+                      ? 'border-cyan-500/35 bg-[#051022]/95'
+                      : 'border-slate-800 bg-[#040b18]/70 opacity-65'
+                  }`}
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="flex items-center gap-2 min-w-0 flex-1">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setItems((prev) =>
+                            prev.map((f) =>
+                              f.id === item.id ? { ...f, selected: !f.selected } : f
+                            )
+                          )
+                        }
+                        aria-label={`Toggle ${item.fileName}`}
+                        className={`w-4 h-4 rounded border flex items-center justify-center shrink-0 cursor-pointer ${
+                          item.selected
+                            ? 'border-cyan-400 bg-cyan-500/30 text-cyan-100'
+                            : 'border-slate-600 bg-transparent text-transparent'
+                        }`}
+                      >
+                        <Check className="w-3 h-3 stroke-[3]" />
+                      </button>
+
+                      <FileText className="w-3.5 h-3.5 text-cyan-300 shrink-0" />
+
+                      <input
+                        type="text"
+                        value={item.title}
+                        onChange={(e) =>
+                          setItems((prev) =>
+                            prev.map((f) =>
+                              f.id === item.id ? { ...f, title: e.target.value } : f
+                            )
+                          )
+                        }
+                        className="flex-1 min-w-0 bg-transparent text-xs font-semibold text-white border-b border-transparent focus:border-cyan-400 focus:outline-none"
+                      />
+                    </div>
+
+                    <div className="flex items-center gap-2 shrink-0 text-[10px]">
+                      <button
+                        type="button"
+                        onClick={() => handleToggleAnalysisReady(item.id)}
+                        title="Toggle whether this file is tagged as having the required information for analysis"
+                        className={`inline-flex items-center gap-1 font-medium cursor-pointer ${
+                          item.analysisReady ? 'text-emerald-300' : 'text-amber-300'
+                        }`}
+                      >
+                        {item.analysisReady ? (
+                          <ShieldCheck className="w-3 h-3" />
+                        ) : (
+                          <AlertTriangle className="w-3 h-3" />
+                        )}
+                        <span>{item.analysisReady ? 'Analysis-Ready' : 'Needs Info'}</span>
+                      </button>
+                      {item.alreadyAdded && (
+                        <span className="text-amber-300 font-medium">
+                          Already Tagged
+                        </span>
+                      )}
+                      {item.analyzed && (
+                        <span className="inline-flex items-center gap-1 text-cyan-300 font-medium">
+                          <CheckCircle2 className="w-3 h-3" />
+                          <span>Summarized</span>
+                        </span>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2 pl-6">
+                    <div className="inline-flex items-center gap-1.5">
+                      <span
+                        className="w-2 h-2 rounded-full shrink-0"
+                        style={{ backgroundColor: domain?.color ?? '#38bdf8' }}
+                      />
+                      <select
+                        value={item.domainId}
+                        onChange={(e) =>
+                          setItems((prev) =>
+                            prev.map((f) =>
+                              f.id === item.id
+                                ? { ...f, domainId: e.target.value }
+                                : f
+                            )
+                          )
+                        }
+                        className="rounded border border-cyan-500/30 bg-[#040d1d] px-2 py-0.5 text-[11px] text-slate-100 focus:outline-none focus:border-cyan-300"
+                      >
+                        {domains.map((d) => (
+                          <option key={d.id} value={d.id}>
+                            {d.name}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <span className="inline-flex items-center gap-1 text-[10px] font-mono text-cyan-200/85 truncate">
+                      <MapPin className="w-3 h-3 text-cyan-400 shrink-0" />
+                      <span>
+                        {item.locationTag} · {item.detectedFormat} · {formatBytes(item.size)}
+                      </span>
+                    </span>
+                  </div>
+
+                  <p className="text-[11px] text-slate-300/90 leading-snug pl-6">
+                    {item.summary}
+                  </p>
+
+                  {item.analyzed && (
+                    <div className="text-[10px] text-cyan-200/80 pl-6 pt-1 border-t border-cyan-500/15 space-y-0.5">
+                      {item.infoAssessment && (
+                        <div className="text-slate-300">
+                          Info Check: {item.infoAssessment}
+                        </div>
+                      )}
+                      {item.tags.length > 0 && (
+                        <div className="text-slate-400">
+                          Tags: {item.tags.filter((t) => !t.startsWith('loc:')).join(' · ')}
+                        </div>
+                      )}
+                      {item.rationale && <div>Why: {item.rationale}</div>}
+                      {(existingLinkTitles.length > 0 ||
+                        siblingLinkTitles.length > 0) && (
+                        <div className="inline-flex items-center gap-1 flex-wrap text-cyan-200">
+                          <Link2 className="w-3 h-3 shrink-0" />
+                          <span>
+                            Links:{' '}
+                            {[...existingLinkTitles, ...siblingLinkTitles].join(
+                              ' · '
+                            )}
+                          </span>
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+        </div>
+      )}
+
+      {/* Footer Actions */}
+      <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-cyan-500/20">
+        <div className="text-[11px] text-slate-400 tabular-nums">
+          {items.length > 0
+            ? `${selectedItems.length} selected (${analyzedCount} summarized & location-tagged)`
+            : 'Connect a folder to summarize files & tag their locations'}
+        </div>
+
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={onClose}
+            className="px-3 py-1.5 rounded-lg border border-slate-700 text-xs text-slate-300 cursor-pointer"
+          >
+            Cancel
+          </button>
+          <button
+            type="button"
+            disabled={selectedItems.length === 0 || isAnalyzing}
+            onClick={handleCommit}
+            className="px-4 py-1.5 rounded-lg border border-cyan-300/60 bg-cyan-500/25 hover:bg-cyan-500/40 text-xs font-semibold text-white disabled:opacity-45 cursor-pointer"
+          >
+            Connect &amp; Add {selectedItems.length > 0 ? `(${selectedItems.length}) ` : ''}References
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+};
