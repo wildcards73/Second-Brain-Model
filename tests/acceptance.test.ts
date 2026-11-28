@@ -29,7 +29,15 @@ import {
   createDensityColorScale,
 } from '../src/utils/networkDensity.ts';
 import { applyBrainScanOrganization } from '../src/utils/brainScanOrganizer.ts';
-import type { BrainState } from '../src/types/brain.ts';
+import {
+  canCreateChildSubDomain,
+  enforceCleanSubDomainLinksForNodes,
+  getDomainDepth,
+  getDomainDescendantIds,
+  MAX_SUBDOMAIN_DEPTH,
+  toggleNodeLinkWithSubDomainCleanup,
+} from '../src/utils/domainHierarchy.ts';
+import type { BrainState, LifeDomain } from '../src/types/brain.ts';
 
 describe('Second Brain OS — Local-First Acceptance Suite', () => {
   let tmpDataDir: string;
@@ -2281,6 +2289,389 @@ describe('Second Brain OS — Local-First Acceptance Suite', () => {
       fs.rmSync(tmpRoot, { recursive: true, force: true });
     }
   });
+
+  test('23. Supports up to 5 sub-domain nesting levels (blocking level 6) and automatically removes unnecessary connections when linking to a sub-domain', async () => {
+    // 1. Verify 5-level hierarchy depth checks, level 6 block, and recursive descendant lookup
+    assert.equal(MAX_SUBDOMAIN_DEPTH, 5);
+    const chainDomains: LifeDomain[] = [
+      { id: 'projects', name: 'Projects', color: '#fb923c', glowColor: '#fb923c', description: 'Root builds', baseCount: 0 },
+      { id: 'sub-l1', name: 'GameMind', color: '#fb923c', glowColor: '#fb923c', description: 'L1', baseCount: 0, parentDomainId: 'projects', isSubDomain: true },
+      { id: 'sub-l2', name: 'Combat', color: '#fb923c', glowColor: '#fb923c', description: 'L2', baseCount: 0, parentDomainId: 'sub-l1', isSubDomain: true },
+      { id: 'sub-l3', name: 'Boss AI', color: '#fb923c', glowColor: '#fb923c', description: 'L3', baseCount: 0, parentDomainId: 'sub-l2', isSubDomain: true },
+      { id: 'sub-l4', name: 'Phase Transitions', color: '#fb923c', glowColor: '#fb923c', description: 'L4', baseCount: 0, parentDomainId: 'sub-l3', isSubDomain: true },
+      { id: 'sub-l5', name: 'Stagger Tuning', color: '#fb923c', glowColor: '#fb923c', description: 'L5', baseCount: 0, parentDomainId: 'sub-l4', isSubDomain: true },
+      { id: 'finance', name: 'Finance', color: '#facc15', glowColor: '#facc15', description: 'Money', baseCount: 0 },
+    ];
+
+    assert.equal(getDomainDepth('projects', chainDomains), 0);
+    assert.equal(getDomainDepth('sub-l1', chainDomains), 1);
+    assert.equal(getDomainDepth('sub-l2', chainDomains), 2);
+    assert.equal(getDomainDepth('sub-l3', chainDomains), 3);
+    assert.equal(getDomainDepth('sub-l4', chainDomains), 4);
+    assert.equal(getDomainDepth('sub-l5', chainDomains), 5);
+
+    assert.equal(canCreateChildSubDomain('projects', chainDomains), true);
+    assert.equal(canCreateChildSubDomain('sub-l4', chainDomains), true);
+    assert.equal(canCreateChildSubDomain('sub-l5', chainDomains), false, 'Depth 6 sub-domain creation must be blocked');
+
+    const rootDescendants = getDomainDescendantIds('projects', chainDomains);
+    assert.deepEqual(
+      Array.from(rootDescendants).sort(),
+      ['projects', 'sub-l1', 'sub-l2', 'sub-l3', 'sub-l4', 'sub-l5'].sort()
+    );
+
+    // 2. Connecting a note with extra structural connections to an L5 sub-domain removes 'you' and other hubs bidirectionally while keeping semantic note links
+    const initialNodes = [
+      {
+        id: 'you',
+        title: 'YOU',
+        domainId: 'projects',
+        kind: 'core' as const,
+        summary: 'Core',
+        content: '',
+        tags: [],
+        x: 0,
+        y: 0,
+        links: ['hub-projects', 'hub-finance', 'hub-sub-l5', 'note-tuning-1', 'note-tuning-2'],
+        updatedAt: 'Today',
+        importance: 10,
+      },
+      {
+        id: 'hub-projects',
+        title: 'Projects',
+        domainId: 'projects',
+        kind: 'hub' as const,
+        summary: 'Root Hub',
+        content: '',
+        tags: ['projects'],
+        x: -100,
+        y: 0,
+        links: ['you', 'hub-sub-l1', 'note-tuning-1'],
+        updatedAt: 'Today',
+        importance: 9,
+      },
+      {
+        id: 'hub-finance',
+        title: 'Finance',
+        domainId: 'finance',
+        kind: 'hub' as const,
+        summary: 'Finance Hub',
+        content: '',
+        tags: ['finance'],
+        x: 100,
+        y: 0,
+        links: ['you', 'note-tuning-1'],
+        updatedAt: 'Today',
+        importance: 8,
+      },
+      {
+        id: 'hub-sub-l1',
+        title: 'GameMind',
+        domainId: 'sub-l1',
+        kind: 'hub' as const,
+        isSubDomainHub: true,
+        summary: 'L1 Hub',
+        content: '',
+        tags: [],
+        x: -140,
+        y: -40,
+        links: ['hub-projects', 'hub-sub-l2'],
+        updatedAt: 'Today',
+        importance: 8,
+      },
+      {
+        id: 'hub-sub-l2',
+        title: 'Combat',
+        domainId: 'sub-l2',
+        kind: 'hub' as const,
+        isSubDomainHub: true,
+        summary: 'L2 Hub',
+        content: '',
+        tags: [],
+        x: -180,
+        y: -80,
+        links: ['hub-sub-l1', 'hub-sub-l3', 'note-tuning-1'],
+        updatedAt: 'Today',
+        importance: 8,
+      },
+      {
+        id: 'hub-sub-l3',
+        title: 'Boss AI',
+        domainId: 'sub-l3',
+        kind: 'hub' as const,
+        isSubDomainHub: true,
+        summary: 'L3 Hub',
+        content: '',
+        tags: [],
+        x: -220,
+        y: -120,
+        links: ['hub-sub-l2', 'hub-sub-l4'],
+        updatedAt: 'Today',
+        importance: 8,
+      },
+      {
+        id: 'hub-sub-l4',
+        title: 'Phase Transitions',
+        domainId: 'sub-l4',
+        kind: 'hub' as const,
+        isSubDomainHub: true,
+        summary: 'L4 Hub',
+        content: '',
+        tags: [],
+        x: -260,
+        y: -160,
+        links: ['hub-sub-l3', 'hub-sub-l5', 'note-l4-a', 'note-l4-b'],
+        updatedAt: 'Today',
+        importance: 8,
+      },
+      {
+        id: 'hub-sub-l5',
+        title: 'Stagger Tuning',
+        domainId: 'sub-l5',
+        kind: 'hub' as const,
+        isSubDomainHub: true,
+        summary: 'L5 Hub',
+        content: '',
+        tags: [],
+        x: -300,
+        y: -200,
+        links: ['you', 'hub-projects', 'hub-sub-l4', 'note-l5-a', 'note-l5-b'],
+        updatedAt: 'Today',
+        importance: 8,
+      },
+      {
+        id: 'note-tuning-1',
+        title: 'Boss Poise Break Curve',
+        domainId: 'projects',
+        kind: 'satellite' as const,
+        summary: 'Stagger tuning data',
+        content: '',
+        tags: ['stagger', 'poise'],
+        x: -280,
+        y: -220,
+        links: ['you', 'hub-projects', 'hub-finance', 'hub-sub-l2', 'note-semantic-ref'],
+        updatedAt: 'Today',
+        importance: 7,
+      },
+      {
+        id: 'note-tuning-2',
+        title: 'Hitstop Frame Window',
+        domainId: 'finance',
+        kind: 'satellite' as const,
+        summary: 'Another note moved directly via save',
+        content: '',
+        tags: ['hitstop'],
+        x: -290,
+        y: -230,
+        links: ['you', 'hub-finance', 'note-semantic-ref'],
+        updatedAt: 'Today',
+        importance: 6,
+      },
+      {
+        id: 'note-semantic-ref',
+        title: 'Telemetry Math Reference',
+        domainId: 'projects',
+        kind: 'satellite' as const,
+        summary: 'Genuine semantic reference',
+        content: '',
+        tags: ['telemetry'],
+        x: -50,
+        y: 80,
+        links: ['hub-projects', 'note-tuning-1', 'note-tuning-2'],
+        updatedAt: 'Today',
+        importance: 6,
+      },
+      {
+        id: 'note-l4-a',
+        title: 'Arena Enrage Threshold Spec',
+        domainId: 'sub-l4',
+        kind: 'satellite' as const,
+        summary: 'Enrage threshold timings and hazard triggers',
+        content: 'Enrage threshold triggers at 45% HP with telegraph roar.',
+        tags: ['enrage', 'threshold', 'telegraph'],
+        x: -250,
+        y: -140,
+        links: ['hub-sub-l4', 'you'],
+        updatedAt: 'Today',
+        importance: 7,
+      },
+      {
+        id: 'note-l4-b',
+        title: 'Arena Enrage Audio & Hazard Telegraph',
+        domainId: 'sub-l4',
+        kind: 'satellite' as const,
+        summary: 'Enrage threshold telegraph timing notes',
+        content: 'Enrage threshold hazard telegraph syncs with roar cue.',
+        tags: ['enrage', 'threshold', 'telegraph'],
+        x: -265,
+        y: -135,
+        links: ['hub-sub-l4', 'hub-projects'],
+        updatedAt: 'Today',
+        importance: 7,
+      },
+      {
+        id: 'note-l5-a',
+        title: 'Micro Stagger Decay Rate',
+        domainId: 'sub-l5',
+        kind: 'satellite' as const,
+        summary: 'Micro decay constant per second',
+        content: 'Micro decay rate constant for posture recovery.',
+        tags: ['microdecay', 'posture'],
+        x: -310,
+        y: -210,
+        links: ['hub-sub-l5'],
+        updatedAt: 'Today',
+        importance: 7,
+      },
+      {
+        id: 'note-l5-b',
+        title: 'Micro Stagger Recovery Delay',
+        domainId: 'sub-l5',
+        kind: 'satellite' as const,
+        summary: 'Micro decay delay window',
+        content: 'Micro decay delay before posture bar starts refilling.',
+        tags: ['microdecay', 'posture'],
+        x: -320,
+        y: -215,
+        links: ['hub-sub-l5'],
+        updatedAt: 'Today',
+        importance: 7,
+      },
+    ];
+
+    const linkedNodes = toggleNodeLinkWithSubDomainCleanup(
+      initialNodes,
+      chainDomains,
+      'note-tuning-1',
+      'hub-sub-l5'
+    );
+    const afterLinkById = new Map(linkedNodes.map((n) => [n.id, n]));
+    const tuned1 = afterLinkById.get('note-tuning-1')!;
+    assert.equal(tuned1.domainId, 'sub-l5');
+    assert.deepEqual(tuned1.links.sort(), ['hub-sub-l5', 'note-semantic-ref'].sort());
+    assert.ok(!afterLinkById.get('you')!.links.includes('note-tuning-1'));
+    assert.ok(!afterLinkById.get('hub-projects')!.links.includes('note-tuning-1'));
+    assert.ok(!afterLinkById.get('hub-finance')!.links.includes('note-tuning-1'));
+    assert.ok(!afterLinkById.get('hub-sub-l2')!.links.includes('note-tuning-1'));
+    assert.ok(afterLinkById.get('hub-sub-l5')!.links.includes('note-tuning-1'));
+
+    // Saving/moving note-tuning-2 into sub-l5 via enforceCleanSubDomainLinksForNodes also cleans old hub & 'you'
+    const savedNodes = enforceCleanSubDomainLinksForNodes(
+      linkedNodes.map((n) => (n.id === 'note-tuning-2' ? { ...n, domainId: 'sub-l5' } : n)),
+      chainDomains,
+      ['note-tuning-2'],
+      { previousDomainByNodeId: new Map([['note-tuning-2', 'finance']]) }
+    );
+    const afterSaveById = new Map(savedNodes.map((n) => [n.id, n]));
+    const tuned2 = afterSaveById.get('note-tuning-2')!;
+    assert.deepEqual(tuned2.links.sort(), ['hub-sub-l5', 'note-semantic-ref'].sort());
+    assert.ok(!afterSaveById.get('you')!.links.includes('note-tuning-2'));
+    assert.ok(!afterSaveById.get('hub-finance')!.links.includes('note-tuning-2'));
+    assert.ok(afterSaveById.get('hub-sub-l5')!.links.includes('note-tuning-2'));
+
+    // 3. Brain Scan can create an L5 sub-domain under L4, NEVER creates L6 under L5, and cleans unnecessary links on sub-hubs
+    const scanDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sb-5level-scan-data-'));
+    const scanServices = createSecondBrainApp({
+      dataDir: scanDataDir,
+      envFilePath: path.join(scanDataDir, '.env'),
+    });
+    const scanServer = scanServices.app.listen(0, '127.0.0.1');
+    await new Promise<void>((resolve) => scanServer.once('listening', resolve));
+    const scanAddr = scanServer.address();
+    assert(scanAddr && typeof scanAddr !== 'string');
+    const scanBaseUrl = `http://127.0.0.1:${scanAddr.port}`;
+
+    try {
+      const scanRes = await fetch(`${scanBaseUrl}/api/brain/scan`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          domains: chainDomains,
+          nodes: savedNodes,
+          useSelectedAi: false,
+        }),
+      });
+      assert.equal(scanRes.status, 200);
+      const scanJson = await scanRes.json();
+
+      // Should propose a Depth 5 cluster under sub-l4
+      const l5Cluster = scanJson.clusters.find(
+        (c: { mainDomainId: string; subDomainDepth?: number }) =>
+          c.mainDomainId === 'sub-l4' && c.subDomainDepth === 5
+      );
+      assert.ok(l5Cluster, 'Expected Brain Scan to propose a Level 5 sub-domain under Level 4 parent');
+
+      // Must NOT propose any Level 6 cluster under sub-l5
+      const l6Cluster = scanJson.clusters.find(
+        (c: { mainDomainId: string; subDomainDepth?: number }) =>
+          c.mainDomainId === 'sub-l5' || (c.subDomainDepth ?? 0) > 5
+      );
+      assert.equal(l6Cluster, undefined, 'Brain Scan must never propose depth > 5 sub-domains');
+
+      // Should recommend removing 'you' & 'hub-projects' from hub-sub-l5
+      const subHubCleanup = scanJson.connectionMoves.find(
+        (m: { nodeId: string }) => m.nodeId === 'hub-sub-l5'
+      );
+      assert.ok(subHubCleanup, 'Expected cleanup recommendation for L5 sub-domain hub');
+      assert.ok(subHubCleanup.removeLinkIds.includes('you'));
+      assert.ok(subHubCleanup.removeLinkIds.includes('hub-projects'));
+
+      const brainState: BrainState = {
+        profile: {
+          missionTitle: 'Test',
+          missionSubtitle: '',
+          headerMotto: '',
+          sidebarQuote: '',
+          focusScore: 80,
+          focusTrend: [],
+          weeklyGrowth: 10,
+          growthBars: [],
+        },
+        domains: chainDomains,
+        nodes: savedNodes,
+        objectives: [],
+        projects: [],
+        agents: [],
+        contextSources: [],
+        insights: [],
+        activities: [],
+        upcoming: [],
+        connectedFolders: [],
+        aiProviders: [],
+        activeProviderId: 'local-agents',
+      };
+
+      const organized = applyBrainScanOrganization(brainState, {
+        clusters: [l5Cluster],
+        connectionMoves: scanJson.connectionMoves,
+      });
+
+      const orgDomainsById = new Map(organized.domains.map((d) => [d.id, d]));
+      const createdL5 = orgDomainsById.get(l5Cluster.subDomainId)!;
+      assert.ok(createdL5, 'Level 5 sub-domain should exist after applying scan');
+      assert.equal(createdL5.parentDomainId, 'sub-l4');
+      assert.equal(getDomainDepth(createdL5.id, organized.domains), 5);
+
+      const orgNodesById = new Map(organized.nodes.map((n) => [n.id, n]));
+      const cleanedL5Hub = orgNodesById.get('hub-sub-l5')!;
+      assert.ok(!cleanedL5Hub.links.includes('you'));
+      assert.ok(!cleanedL5Hub.links.includes('hub-projects'));
+      assert.ok(cleanedL5Hub.links.includes('hub-sub-l4'));
+
+      const newL5Hub = orgNodesById.get(`hub-${createdL5.id}`)!;
+      assert.ok(newL5Hub.links.includes('hub-sub-l4'));
+      assert.ok(!newL5Hub.links.includes('you'));
+      assert.ok(!newL5Hub.links.includes('hub-projects'));
+
+      const movedL4a = orgNodesById.get('note-l4-a')!;
+      assert.deepEqual(movedL4a.links, [newL5Hub.id]);
+    } finally {
+      await new Promise<void>((resolve) => scanServer.close(() => resolve()));
+      scanServices.db.db.close();
+      fs.rmSync(scanDataDir, { recursive: true, force: true });
+    }
+  });
 });
+
 
 

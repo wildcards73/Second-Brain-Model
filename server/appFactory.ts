@@ -34,6 +34,10 @@ import {
   buildConnectionMoveRecommendation,
   buildGraphStructuralIndex,
   buildTargetFolderForSubDomain,
+  getDomainDepth,
+  getDomainPathLabel,
+  MAX_SUBDOMAIN_DEPTH,
+  resolveVaultFolderForDomain,
   runLocalBrainScan,
   type BrainScanCluster,
   type BrainScanConnectionMove,
@@ -1058,8 +1062,11 @@ export function createSecondBrainApp(
       const resolvedModel = String(target.modelId || status.models[0]?.id || '').trim();
 
       if (status.locality === 'remote' && body.confirmCloudSend !== true) {
-        const previewNotes = Array.from(localScan.candidatesByMain.values())
-          .flat()
+        const previewNotes = (
+          localScan.allCandidates.length > 0
+            ? localScan.allCandidates
+            : Array.from(localScan.candidatesByMain.values()).flat()
+        )
           .slice(0, 12)
           .map((n) => `${n.title} (${n.mainDomainId})`);
         res.status(409).json({
@@ -1076,8 +1083,11 @@ export function createSecondBrainApp(
         return;
       }
 
-      const mainDomains = domainsInput.filter((d) => !d.parentDomainId && !d.isSubDomain);
-      const candidateList = Array.from(localScan.candidatesByMain.values()).flat();
+      const allDomainMap = new Map(domainsInput.map((d) => [d.id, d]));
+      const eligibleParents = domainsInput.filter(
+        (d) => getDomainDepth(d.id, allDomainMap) < MAX_SUBDOMAIN_DEPTH
+      );
+      const candidateList = Array.from(localScan.candidatesByParent.values()).flat();
       if (candidateList.length < 2 && localScan.allCandidates.length < 2) {
         res.json({
           clusters: localScan.clusters,
@@ -1088,21 +1098,20 @@ export function createSecondBrainApp(
       }
 
       const candidateMap = new Map(localScan.allCandidates.map((c) => [c.nodeId, c]));
-      const mainDomainMap = new Map(mainDomains.map((d) => [d.id, d]));
-      const allDomainMap = new Map(domainsInput.map((d) => [d.id, d]));
+      const eligibleParentMap = new Map(eligibleParents.map((d) => [d.id, d]));
       const graphIndex = buildGraphStructuralIndex(domainsInput, nodesInput);
 
       const prompt = [
-        'Analyze these Domains and notes.',
-        '1. Group similar notes under the same Main Domain into cohesive Sub-Domains (subDomains). Set "subDomainTitle" to the primary shared title or subject (1-4 words). Only form a Sub-Domain when at least 2 notes belong together cleanly.',
-        '2. Also identify any misplaced notes or notes with unnecessary connections (connectionMoves) that should move to a more appropriate Domain so there are no unnecessary links.',
+        'Analyze these Domains (up to 5 sub-domain levels deep) and notes.',
+        '1. Group similar notes under the same Domain or Sub-Domain (depth 0-4) into cohesive Sub-Domains (subDomains, max depth 5). Set "mainDomainId" to that parent Domain/Sub-Domain id and "subDomainTitle" to the primary shared subject (1-4 words). Only form a Sub-Domain when at least 2 notes belong together cleanly.',
+        '2. Also identify any misplaced notes or notes with unnecessary connections (connectionMoves) that should move to a more appropriate Domain or Sub-Domain so there are no unnecessary links.',
         '',
         'Domains:',
         domainsInput
-          .map(
-            (d) =>
-              `- ${d.id}: ${d.name}${d.parentDomainId ? ` (sub-domain of ${d.parentDomainId})` : ''}${d.description ? ` — ${d.description}` : ''}`
-          )
+          .map((d) => {
+            const depth = getDomainDepth(d.id, allDomainMap);
+            return `- ${d.id}: ${d.name} [L${depth}]${d.parentDomainId ? ` (sub-domain of ${d.parentDomainId})` : ''}${d.description ? ` — ${d.description}` : ''}`;
+          })
           .join('\n'),
         '',
         'Notes to Organize:',
@@ -1132,7 +1141,7 @@ export function createSecondBrainApp(
         modelId: resolvedModel,
         customBaseUrl: target.customBaseUrl,
         systemInstruction:
-          'You organize a personal Second Brain knowledge graph and Markdown vault. Group similar notes under their Main Domain into Sub-Domains, and move any misplaced notes or unnecessary hub/core links to their appropriate Domain. Return strict JSON: {"subDomains": [{"mainDomainId": string, "subDomainTitle": string, "rationale": string, "noteIds": string[]}], "connectionMoves": [{"nodeId": string, "targetDomainId": string, "rationale": string}]}.',
+          'You organize a personal Second Brain knowledge graph and Markdown vault. Group similar notes under their parent Domain/Sub-Domain into Sub-Domains (up to 5 sub-levels deep), and move any misplaced notes or unnecessary hub/core links to their appropriate Domain. Return strict JSON: {"subDomains": [{"mainDomainId": string, "subDomainTitle": string, "rationale": string, "noteIds": string[]}], "connectionMoves": [{"nodeId": string, "targetDomainId": string, "rationale": string}]}.',
         userPrompt: prompt,
         maxTokens: 2600,
         geminiResponseSchema: {
@@ -1172,10 +1181,14 @@ export function createSecondBrainApp(
       const aiClusters: BrainScanCluster[] = [];
 
       for (const item of exec.data.subDomains ?? []) {
-        const mainId = String(item.mainDomainId ?? '').trim();
-        const mainDom = mainDomainMap.get(mainId);
+        const parentId = String(item.mainDomainId ?? '').trim();
+        const parentDom = eligibleParentMap.get(parentId);
         const subTitle = String(item.subDomainTitle ?? '').trim();
-        if (!mainDom || !subTitle) continue;
+        if (!parentDom || !subTitle) continue;
+
+        const parentDepth = getDomainDepth(parentDom.id, allDomainMap);
+        const childDepth = parentDepth + 1;
+        if (childDepth > MAX_SUBDOMAIN_DEPTH) continue;
 
         const slug =
           subTitle
@@ -1183,7 +1196,10 @@ export function createSecondBrainApp(
             .replace(/[^a-z0-9]+/g, '-')
             .replace(/^-+|-+$/g, '')
             .slice(0, 40) || 'cluster';
-        const subDomainId = `sub-${mainDom.id}-${slug}`;
+        const subDomainId =
+          childDepth === 1
+            ? `sub-${parentDom.id}-${slug}`
+            : `${parentDom.id.startsWith('sub-') ? parentDom.id : `sub-${parentDom.id}`}-${slug}`.slice(0, 72);
         const subHubId = `hub-${subDomainId}`;
 
         let movedConnectionsCount = 0;
@@ -1192,7 +1208,9 @@ export function createSecondBrainApp(
           .filter((id) => {
             if (usedIds.has(id)) return false;
             const c = candidateMap.get(id);
-            return Boolean(c && c.mainDomainId === mainId);
+            return Boolean(
+              c && (c.currentDomainId === parentId || (childDepth === 1 && c.mainDomainId === parentId))
+            );
           })
           .map((id) => {
             usedIds.add(id);
@@ -1215,17 +1233,22 @@ export function createSecondBrainApp(
 
         if (validNotes.length < 2) continue;
 
-        const targetVaultFolder = buildTargetFolderForSubDomain(mainDom, subTitle, validNotes);
+        const targetVaultFolder =
+          childDepth === 1
+            ? buildTargetFolderForSubDomain(parentDom, subTitle, validNotes)
+            : `${resolveVaultFolderForDomain(parentDom, domainsInput)}/${subTitle.replace(/[<>:"/\\|?*]/g, ' ').trim()}`;
 
         aiClusters.push({
-          clusterId: `scan-${mainDom.id}-${slug}`,
-          mainDomainId: mainDom.id,
-          mainDomainName: mainDom.name,
+          clusterId: `scan-${parentDom.id}-${slug}`,
+          mainDomainId: parentDom.id,
+          mainDomainName: parentDom.name,
           subDomainId,
           subDomainTitle: subTitle,
+          subDomainDepth: childDepth,
+          parentPathLabel: getDomainPathLabel(parentDom.id, allDomainMap),
           targetVaultFolder,
           rationale: String(
-            item.rationale || `AI grouped ${validNotes.length} related notes under "${mainDom.name}".`
+            item.rationale || `AI grouped ${validNotes.length} related notes under "${parentDom.name}".`
           ).trim(),
           notes: validNotes,
           movedConnectionsCount,

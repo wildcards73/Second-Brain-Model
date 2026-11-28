@@ -163,10 +163,14 @@ export const BrainScanModal: React.FC<BrainScanModalProps> = ({
           ? c.targetVaultFolder.slice(0, c.targetVaultFolder.lastIndexOf('/'))
           : 'Projects';
         const safeFolderLeaf = cleanTitle.replace(/[<>:"/\\|?*]/g, ' ').replace(/\s+/g, ' ').trim();
+        const basePrefix = c.mainDomainId.startsWith('sub-')
+          ? c.mainDomainId
+          : `sub-${c.mainDomainId}`;
+        const subDomainId = `${basePrefix}-${slug}`.slice(0, 72);
         return {
           ...c,
           subDomainTitle: cleanTitle,
-          subDomainId: `sub-${c.mainDomainId}-${slug}`,
+          subDomainId,
           targetVaultFolder: `${baseFolder}/${safeFolderLeaf || c.subDomainTitle}`,
         };
       });
@@ -368,14 +372,18 @@ export const BrainScanModal: React.FC<BrainScanModalProps> = ({
                     >
                       {checked && <Check className="w-3 h-3 stroke-[3]" />}
                     </button>
-                    <div className="flex items-center gap-1.5 text-xs text-slate-300">
+                    <div className="flex items-center gap-1.5 text-xs text-slate-300 min-w-0">
                       <span
                         className="w-2.5 h-2.5 rounded-full shrink-0"
                         style={{ backgroundColor: parentDomain?.color ?? '#38bdf8' }}
                       />
-                      <span className="font-medium">{cluster.mainDomainName}</span>
+                      <span className="font-medium truncate">
+                        {cluster.parentPathLabel || cluster.mainDomainName}
+                      </span>
                       <span className="text-slate-500">/</span>
-                      <span className="text-cyan-200 font-semibold">New Sub-Domain</span>
+                      <span className="text-cyan-200 font-semibold whitespace-nowrap">
+                        New Sub-Domain{cluster.subDomainDepth ? ` (L${cluster.subDomainDepth})` : ''}
+                      </span>
                     </div>
                   </label>
 

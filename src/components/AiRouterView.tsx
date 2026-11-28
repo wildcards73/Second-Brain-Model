@@ -29,6 +29,7 @@ import {
   resolveRouterProviderToBackend,
   type SelectedBackendTarget,
 } from '../utils/aiProviderSync';
+import { flattenDomainTree } from '../utils/domainHierarchy';
 
 interface AiRouterViewProps {
   providers: AiProvider[];
@@ -564,9 +565,9 @@ export const AiRouterView: React.FC<AiRouterViewProps> = ({
                 className="rounded-lg border border-cyan-500/30 bg-[#040d1d] px-2.5 py-1 text-xs text-slate-100 focus:outline-none focus:border-cyan-300"
               >
                 <option value="all">All Knowledge Domains ({nodes.length})</option>
-                {domains.map((d) => (
+                {flattenDomainTree(domains).map(({ domain: d, indentLabel }) => (
                   <option key={d.id} value={d.id}>
-                    {d.name}
+                    {indentLabel}
                   </option>
                 ))}
               </select>

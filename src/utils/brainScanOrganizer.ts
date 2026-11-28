@@ -6,6 +6,7 @@ import type {
   BrainState,
   LifeDomain,
 } from '../types/brain';
+import { getDomainDepth, isSubDomain, MAX_SUBDOMAIN_DEPTH } from './domainHierarchy';
 
 export interface BrainScanMovedPath {
   nodeId: string;
@@ -29,9 +30,9 @@ function getTimeLabelFallback(): string {
 }
 
 /**
- * Applies Brain Scan Sub-Domain clusters and Domain/Connection moves to the graph,
- * bidirectionally moving structural connections to each node's appropriate Domain
- * or Sub-Domain hub and pruning unnecessary links to 'you', parent hubs, or wrong hubs.
+ * Applies Brain Scan Sub-Domain clusters (up to 5 levels deep) and Domain/Connection moves
+ * to the graph, bidirectionally moving structural connections to each node's appropriate Domain
+ * or Sub-Domain hub and pruning unnecessary links to 'you', parent/ancestor hubs, or wrong hubs.
  */
 export function applyBrainScanOrganization(
   prev: BrainState,
@@ -50,23 +51,29 @@ export function applyBrainScanOrganization(
     links: Array.from(new Set(n.links)).filter((l) => l !== n.id),
   }));
 
-  const ensureHubForDomain = (domainId: string): BrainNode => {
+  const ensureHubForDomain = (domainId: string, visited = new Set<string>()): BrainNode => {
     const existingHubIdx = nextNodes.findIndex(
       (n) => n.kind === 'hub' && n.domainId === domainId
     );
     if (existingHubIdx >= 0) return nextNodes[existingHubIdx];
 
     const domain = nextDomains.find((d) => d.id === domainId);
-    const parentHub = domain?.parentDomainId
-      ? nextNodes.find((n) => n.kind === 'hub' && n.domainId === domain.parentDomainId)
-      : undefined;
+    let parentHub: BrainNode | undefined;
+    if (domain?.parentDomainId && !visited.has(domain.parentDomainId)) {
+      visited.add(domainId);
+      parentHub = ensureHubForDomain(domain.parentDomainId, visited);
+    }
+
+    const depth = getDomainDepth(domainId, nextDomains);
     const mainHubCount = nextNodes.filter((n) => n.kind === 'hub' && !n.isSubDomainHub).length;
     const angle = mainHubCount * 0.78 - Math.PI / 2;
+    const stepRadiusX = Math.max(68, 105 - Math.max(0, depth - 1) * 9);
+    const stepRadiusY = Math.max(54, 85 - Math.max(0, depth - 1) * 7);
     const hx = parentHub
-      ? Math.round(Math.max(-390, Math.min(390, parentHub.x + Math.cos(angle) * 105)))
+      ? Math.round(Math.max(-390, Math.min(390, parentHub.x + Math.cos(angle) * stepRadiusX)))
       : Math.round(Math.cos(angle) * 185);
     const hy = parentHub
-      ? Math.round(Math.max(-270, Math.min(270, parentHub.y + Math.sin(angle) * 85)))
+      ? Math.round(Math.max(-270, Math.min(270, parentHub.y + Math.sin(angle) * stepRadiusY)))
       : Math.round(Math.sin(angle) * 145);
 
     const newHubId = `hub-${domainId}`;
@@ -76,7 +83,7 @@ export function applyBrainScanOrganization(
       title: domain?.name || domainId,
       domainId,
       kind: 'hub',
-      isSubDomainHub: Boolean(domain?.parentDomainId || domain?.isSubDomain),
+      isSubDomainHub: isSubDomain(domain),
       summary: domain?.description || `Domain hub for ${domain?.name || domainId}`,
       content: `Primary domain anchor for ${domain?.name || domainId}.`,
       tags: ['hub', domainId],
@@ -84,7 +91,7 @@ export function applyBrainScanOrganization(
       y: hy,
       links: [parentLinkId],
       updatedAt: 'Today',
-      importance: domain?.parentDomainId ? 8 : 9,
+      importance: domain?.parentDomainId ? Math.max(4, 9 - depth) : 9,
       status: 'active',
     };
     nextNodes.push(createdHub);
@@ -101,6 +108,56 @@ export function applyBrainScanOrganization(
   };
 
   let cleanedLinksCount = 0;
+
+  const cleanSubHubStructuralLinks = (subHubIdx: number, subDomainId: string, parentHubId: string) => {
+    const subHub = nextNodes[subHubIdx];
+    const directChildDomainIds = new Set(
+      nextDomains.filter((d) => d.parentDomainId === subDomainId).map((d) => d.id)
+    );
+    const directChildHubIds = new Set(
+      nextNodes
+        .filter((n) => n.kind === 'hub' && directChildDomainIds.has(n.domainId))
+        .map((n) => n.id)
+    );
+    const disallowedStructuralIds = new Set<string>(['you']);
+    for (const n of nextNodes) {
+      if (
+        n.kind === 'hub' &&
+        n.id !== subHub.id &&
+        n.id !== parentHubId &&
+        !directChildHubIds.has(n.id)
+      ) {
+        disallowedStructuralIds.add(n.id);
+      }
+    }
+
+    const filtered = subHub.links.filter((l) => !disallowedStructuralIds.has(l));
+    cleanedLinksCount += subHub.links.length - filtered.length;
+    if (!filtered.includes(parentHubId)) {
+      filtered.push(parentHubId);
+    }
+    nextNodes[subHubIdx] = {
+      ...subHub,
+      isSubDomainHub: true,
+      links: Array.from(new Set(filtered)).filter((l) => l !== subHub.id),
+    };
+
+    for (let i = 0; i < nextNodes.length; i++) {
+      const cand = nextNodes[i];
+      if (cand.id === subHub.id) continue;
+      if (cand.id === parentHubId) {
+        if (!cand.links.includes(subHub.id)) {
+          nextNodes[i] = { ...cand, links: [...cand.links, subHub.id] };
+        }
+      } else if (disallowedStructuralIds.has(cand.id) && cand.links.includes(subHub.id)) {
+        nextNodes[i] = {
+          ...cand,
+          links: cand.links.filter((l) => l !== subHub.id),
+        };
+        cleanedLinksCount += 1;
+      }
+    }
+  };
 
   const moveNodeConnectionsToTargetHub = (
     nodeIdx: number,
@@ -161,9 +218,14 @@ export function applyBrainScanOrganization(
     }
   };
 
-  // Step 1: Apply Sub-Domain clusters
+  // Step 1: Apply Sub-Domain clusters (respecting max depth of 5)
   clusters.forEach((cluster, cIdx) => {
     const parentDomain = nextDomains.find((d) => d.id === cluster.mainDomainId);
+    const parentDepth = parentDomain ? getDomainDepth(parentDomain.id, nextDomains) : 0;
+    if (parentDepth >= MAX_SUBDOMAIN_DEPTH) {
+      return;
+    }
+
     if (!nextDomains.some((d) => d.id === cluster.subDomainId)) {
       nextDomains.push({
         id: cluster.subDomainId,
@@ -177,18 +239,20 @@ export function applyBrainScanOrganization(
       });
     }
 
+    const childDepth = parentDepth + 1;
     const subHubId = `hub-${cluster.subDomainId}`;
     const parentHub = ensureHubForDomain(cluster.mainDomainId);
-    const parentHubIdx = nextNodes.findIndex((n) => n.id === parentHub.id);
 
     const baseAngle = Math.atan2(parentHub.y, parentHub.x);
     const spreadAngle =
       baseAngle + (cIdx % 2 === 0 ? 1 : -1) * (0.28 + Math.floor(cIdx / 2) * 0.25);
+    const offsetX = Math.max(72, 110 - (childDepth - 1) * 9);
+    const offsetY = Math.max(58, 90 - (childDepth - 1) * 7);
     const hubX = Math.round(
-      Math.max(-390, Math.min(390, parentHub.x + Math.cos(spreadAngle) * 110))
+      Math.max(-390, Math.min(390, parentHub.x + Math.cos(spreadAngle) * offsetX))
     );
     const hubY = Math.round(
-      Math.max(-270, Math.min(270, parentHub.y + Math.sin(spreadAngle) * 90))
+      Math.max(-270, Math.min(270, parentHub.y + Math.sin(spreadAngle) * offsetY))
     );
 
     let subHubIdx = nextNodes.findIndex((n) => n.id === subHubId);
@@ -200,44 +264,25 @@ export function applyBrainScanOrganization(
         kind: 'hub',
         isSubDomainHub: true,
         summary: cluster.rationale,
-        content: `Sub-domain created by Brain Scan under ${cluster.mainDomainName} grouping ${cluster.notes.length} similar notes.`,
+        content: `Sub-domain (L${childDepth}) created by Brain Scan under ${cluster.mainDomainName} grouping ${cluster.notes.length} similar notes.`,
         tags: ['sub-domain', cluster.mainDomainId],
         x: hubX,
         y: hubY,
         links: [parentHub.id],
         updatedAt: 'Today',
-        importance: 8,
+        importance: Math.max(4, 9 - childDepth),
         status: 'active',
       });
       subHubIdx = nextNodes.length - 1;
     } else {
-      const cleanedSubHubLinks = nextNodes[subHubIdx].links.filter((l) => l !== 'you');
-      if (!cleanedSubHubLinks.includes(parentHub.id)) {
-        cleanedSubHubLinks.push(parentHub.id);
-      }
       nextNodes[subHubIdx] = {
         ...nextNodes[subHubIdx],
         title: cluster.subDomainTitle,
         isSubDomainHub: true,
-        links: Array.from(new Set(cleanedSubHubLinks)),
       };
     }
 
-    // Ensure parentHub links to subHub and 'you' does NOT directly link to subHub
-    if (parentHubIdx >= 0 && !nextNodes[parentHubIdx].links.includes(subHubId)) {
-      nextNodes[parentHubIdx] = {
-        ...nextNodes[parentHubIdx],
-        links: [...nextNodes[parentHubIdx].links, subHubId],
-      };
-    }
-    const youIdx = nextNodes.findIndex((n) => n.id === 'you');
-    if (youIdx >= 0 && nextNodes[youIdx].links.includes(subHubId)) {
-      nextNodes[youIdx] = {
-        ...nextNodes[youIdx],
-        links: nextNodes[youIdx].links.filter((l) => l !== subHubId),
-      };
-      cleanedLinksCount += 1;
-    }
+    cleanSubHubStructuralLinks(subHubIdx, cluster.subDomainId, parentHub.id);
 
     // Move every note in the cluster cleanly to subHubId
     cluster.notes.forEach((noteRef, nIdx) => {
@@ -253,7 +298,7 @@ export function applyBrainScanOrganization(
         (noteRef.vaultRelativePath ? movedByOldPath.get(noteRef.vaultRelativePath) : undefined);
 
       const satAngle = ((nIdx + 1) / Math.max(cluster.notes.length, 1)) * Math.PI * 2;
-      const satRadius = 72 + (nIdx % 2) * 18;
+      const satRadius = Math.max(54, 72 - (childDepth - 1) * 4) + (nIdx % 2) * 16;
       const sx = Math.round(
         Math.max(-415, Math.min(415, nextNodes[subHubIdx].x + Math.cos(satAngle) * satRadius))
       );
@@ -284,32 +329,12 @@ export function applyBrainScanOrganization(
     const existing = nextNodes[targetIdx];
     const targetHub = ensureHubForDomain(move.toDomainId);
 
-    // Sub-domain hub cleanup (if a sub-domain hub itself was linked to 'you')
+    // Sub-domain hub cleanup (if a sub-domain hub itself was linked to 'you' or non-parent hubs)
     if (existing.kind === 'hub') {
       const dom = nextDomains.find((d) => d.id === existing.domainId);
       const parentHub = dom?.parentDomainId ? ensureHubForDomain(dom.parentDomainId) : undefined;
       if (parentHub && parentHub.id !== existing.id) {
-        const nextHubLinks = existing.links.filter((l) => l !== 'you');
-        if (!nextHubLinks.includes(parentHub.id)) nextHubLinks.push(parentHub.id);
-        nextNodes[targetIdx] = {
-          ...existing,
-          links: Array.from(new Set(nextHubLinks)),
-        };
-        const pIdx = nextNodes.findIndex((n) => n.id === parentHub.id);
-        if (pIdx >= 0 && !nextNodes[pIdx].links.includes(existing.id)) {
-          nextNodes[pIdx] = {
-            ...nextNodes[pIdx],
-            links: [...nextNodes[pIdx].links, existing.id],
-          };
-        }
-        const youIdx = nextNodes.findIndex((n) => n.id === 'you');
-        if (youIdx >= 0 && nextNodes[youIdx].links.includes(existing.id)) {
-          nextNodes[youIdx] = {
-            ...nextNodes[youIdx],
-            links: nextNodes[youIdx].links.filter((l) => l !== existing.id),
-          };
-          cleanedLinksCount += 1;
-        }
+        cleanSubHubStructuralLinks(targetIdx, existing.domainId, parentHub.id);
       }
       return;
     }

@@ -64,6 +64,12 @@ import {
   applyBrainScanOrganization,
   type BrainScanMovedPath,
 } from './utils/brainScanOrganizer';
+import {
+  canCreateChildSubDomain,
+  enforceCleanSubDomainLinksForNodes,
+  getDomainDepth,
+  toggleNodeLinkWithSubDomainCleanup,
+} from './utils/domainHierarchy';
 
 const LEGACY_STORAGE_KEY = 'second-brain-os-v1';
 const WORKSPACE_MODE_KEY = 'second-brain-os-workspace-mode-v1';
@@ -746,9 +752,10 @@ export default function App() {
   });
 
   const handleSaveNode = (updated: BrainNode) => {
-    setBrain((prev) => ({
-      ...prev,
-      nodes: prev.nodes.map((n) => {
+    setBrain((prev) => {
+      const existing = prev.nodes.find((n) => n.id === updated.id);
+      const previousDomainId = existing?.domainId;
+      const mappedNodes = prev.nodes.map((n) => {
         if (n.id !== updated.id) return n;
         const hasContentChange =
           n.title !== updated.title ||
@@ -767,8 +774,19 @@ export default function App() {
           ...updated,
           history: nextHistory,
         };
-      }),
-    }));
+      });
+
+      const previousDomainByNodeId = previousDomainId
+        ? new Map([[updated.id, previousDomainId]])
+        : undefined;
+
+      return {
+        ...prev,
+        nodes: enforceCleanSubDomainLinksForNodes(mappedNodes, prev.domains, [updated.id], {
+          previousDomainByNodeId,
+        }),
+      };
+    });
     appendActivity('Updated Node', updated.title, 'Knowledge Graph', updated.id);
     if (updated.vaultRelativePath) {
       void fetch('/api/vault/note', {
@@ -850,33 +868,10 @@ export default function App() {
   };
 
   const handleToggleLink = (sourceId: string, targetId: string) => {
-    setBrain((prev) => {
-      const source = prev.nodes.find((n) => n.id === sourceId);
-      if (!source) return prev;
-      const exists = source.links.includes(targetId);
-      return {
-        ...prev,
-        nodes: prev.nodes.map((n) => {
-          if (n.id === sourceId) {
-            return {
-              ...n,
-              links: exists
-                ? n.links.filter((l) => l !== targetId)
-                : [...n.links, targetId],
-            };
-          }
-          if (n.id === targetId) {
-            return {
-              ...n,
-              links: exists
-                ? n.links.filter((l) => l !== sourceId)
-                : [...n.links, sourceId],
-            };
-          }
-          return n;
-        }),
-      };
-    });
+    setBrain((prev) => ({
+      ...prev,
+      nodes: toggleNodeLinkWithSubDomainCleanup(prev.nodes, prev.domains, sourceId, targetId),
+    }));
   };
 
   const handleShiftNodeContent = (payload: {
@@ -1151,10 +1146,16 @@ export default function App() {
         nextGrowthBars[nextGrowthBars.length - 1] += 1;
       }
 
+      const cleanedNodes = enforceCleanSubDomainLinksForNodes(
+        [...updatedNodes, newNode],
+        nextDomains,
+        [newId]
+      );
+
       return {
         ...prev,
         domains: nextDomains,
-        nodes: [...updatedNodes, newNode],
+        nodes: cleanedNodes,
         profile: {
           ...prev.profile,
           weeklyGrowth: prev.profile.weeklyGrowth + 1,
@@ -1290,10 +1291,16 @@ export default function App() {
       const nextGrowthBars = [...prev.profile.growthBars];
       nextGrowthBars[nextGrowthBars.length - 1] += 1;
 
+      const cleanedNodes = enforceCleanSubDomainLinksForNodes(
+        [...updatedNodes, newNode],
+        nextDomains,
+        [newId]
+      );
+
       return {
         ...prev,
         domains: nextDomains,
-        nodes: [...updatedNodes, newNode],
+        nodes: cleanedNodes,
         profile: {
           ...prev.profile,
           weeklyGrowth: prev.profile.weeklyGrowth + 1,
@@ -1386,9 +1393,15 @@ export default function App() {
         };
       });
 
+      const cleanedNodes = enforceCleanSubDomainLinksForNodes(
+        [...currentNodes, ...addedNodes],
+        prev.domains,
+        addedNodes.map((n) => n.id)
+      );
+
       return {
         ...prev,
-        nodes: [...currentNodes, ...addedNodes],
+        nodes: cleanedNodes,
         profile: {
           ...prev.profile,
           weeklyGrowth: prev.profile.weeklyGrowth + items.length,
@@ -1545,9 +1558,15 @@ export default function App() {
         };
       });
 
+      const cleanedNodes = enforceCleanSubDomainLinksForNodes(
+        [...currentNodes, ...addedNodes],
+        prev.domains,
+        addedNodes.map((n) => n.id)
+      );
+
       return {
         ...prev,
-        nodes: [...currentNodes, ...addedNodes],
+        nodes: cleanedNodes,
         connectedFolders: nextFolders,
         profile: {
           ...prev.profile,
@@ -2443,55 +2462,103 @@ export default function App() {
             void handleBlankStart(true);
           }
         }}
-        onAddDomain={(name, color, description) => {
-          const id = name
+        onAddDomain={(name, color, description, parentDomainId) => {
+          const slug = name
             .toLowerCase()
             .replace(/[^a-z0-9]+/g, '-')
             .replace(/(^-|-$)/g, '');
-          if (!id) return;
+          if (!slug) return;
           setBrain((prev) => {
-            if (prev.domains.some((d) => d.id === id)) return prev;
-            const existingHubs = prev.nodes.filter((n) => n.kind === 'hub' && !n.isSubDomainHub).length;
-            const angle = (existingHubs * 2.39996) % (Math.PI * 2);
+            const parentDom = parentDomainId
+              ? prev.domains.find((d) => d.id === parentDomainId)
+              : undefined;
+            if (parentDomainId && !parentDom) return prev;
+            if (parentDom && !canCreateChildSubDomain(parentDom.id, prev.domains)) {
+              return prev;
+            }
+
+            let id = parentDom
+              ? `${parentDom.id.startsWith('sub-') ? parentDom.id : `sub-${parentDom.id}`}-${slug}`.slice(0, 72)
+              : slug;
+            if (prev.domains.some((d) => d.id === id)) {
+              if (!parentDom) return prev;
+              let suffix = 2;
+              while (prev.domains.some((d) => d.id === `${id}-${suffix}`)) {
+                suffix += 1;
+              }
+              id = `${id}-${suffix}`;
+            }
+
+            const childDepth = parentDom ? getDomainDepth(parentDom.id, prev.domains) + 1 : 0;
+            const parentHub = parentDom
+              ? prev.nodes.find((n) => n.kind === 'hub' && n.domainId === parentDom.id)
+              : undefined;
+            const siblingCount = prev.domains.filter(
+              (d) => (d.parentDomainId || undefined) === parentDom?.id
+            ).length;
+            const existingMainHubs = prev.nodes.filter(
+              (n) => n.kind === 'hub' && !n.isSubDomainHub
+            ).length;
+
+            const angle = parentHub
+              ? Math.atan2(parentHub.y, parentHub.x) +
+                (siblingCount % 2 === 0 ? 1 : -1) * (0.35 + Math.floor(siblingCount / 2) * 0.25)
+              : (existingMainHubs * 2.39996) % (Math.PI * 2);
+            const rx = parentHub ? Math.max(68, 108 - (childDepth - 1) * 9) : 195;
+            const ry = parentHub ? Math.max(54, 88 - (childDepth - 1) * 7) : 145;
+            const hx = parentHub
+              ? Math.round(Math.max(-390, Math.min(390, parentHub.x + Math.cos(angle) * rx)))
+              : Math.round(Math.cos(angle) * rx);
+            const hy = parentHub
+              ? Math.round(Math.max(-270, Math.min(270, parentHub.y + Math.sin(angle) * ry)))
+              : Math.round(Math.sin(angle) * ry);
+
             const hubId = `hub-${id}`;
+            const parentLinkId = parentHub ? parentHub.id : 'you';
+            const newDomain: LifeDomain = {
+              id,
+              name,
+              color,
+              glowColor: `${color}88`,
+              description:
+                description ||
+                (parentDom ? `Sub-domain (L${childDepth}) under ${parentDom.name}` : 'Custom life domain'),
+              baseCount: 0,
+              ...(parentDom ? { parentDomainId: parentDom.id, isSubDomain: true } : {}),
+            };
             const hubNode: BrainNode = {
               id: hubId,
               title: name,
               domainId: id,
               kind: 'hub',
-              summary: description || 'Custom life domain',
+              isSubDomainHub: Boolean(parentDom),
+              summary: newDomain.description,
               content: '',
-              tags: [],
-              x: Math.round(Math.cos(angle) * 195),
-              y: Math.round(Math.sin(angle) * 145),
-              links: ['you'],
+              tags: parentDom ? ['sub-domain', parentDom.id] : ['hub', id],
+              x: hx,
+              y: hy,
+              links: [parentLinkId],
               updatedAt: 'Today',
-              importance: 9,
+              importance: parentDom ? Math.max(4, 9 - childDepth) : 9,
               status: 'evergreen',
             };
+            const nextDomains = [...prev.domains, newDomain];
             const hasHub = prev.nodes.some((n) => n.id === hubId);
-            const nextNodes = hasHub
+            const rawNodes = hasHub
               ? prev.nodes
               : [
                   ...prev.nodes.map((n) =>
-                    n.id === 'you' ? { ...n, links: [...n.links, hubId] } : n
+                    n.id === parentLinkId
+                      ? { ...n, links: Array.from(new Set([...n.links, hubId])) }
+                      : n
                   ),
                   hubNode,
                 ];
+            const cleanedNodes = enforceCleanSubDomainLinksForNodes(rawNodes, nextDomains, [hubId]);
             return {
               ...prev,
-              domains: [
-                ...prev.domains,
-                {
-                  id,
-                  name,
-                  color,
-                  glowColor: `${color}88`,
-                  description: description || 'Custom life domain',
-                  baseCount: 0,
-                },
-              ],
-              nodes: nextNodes,
+              domains: nextDomains,
+              nodes: cleanedNodes,
             };
           });
         }}

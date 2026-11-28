@@ -10,6 +10,7 @@ import {
   CornerDownRight,
 } from 'lucide-react';
 import { ActiveObjective, BrainNode, LifeDomain, UserProfile } from '../types/brain';
+import { getDomainDescendantIds, MAX_SUBDOMAIN_DEPTH } from '../utils/domainHierarchy';
 
 interface LeftSidebarProps {
   profile: UserProfile;
@@ -82,10 +83,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
     domains.filter((d) => d.parentDomainId === parentId);
 
   const getDomainCount = (domain: LifeDomain) => {
-    const isMain = !domain.parentDomainId && !domain.isSubDomain;
-    const childIds = isMain
-      ? new Set([domain.id, ...getSubDomains(domain.id).map((sd) => sd.id)])
-      : new Set([domain.id]);
+    const childIds = getDomainDescendantIds(domain.id, domains);
     const liveNodesInDomain = nodes.filter(
       (n) => childIds.has(n.domainId) && n.kind !== 'core' && !n.isSubDomainHub
     ).length;
@@ -93,6 +91,67 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
   };
 
   const mainDomains = domains.filter((d) => !d.parentDomainId && !d.isSubDomain);
+
+  const renderDomainBranch = (
+    domain: LifeDomain,
+    depth: number,
+    visited: Set<string>
+  ): React.ReactNode => {
+    if (visited.has(domain.id) || depth > MAX_SUBDOMAIN_DEPTH) return null;
+    visited.add(domain.id);
+    const isActive = selectedDomainFilter === domain.id;
+    const count = getDomainCount(domain);
+    const subDomains = getSubDomains(domain.id);
+
+    return (
+      <React.Fragment key={domain.id}>
+        <li style={depth > 0 ? { paddingLeft: `${Math.min(depth, MAX_SUBDOMAIN_DEPTH) * 12}px` } : undefined}>
+          <button
+            type="button"
+            onClick={() => onSelectDomainFilter(isActive ? null : domain.id)}
+            className={`w-full flex items-center justify-between gap-2 px-2 ${
+              depth === 0 ? 'py-1.5' : 'py-1'
+            } rounded-md text-left transition-colors cursor-pointer ${
+              isActive
+                ? 'bg-cyan-500/20 border border-cyan-400/50 text-white'
+                : depth === 0
+                  ? 'hover:bg-cyan-500/10 border border-transparent text-slate-200'
+                  : 'hover:bg-cyan-500/10 border border-transparent text-slate-300'
+            }`}
+          >
+            <span className="flex items-center gap-1.5 min-w-0">
+              {depth > 0 && (
+                <CornerDownRight className="w-3 h-3 text-cyan-400/70 shrink-0" />
+              )}
+              <span
+                className={`${depth === 0 ? 'w-2.5 h-2.5' : 'w-2 h-2'} rounded-full shrink-0`}
+                style={{
+                  backgroundColor: domain.color,
+                  boxShadow: `${depth === 0 ? '0 0 8px' : '0 0 6px'} ${domain.glowColor}`,
+                }}
+              />
+              <span className={`${depth === 0 ? 'text-xs' : 'text-[11px]'} truncate`}>
+                {domain.name}
+              </span>
+              {depth > 1 && (
+                <span className="text-[9px] font-mono text-cyan-300/70 shrink-0 tabular-nums">
+                  L{depth}
+                </span>
+              )}
+            </span>
+            <span
+              className={`${
+                depth === 0 ? 'text-xs text-slate-300/90' : 'text-[11px] text-slate-400'
+              } font-mono tabular-nums shrink-0`}
+            >
+              {count}
+            </span>
+          </button>
+        </li>
+        {subDomains.map((sub) => renderDomainBranch(sub, depth + 1, visited))}
+      </React.Fragment>
+    );
+  };
 
   return (
     <aside className="flex flex-col gap-3 w-full lg:w-[270px] xl:w-[280px] shrink-0">
@@ -421,76 +480,10 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
               </button>
             </li>
           ) : (
-            mainDomains.map((domain) => {
-            const isActive = selectedDomainFilter === domain.id;
-            const count = getDomainCount(domain);
-            const subDomains = getSubDomains(domain.id);
-            return (
-              <React.Fragment key={domain.id}>
-                <li>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      onSelectDomainFilter(isActive ? null : domain.id)
-                    }
-                    className={`w-full flex items-center justify-between gap-2 px-2 py-1.5 rounded-md text-left transition-colors cursor-pointer ${
-                      isActive
-                        ? 'bg-cyan-500/20 border border-cyan-400/50 text-white'
-                        : 'hover:bg-cyan-500/10 border border-transparent text-slate-200'
-                    }`}
-                  >
-                    <span className="flex items-center gap-2 min-w-0">
-                      <span
-                        className="w-2.5 h-2.5 rounded-full shrink-0"
-                        style={{
-                          backgroundColor: domain.color,
-                          boxShadow: `0 0 8px ${domain.glowColor}`,
-                        }}
-                      />
-                      <span className="text-xs truncate">{domain.name}</span>
-                    </span>
-                    <span className="text-xs font-mono text-slate-300/90 tabular-nums shrink-0">
-                      {count}
-                    </span>
-                  </button>
-                </li>
-                {subDomains.map((sub) => {
-                  const isSubActive = selectedDomainFilter === sub.id;
-                  const subCount = getDomainCount(sub);
-                  return (
-                    <li key={sub.id} className="pl-4">
-                      <button
-                        type="button"
-                        onClick={() =>
-                          onSelectDomainFilter(isSubActive ? null : sub.id)
-                        }
-                        className={`w-full flex items-center justify-between gap-2 px-2 py-1 rounded-md text-left transition-colors cursor-pointer ${
-                          isSubActive
-                            ? 'bg-cyan-500/20 border border-cyan-400/50 text-white'
-                            : 'hover:bg-cyan-500/10 border border-transparent text-slate-300'
-                        }`}
-                      >
-                        <span className="flex items-center gap-1.5 min-w-0">
-                          <CornerDownRight className="w-3 h-3 text-cyan-400/70 shrink-0" />
-                          <span
-                            className="w-2 h-2 rounded-full shrink-0"
-                            style={{
-                              backgroundColor: sub.color,
-                              boxShadow: `0 0 6px ${sub.glowColor}`,
-                            }}
-                          />
-                          <span className="text-[11px] truncate">{sub.name}</span>
-                        </span>
-                        <span className="text-[11px] font-mono text-slate-400 tabular-nums shrink-0">
-                          {subCount}
-                        </span>
-                      </button>
-                    </li>
-                  );
-                })}
-              </React.Fragment>
-            );
-          })
+            (() => {
+              const visited = new Set<string>();
+              return mainDomains.map((domain) => renderDomainBranch(domain, 0, visited));
+            })()
           )}
         </ul>
       </section>

@@ -1,6 +1,8 @@
 import type { VaultDocRow } from './db.ts';
 import { slugifyFileName } from './vaultManager.ts';
 
+export const MAX_SUBDOMAIN_DEPTH = 5;
+
 export interface ScanDomainInput {
   id: string;
   name: string;
@@ -53,6 +55,8 @@ export interface BrainScanCluster {
   mainDomainName: string;
   subDomainId: string;
   subDomainTitle: string;
+  subDomainDepth?: number;
+  parentPathLabel?: string;
   targetVaultFolder: string;
   rationale: string;
   notes: BrainScanNoteRef[];
@@ -328,15 +332,81 @@ const DOMAIN_BUILTIN_KEYWORDS: Record<string, string[]> = {
   ideas: ['idea', 'ideas', 'brainstorm', 'brainstorming', 'spark', 'scratchpad'],
 };
 
+export function getDomainDepth(
+  domainId: string,
+  domainById: Map<string, ScanDomainInput>
+): number {
+  let current = domainById.get(domainId);
+  if (!current) return 0;
+
+  let depth = 0;
+  const visited = new Set<string>([current.id]);
+  while (current?.parentDomainId) {
+    const parent = domainById.get(current.parentDomainId);
+    if (!parent || visited.has(parent.id)) {
+      depth += 1;
+      break;
+    }
+    visited.add(parent.id);
+    depth += 1;
+    current = parent;
+  }
+
+  if (depth === 0 && current?.isSubDomain) {
+    return 1;
+  }
+  return depth;
+}
+
+export function getRootMainDomainId(
+  domainId: string,
+  domainById: Map<string, ScanDomainInput>,
+  fallbackMainId: string
+): string {
+  let current = domainById.get(domainId);
+  if (!current) return fallbackMainId;
+
+  const visited = new Set<string>([current.id]);
+  while (current.parentDomainId) {
+    const parent = domainById.get(current.parentDomainId);
+    if (!parent || visited.has(parent.id)) break;
+    visited.add(parent.id);
+    current = parent;
+  }
+
+  return !current.parentDomainId && !current.isSubDomain ? current.id : fallbackMainId;
+}
+
+export function getDomainPathLabel(
+  domainId: string,
+  domainById: Map<string, ScanDomainInput>,
+  separator = ' / '
+): string {
+  const names: string[] = [];
+  let current = domainById.get(domainId);
+  const visited = new Set<string>();
+  while (current && !visited.has(current.id)) {
+    visited.add(current.id);
+    names.unshift(current.name);
+    current = current.parentDomainId ? domainById.get(current.parentDomainId) : undefined;
+  }
+  return names.join(separator) || domainId;
+}
+
 export function resolveVaultFolderForDomain(
   domain: ScanDomainInput,
   allDomains: ScanDomainInput[],
-  existingFolder?: string
+  existingFolder?: string,
+  visited = new Set<string>()
 ): string {
   if (domain.parentDomainId || domain.isSubDomain) {
+    if (visited.has(domain.id)) {
+      return slugifyFileName(domain.name);
+    }
+    visited.add(domain.id);
     const parent = allDomains.find((d) => d.id === domain.parentDomainId);
     const parentFolder = parent
-      ? resolveVaultFolderForDomain(parent, allDomains)
+      ? resolveVaultFolderForDomain(parent, allDomains, undefined, visited)
       : 'Projects';
     return `${parentFolder}/${slugifyFileName(domain.name)}`;
   }
@@ -486,6 +556,7 @@ function buildCandidates(params: {
 }): {
   mainDomains: ScanDomainInput[];
   candidatesByMain: Map<string, BrainScanNoteCandidate[]>;
+  candidatesByParent: Map<string, BrainScanNoteCandidate[]>;
   allCandidates: BrainScanNoteCandidate[];
   totalScanned: number;
 } {
@@ -495,19 +566,13 @@ function buildCandidates(params: {
   }
 
   const mainDomains = params.domains.filter((d) => !d.parentDomainId && !d.isSubDomain);
-  const mainDomainIds = new Set(mainDomains.map((d) => d.id));
   const fallbackMainId = mainDomains[0]?.id || 'projects';
 
   const byKey = new Map<string, BrainScanNoteCandidate>();
 
   for (const n of params.clientNodes) {
     if (n.kind === 'core' || n.kind === 'hub' || n.kind === 'bridge') continue;
-    const dom = domainById.get(n.domainId);
-    const parentMain = dom?.parentDomainId && mainDomainIds.has(dom.parentDomainId)
-      ? dom.parentDomainId
-      : mainDomainIds.has(n.domainId)
-        ? n.domainId
-        : fallbackMainId;
+    const parentMain = getRootMainDomainId(n.domainId, domainById, fallbackMainId);
 
     const key = n.vaultRelativePath ? `vault:${n.vaultRelativePath}` : `node:${n.id}`;
     byKey.set(key, {
@@ -526,12 +591,7 @@ function buildCandidates(params: {
 
   for (const doc of params.vaultDocs) {
     if (!doc.searchable) continue;
-    const dom = domainById.get(doc.domain_id);
-    const parentMain = dom?.parentDomainId && mainDomainIds.has(dom.parentDomainId)
-      ? dom.parentDomainId
-      : mainDomainIds.has(doc.domain_id)
-        ? doc.domain_id
-        : fallbackMainId;
+    const parentMain = getRootMainDomainId(doc.domain_id, domainById, fallbackMainId);
 
     const key = `vault:${doc.relative_path}`;
     const existing = byKey.get(key);
@@ -567,18 +627,30 @@ function buildCandidates(params: {
 
   const allCandidates = Array.from(byKey.values());
   const candidatesByMain = new Map<string, BrainScanNoteCandidate[]>();
+  const candidatesByParent = new Map<string, BrainScanNoteCandidate[]>();
+
   for (const candidate of allCandidates) {
     const dom = domainById.get(candidate.currentDomainId);
-    // Only unorganized notes sitting directly under Main Domains are eligible for new Sub-Domain clustering
-    if (dom?.parentDomainId || dom?.isSubDomain) continue;
-    const list = candidatesByMain.get(candidate.mainDomainId) ?? [];
-    list.push(candidate);
-    candidatesByMain.set(candidate.mainDomainId, list);
+    const depth = dom ? getDomainDepth(dom.id, domainById) : 0;
+    // Allow notes in depth 0..4 domains to cluster into child sub-domains up to depth 5
+    if (depth >= MAX_SUBDOMAIN_DEPTH) continue;
+
+    const parentKey = dom ? dom.id : candidate.mainDomainId;
+    const byParentList = candidatesByParent.get(parentKey) ?? [];
+    byParentList.push(candidate);
+    candidatesByParent.set(parentKey, byParentList);
+
+    if (depth === 0) {
+      const list = candidatesByMain.get(candidate.mainDomainId) ?? [];
+      list.push(candidate);
+      candidatesByMain.set(candidate.mainDomainId, list);
+    }
   }
 
   return {
     mainDomains,
     candidatesByMain,
+    candidatesByParent,
     allCandidates,
     totalScanned: allCandidates.length,
   };
@@ -701,9 +773,11 @@ export function runLocalBrainScan(params: {
   connectionMoves: BrainScanConnectionMove[];
   stats: BrainScanStats;
   candidatesByMain: Map<string, BrainScanNoteCandidate[]>;
+  candidatesByParent: Map<string, BrainScanNoteCandidate[]>;
   allCandidates: BrainScanNoteCandidate[];
 } {
-  const { mainDomains, candidatesByMain, allCandidates, totalScanned } = buildCandidates(params);
+  const { mainDomains, candidatesByMain, candidatesByParent, allCandidates, totalScanned } =
+    buildCandidates(params);
   const index = buildGraphStructuralIndex(params.domains, params.clientNodes);
   const domainById = new Map(params.domains.map((d) => [d.id, d]));
   const existingSubTitles = new Set(
@@ -715,11 +789,19 @@ export function runLocalBrainScan(params: {
   const clusters: BrainScanCluster[] = [];
   const clusteredNoteIds = new Set<string>();
 
-  for (const mainDomain of mainDomains) {
-    const notes = candidatesByMain.get(mainDomain.id) ?? [];
+  const eligibleParentDomains = params.domains.filter(
+    (d) => getDomainDepth(d.id, domainById) < MAX_SUBDOMAIN_DEPTH
+  );
+
+  for (const parentDomain of eligibleParentDomains) {
+    const notes = candidatesByParent.get(parentDomain.id) ?? [];
     if (notes.length < 2) continue;
 
-    // Build adjacency list for similar notes within this main domain
+    const parentDepth = getDomainDepth(parentDomain.id, domainById);
+    const childDepth = parentDepth + 1;
+    if (childDepth > MAX_SUBDOMAIN_DEPTH) continue;
+
+    // Build adjacency list for similar notes within this domain/sub-domain
     const adj = new Map<number, Array<{ neighbor: number; reason: string }>>();
     for (let i = 0; i < notes.length; i++) {
       adj.set(i, []);
@@ -758,17 +840,22 @@ export function runLocalBrainScan(params: {
       if (componentIdx.length < 2) continue;
 
       const groupNotes = componentIdx.map((idx) => notes[idx]);
-      let subDomainTitle = derivePrimaryClusterTitle(groupNotes, mainDomain.name);
-      if (existingSubTitles.has(`${mainDomain.id}::${subDomainTitle.toLowerCase()}`)) {
-        // Keep clean title if matching an existing sub-domain
+      let subDomainTitle = derivePrimaryClusterTitle(groupNotes, parentDomain.name);
+      if (existingSubTitles.has(`${parentDomain.id}::${subDomainTitle.toLowerCase()}`)) {
         subDomainTitle = toTitleCase(subDomainTitle);
       }
 
       const subSlug = slugifyId(subDomainTitle);
-      const subDomainId = `sub-${mainDomain.id}-${subSlug}`;
+      const subDomainId =
+        childDepth === 1
+          ? `sub-${parentDomain.id}-${subSlug}`
+          : `${parentDomain.id.startsWith('sub-') ? parentDomain.id : `sub-${parentDomain.id}`}-${subSlug}`.slice(0, 72);
       const subHubId = `hub-${subDomainId}`;
-      const mainFolder = resolveMainDomainFolder(mainDomain, groupNotes);
-      const targetVaultFolder = `${mainFolder}/${slugifyFileName(subDomainTitle)}`;
+      const baseFolder =
+        childDepth === 1
+          ? resolveMainDomainFolder(parentDomain, groupNotes)
+          : resolveVaultFolderForDomain(parentDomain, params.domains);
+      const targetVaultFolder = `${baseFolder}/${slugifyFileName(subDomainTitle)}`;
       const topReason =
         Array.from(edgeReasons.entries()).sort((a, b) => b[1] - a[1])[0]?.[0] ||
         'similar concepts';
@@ -794,14 +881,17 @@ export function runLocalBrainScan(params: {
         };
       });
 
+      const parentPathLabel = getDomainPathLabel(parentDomain.id, domainById);
       clusters.push({
-        clusterId: `scan-${mainDomain.id}-${subSlug}`,
-        mainDomainId: mainDomain.id,
-        mainDomainName: mainDomain.name,
+        clusterId: `scan-${parentDomain.id}-${subSlug}`,
+        mainDomainId: parentDomain.id,
+        mainDomainName: parentDomain.name,
         subDomainId,
         subDomainTitle,
+        subDomainDepth: childDepth,
+        parentPathLabel,
         targetVaultFolder,
-        rationale: `Grouped ${groupNotes.length} similar notes under "${mainDomain.name}" (${topReason}).`,
+        rationale: `Grouped ${groupNotes.length} similar notes under "${parentPathLabel}" (${topReason}).`,
         notes: noteRefs,
         movedConnectionsCount,
       });
@@ -867,7 +957,7 @@ export function runLocalBrainScan(params: {
     }
   }
 
-  // Also check Sub-Domain hubs that are still directly wired to 'you' instead of only their parent Main Domain hub
+  // Also check Sub-Domain hubs (L1..L5) for unnecessary direct links to 'you', ancestor hubs, or unrelated hubs
   for (const n of params.clientNodes) {
     if (n.kind !== 'hub') continue;
     const dom = domainById.get(n.domainId);
@@ -876,11 +966,21 @@ export function runLocalBrainScan(params: {
     const parentHub = parentDom ? index.hubByDomainId.get(parentDom.id) : undefined;
     if (!parentDom || !parentHub) continue;
 
-    const touchingYou =
-      (Array.isArray(n.links) && n.links.includes('you')) ||
-      (index.hubToNodes.get('you')?.has(n.id) ?? false);
+    const directChildHubIds = new Set(
+      params.domains
+        .filter((d) => d.parentDomainId === dom.id)
+        .map((d) => index.hubByDomainId.get(d.id)?.id ?? `hub-${d.id}`)
+    );
 
-    if (touchingYou) {
+    const touching = collectTouchingStructuralLinks(n.id, n.links ?? [], index);
+    const unnecessary = touching.filter(
+      (id) => id !== n.id && id !== parentHub.id && !directChildHubIds.has(id)
+    );
+    const parentLinked =
+      (Array.isArray(n.links) && n.links.includes(parentHub.id)) ||
+      (index.hubToNodes.get(parentHub.id)?.has(n.id) ?? false);
+
+    if (unnecessary.length > 0 || !parentLinked) {
       connectionMoves.push({
         moveId: `move-hub-${n.id}`,
         nodeId: n.id,
@@ -891,13 +991,13 @@ export function runLocalBrainScan(params: {
         toDomainName: dom.name,
         targetHubId: parentHub.id,
         targetVaultFolder: resolveVaultFolderForDomain(dom, params.domains),
-        removeLinkIds: ['you'],
-        removeLinkLabels: ['YOU (Core)'],
-        addLinkIds: n.links?.includes(parentHub.id) ? [] : [parentHub.id],
-        addLinkLabels: n.links?.includes(parentHub.id)
-          ? []
-          : [`${parentDom.name} Hub`],
-        rationale: `Sub-Domain hub should connect only through "${parentDom.name}" rather than directly to YOU (Core).`,
+        removeLinkIds: unnecessary,
+        removeLinkLabels: unnecessary.map((id) =>
+          formatStructuralNodeLabel(id, index, params.domains)
+        ),
+        addLinkIds: parentLinked ? [] : [parentHub.id],
+        addLinkLabels: parentLinked ? [] : [`${parentDom.name} Hub`],
+        rationale: `Sub-Domain hub should connect upward only through "${parentDom.name}" rather than directly to YOU (Core) or unrelated hubs.`,
         source: 'graph',
       });
     }
@@ -911,6 +1011,7 @@ export function runLocalBrainScan(params: {
     clusters,
     connectionMoves,
     candidatesByMain,
+    candidatesByParent,
     allCandidates,
     stats: {
       totalNotesScanned: totalScanned,

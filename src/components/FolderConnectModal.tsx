@@ -31,6 +31,7 @@ import {
   scanFromFileList,
 } from '../utils/folderScanner';
 import { cacheSessionFile } from '../utils/universalFileReader';
+import { flattenDomainTree } from '../utils/domainHierarchy';
 
 export interface AnalyzedFolderItem extends ScannedFolderFile {
   selected: boolean;
@@ -932,9 +933,9 @@ export const FolderConnectModal: React.FC<FolderConnectModalProps> = ({
                         }
                         className="rounded border border-cyan-500/30 bg-[#040d1d] px-2 py-0.5 text-[11px] text-slate-100 focus:outline-none focus:border-cyan-300"
                       >
-                        {domains.map((d) => (
+                        {flattenDomainTree(domains).map(({ domain: d, indentLabel }) => (
                           <option key={d.id} value={d.id}>
-                            {d.name}
+                            {indentLabel}
                           </option>
                         ))}
                       </select>

@@ -18,6 +18,7 @@ import {
   createDensityColorScale,
   DENSITY_VIEWBOX,
 } from '../utils/networkDensity';
+import { getDomainDescendantIds, getDomainPathLabel } from '../utils/domainHierarchy';
 
 interface KnowledgeMapCanvasProps {
   nodes: BrainNode[];
@@ -200,13 +201,7 @@ export const KnowledgeMapCanvas: React.FC<KnowledgeMapCanvasProps> = ({
 
   const selectedFilterIds = useMemo(() => {
     if (!selectedDomainFilter) return null;
-    const set = new Set<string>([selectedDomainFilter]);
-    for (const d of domains) {
-      if (d.parentDomainId === selectedDomainFilter) {
-        set.add(d.id);
-      }
-    }
-    return set;
+    return getDomainDescendantIds(selectedDomainFilter, domains);
   }, [selectedDomainFilter, domains]);
 
   const visibleNodes = useMemo(() => {
@@ -651,9 +646,9 @@ export const KnowledgeMapCanvas: React.FC<KnowledgeMapCanvasProps> = ({
                           className="w-2 h-2 rounded-full"
                           style={{ backgroundColor: node.customColor ?? domain?.color ?? '#38bdf8' }}
                         />
-                        {domain?.parentDomainId
-                          ? `${domainMap.get(domain.parentDomainId)?.name ?? ''} / ${domain.name}`
-                          : domain?.name ?? node.domainId}
+                        {domain
+                          ? getDomainPathLabel(domain.id, domains, ' / ')
+                          : node.domainId}
                       </span>
                     </td>
                     <td className="py-2 px-3 text-slate-400 hidden md:table-cell max-w-md truncate">
@@ -736,7 +731,9 @@ export const KnowledgeMapCanvas: React.FC<KnowledgeMapCanvasProps> = ({
                     <h3 className="text-sm font-semibold text-white truncate">
                       {parentDomain ? (
                         <>
-                          <span className="text-cyan-300/80 font-normal">{parentDomain.name} / </span>
+                          <span className="text-cyan-300/80 font-normal">
+                            {getDomainPathLabel(parentDomain.id, domains, ' / ')} /{' '}
+                          </span>
                           {domain.name}
                         </>
                       ) : (

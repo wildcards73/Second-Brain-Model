@@ -527,6 +527,8 @@ export interface BrainScanCluster {
   mainDomainName: string;
   subDomainId: string;
   subDomainTitle: string;
+  subDomainDepth?: number;
+  parentPathLabel?: string;
   targetVaultFolder: string;
   rationale: string;
   notes: BrainScanNoteRef[];

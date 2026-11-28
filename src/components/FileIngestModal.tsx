@@ -28,6 +28,7 @@ import {
   getConvertedMimeType,
   saveStoredFileCopy,
 } from '../utils/fileStorage';
+import { flattenDomainTree } from '../utils/domainHierarchy';
 
 export interface StagedIngestFile {
   id: string;
@@ -702,9 +703,9 @@ export const FileIngestModal: React.FC<FileIngestModalProps> = ({
                         }
                         className="rounded border border-cyan-500/30 bg-[#040d1d] px-2 py-0.5 text-[11px] text-slate-100 focus:outline-none focus:border-cyan-300"
                       >
-                        {domains.map((d) => (
+                        {flattenDomainTree(domains).map(({ domain: d, indentLabel }) => (
                           <option key={d.id} value={d.id}>
-                            {d.name}
+                            {indentLabel}
                           </option>
                         ))}
                       </select>

@@ -33,6 +33,7 @@ import {
   SuggestedNewNode,
   UsedAiProviderMeta,
 } from '../types/brain';
+import { flattenDomainTree } from '../utils/domainHierarchy';
 import type { SelectedBackendTarget } from '../utils/aiProviderSync';
 import { NodeRelationshipMap } from './NodeRelationshipMap';
 import {
@@ -962,12 +963,12 @@ export const NodeInspectorModal: React.FC<NodeInspectorModalProps> = ({
                 onChange={(e) => setDomainId(e.target.value)}
                 className="w-full rounded-lg border border-cyan-500/30 bg-[#061327] px-2.5 py-2 text-xs text-slate-100 focus:outline-none focus:border-cyan-300"
               >
-                {domains.length === 0 ? (
+                  {domains.length === 0 ? (
                   <option value="general">General</option>
                 ) : (
-                  domains.map((d) => (
+                  flattenDomainTree(domains).map(({ domain: d, indentLabel }) => (
                     <option key={d.id} value={d.id}>
-                      {d.name}
+                      {indentLabel}
                     </option>
                   ))
                 )}
@@ -1937,9 +1938,9 @@ export const NodeInspectorModal: React.FC<NodeInspectorModalProps> = ({
                                     {domains.length === 0 ? (
                                       <option value="general">General</option>
                                     ) : (
-                                      domains.map((d) => (
+                                      flattenDomainTree(domains).map(({ domain: d, indentLabel }) => (
                                         <option key={d.id} value={d.id}>
-                                          {d.name}
+                                          {indentLabel}
                                         </option>
                                       ))
                                     )}

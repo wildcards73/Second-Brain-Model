@@ -29,6 +29,12 @@ import { FileIngestModal, IngestCommitItem } from './FileIngestModal';
 import { FolderCommitPayload, FolderConnectModal } from './FolderConnectModal';
 import { BrainScanModal } from './BrainScanModal';
 import type { SelectedBackendTarget } from '../utils/aiProviderSync';
+import {
+  canCreateChildSubDomain,
+  flattenDomainTree,
+  getDomainDepth,
+  MAX_SUBDOMAIN_DEPTH,
+} from '../utils/domainHierarchy';
 
 export type ActiveModalType =
   | null
@@ -80,7 +86,12 @@ interface ActionModalsProps {
   ) => Promise<void>;
   onUpdateProfile: (profile: UserProfile) => void;
   onResetWorkspace: () => void;
-  onAddDomain: (name: string, color: string, description: string) => void;
+  onAddDomain: (
+    name: string,
+    color: string,
+    description: string,
+    parentDomainId?: string
+  ) => void;
   onAddUpcomingItem: (time: string, title: string, domainId: string) => void;
   onRunAIQuery: (prompt: string, agent?: BrainAgent) => void;
 }
@@ -125,6 +136,7 @@ export const ActionModals: React.FC<ActionModalsProps> = ({
   const [newDomName, setNewDomName] = useState('');
   const [newDomColor, setNewDomColor] = useState('#38bdf8');
   const [newDomDesc, setNewDomDesc] = useState('');
+  const [newDomParentId, setNewDomParentId] = useState('');
 
   // Upcoming creation
   const [upTime, setUpTime] = useState('14:00');
@@ -243,9 +255,9 @@ export const ActionModals: React.FC<ActionModalsProps> = ({
                   {domains.length === 0 ? (
                     <option value="general">General (auto-created)</option>
                   ) : (
-                    domains.map((d) => (
+                    flattenDomainTree(domains).map(({ domain: d, indentLabel }) => (
                       <option key={d.id} value={d.id}>
-                        {d.name}
+                        {indentLabel}
                       </option>
                     ))
                   )}
@@ -424,52 +436,74 @@ export const ActionModals: React.FC<ActionModalsProps> = ({
               </div>
             </div>
 
-            <ul className="space-y-2 max-h-60 overflow-y-auto pr-1">
+            <ul className="space-y-1.5 max-h-64 overflow-y-auto pr-1">
               {domains.length === 0 ? (
                 <li className="rounded-lg border border-cyan-500/20 bg-[#051022] p-3 text-xs text-slate-400">
                   No life domains yet. Add your first domain below.
                 </li>
               ) : (
-                domains
-                .filter((d) => !d.parentDomainId && !d.isSubDomain)
-                .map((d) => {
-                  const subDomains = domains.filter((sd) => sd.parentDomainId === d.id);
+                flattenDomainTree(domains).map(({ domain: d, depth }) => {
+                  const childCount = domains.filter((sd) => sd.parentDomainId === d.id).length;
+                  const canAddChild = depth < MAX_SUBDOMAIN_DEPTH;
                   return (
-                    <React.Fragment key={d.id}>
-                      <li className="flex items-center justify-between p-2.5 rounded-lg border border-cyan-500/20 bg-[#051022]">
-                        <div className="flex items-center gap-2.5">
-                          <span className="w-3 h-3 rounded-full shrink-0" style={{ backgroundColor: d.color }} />
-                          <div>
-                            <div className="text-xs font-semibold text-white">{d.name}</div>
-                            <div className="text-[11px] text-slate-400">{d.description}</div>
+                    <li
+                      key={d.id}
+                      style={depth > 0 ? { marginLeft: `${Math.min(depth, MAX_SUBDOMAIN_DEPTH) * 16}px` } : undefined}
+                      className={`flex items-center justify-between gap-2 rounded-lg border ${
+                        depth === 0
+                          ? 'p-2.5 border-cyan-500/20 bg-[#051022]'
+                          : 'p-2 border-cyan-500/15 bg-[#040c1a]'
+                      }`}
+                    >
+                      <div className="flex items-center gap-2 min-w-0">
+                        {depth > 0 && (
+                          <CornerDownRight className="w-3.5 h-3.5 text-cyan-400/70 shrink-0" />
+                        )}
+                        <span
+                          className={`${depth === 0 ? 'w-3 h-3' : 'w-2.5 h-2.5'} rounded-full shrink-0`}
+                          style={{ backgroundColor: d.color }}
+                        />
+                        <div className="min-w-0">
+                          <div
+                            className={`text-xs truncate ${
+                              depth === 0 ? 'font-semibold text-white' : 'font-medium text-cyan-100'
+                            }`}
+                          >
+                            {d.name}
                           </div>
+                          {d.description && (
+                            <div className="text-[10px] text-slate-400 truncate">
+                              {d.description}
+                            </div>
+                          )}
                         </div>
-                        {subDomains.length > 0 && (
-                          <span className="text-[10px] font-mono text-cyan-300/80 shrink-0 tabular-nums">
-                            {subDomains.length} sub-domain{subDomains.length === 1 ? '' : 's'}
+                      </div>
+                      <div className="flex items-center gap-2 shrink-0">
+                        {childCount > 0 && (
+                          <span className="text-[10px] font-mono text-cyan-300/80 tabular-nums whitespace-nowrap">
+                            {childCount} sub
                           </span>
                         )}
-                      </li>
-                      {subDomains.map((sd) => (
-                        <li
-                          key={sd.id}
-                          className="ml-5 flex items-center justify-between p-2 rounded-lg border border-cyan-500/15 bg-[#040c1a]"
-                        >
-                          <div className="flex items-center gap-2">
-                            <CornerDownRight className="w-3.5 h-3.5 text-cyan-400/70 shrink-0" />
-                            <span
-                              className="w-2.5 h-2.5 rounded-full shrink-0"
-                              style={{ backgroundColor: sd.color }}
-                            />
-                            <div>
-                              <div className="text-xs font-medium text-cyan-100">{sd.name}</div>
-                              <div className="text-[10px] text-slate-400">{sd.description}</div>
-                            </div>
-                          </div>
-                          <span className="text-[10px] font-mono text-slate-400 shrink-0">Sub-Domain</span>
-                        </li>
-                      ))}
-                    </React.Fragment>
+                        {depth > 0 && (
+                          <span className="text-[10px] font-mono text-slate-400 tabular-nums whitespace-nowrap">
+                            Sub L{depth}
+                            {depth >= MAX_SUBDOMAIN_DEPTH ? ' (Max)' : ''}
+                          </span>
+                        )}
+                        {canAddChild && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setNewDomParentId(d.id);
+                              setNewDomColor(d.color);
+                            }}
+                            className="text-[10px] font-medium text-cyan-300 hover:text-white cursor-pointer whitespace-nowrap"
+                          >
+                            + Sub
+                          </button>
+                        )}
+                      </div>
+                    </li>
                   );
                 })
               )}
@@ -479,19 +513,73 @@ export const ActionModals: React.FC<ActionModalsProps> = ({
               onSubmit={(e) => {
                 e.preventDefault();
                 if (!newDomName.trim()) return;
-                onAddDomain(newDomName.trim(), newDomColor, newDomDesc.trim());
+                if (newDomParentId && !canCreateChildSubDomain(newDomParentId, domains)) {
+                  return;
+                }
+                onAddDomain(
+                  newDomName.trim(),
+                  newDomColor,
+                  newDomDesc.trim(),
+                  newDomParentId || undefined
+                );
                 setNewDomName('');
                 setNewDomDesc('');
               }}
               className="border-t border-cyan-500/20 pt-3 space-y-2.5"
             >
-              <div className="text-xs font-semibold text-cyan-200">Add New Domain</div>
+              <div className="flex items-center justify-between gap-2">
+                <div className="text-xs font-semibold text-cyan-200">
+                  {newDomParentId
+                    ? `Add Sub-Domain (Level ${Math.min(
+                        MAX_SUBDOMAIN_DEPTH,
+                        getDomainDepth(newDomParentId, domains) + 1
+                      )}/${MAX_SUBDOMAIN_DEPTH})`
+                    : 'Add New Domain or Sub-Domain'}
+                </div>
+                {newDomParentId && (
+                  <button
+                    type="button"
+                    onClick={() => setNewDomParentId('')}
+                    className="text-[10px] text-slate-400 hover:text-cyan-200 cursor-pointer"
+                  >
+                    Reset to Main Domain
+                  </button>
+                )}
+              </div>
+
+              <div>
+                <label className="block text-[10px] text-slate-400 mb-1">
+                  Parent Domain (optional — supports up to {MAX_SUBDOMAIN_DEPTH} sub-domain levels)
+                </label>
+                <select
+                  value={newDomParentId}
+                  onChange={(e) => {
+                    const pid = e.target.value;
+                    setNewDomParentId(pid);
+                    const p = domains.find((dom) => dom.id === pid);
+                    if (p) setNewDomColor(p.color);
+                  }}
+                  className="w-full rounded-lg border border-cyan-500/30 bg-[#051022] px-2.5 py-1.5 text-xs text-white focus:outline-none focus:border-cyan-300"
+                >
+                  <option value="">None (Main Domain · Top Level)</option>
+                  {flattenDomainTree(domains).map(({ domain: d, depth, indentLabel }) => {
+                    const atMax = depth >= MAX_SUBDOMAIN_DEPTH;
+                    return (
+                      <option key={d.id} value={d.id} disabled={atMax}>
+                        {indentLabel}
+                        {atMax ? ' — Max Depth L5 Reached' : ''}
+                      </option>
+                    );
+                  })}
+                </select>
+              </div>
+
               <div className="flex gap-2">
                 <input
                   type="text"
                   value={newDomName}
                   onChange={(e) => setNewDomName(e.target.value)}
-                  placeholder="Domain name..."
+                  placeholder={newDomParentId ? 'Sub-domain name...' : 'Domain name...'}
                   className="flex-1 rounded-lg border border-cyan-500/30 bg-[#051022] px-3 py-1.5 text-xs text-white focus:outline-none focus:border-cyan-300"
                 />
                 <input
@@ -511,10 +599,10 @@ export const ActionModals: React.FC<ActionModalsProps> = ({
                 />
                 <button
                   type="submit"
-                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-cyan-400/50 bg-cyan-500/25 text-xs font-semibold text-white cursor-pointer"
+                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-cyan-400/50 bg-cyan-500/25 text-xs font-semibold text-white cursor-pointer whitespace-nowrap shrink-0"
                 >
                   <Plus className="w-3.5 h-3.5" />
-                  <span>Add</span>
+                  <span>{newDomParentId ? 'Add Sub' : 'Add'}</span>
                 </button>
               </div>
             </form>
@@ -602,9 +690,9 @@ export const ActionModals: React.FC<ActionModalsProps> = ({
                   {domains.length === 0 ? (
                     <option value="general">General</option>
                   ) : (
-                    domains.map((d) => (
+                    flattenDomainTree(domains).map(({ domain: d, indentLabel }) => (
                       <option key={d.id} value={d.id}>
-                        {d.name}
+                        {indentLabel}
                       </option>
                     ))
                   )}
