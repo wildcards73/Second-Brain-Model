@@ -1,7 +1,7 @@
-# Second Brain OS — Update Local API Keys While Running (Masked Input)
+# Second Brain OS - Update Local API Keys While Running (Masked Input)
 $ErrorActionPreference = "Stop"
 
-Write-Host "=== Second Brain OS — Local Backend API Key Manager ===" -ForegroundColor Cyan
+Write-Host "=== Second Brain OS - Local Backend API Key Manager ===" -ForegroundColor Cyan
 Write-Host "Keys are stored strictly in local backend .env and hot-reloaded without restarting." -ForegroundColor Gray
 Write-Host "Press Enter to keep current value, or type CLEAR to remove a key.`n" -ForegroundColor Gray
 

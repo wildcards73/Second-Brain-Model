@@ -1,8 +1,8 @@
-# Second Brain OS — Windows 10/11 Setup Script
+# Second Brain OS - Windows 10/11 Setup Script
 # Designed for local-first execution (Intel Core Ultra 9 275HX + RTX 5060 8 GB VRAM)
 $ErrorActionPreference = "Stop"
 
-Write-Host "=== Second Brain OS — Windows Local Setup ===" -ForegroundColor Cyan
+Write-Host "=== Second Brain OS - Windows Local Setup ===" -ForegroundColor Cyan
 
 # 1. Verify Node.js 22+ (required for built-in node:sqlite + FTS5)
 if (-not (Get-Command node -ErrorAction SilentlyContinue)) {

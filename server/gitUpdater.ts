@@ -471,7 +471,17 @@ export class GitUpdaterService {
         throw err;
       }
       this.runGit(
-        ['stash', 'push', '-u', '-m', `second-brain-auto-update-${Date.now()}`],
+        [
+          '-c',
+          'user.name=Second Brain OS',
+          '-c',
+          'user.email=local@second-brain.invalid',
+          'stash',
+          'push',
+          '-u',
+          '-m',
+          `second-brain-auto-update-${Date.now()}`,
+        ],
         15000
       );
       stashed = true;
