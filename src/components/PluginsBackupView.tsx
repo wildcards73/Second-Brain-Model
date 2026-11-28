@@ -4,15 +4,51 @@ import {
   Archive,
   CheckCircle2,
   Download,
+  GitBranch,
+  GitPullRequest,
+  Link2,
+  Loader2,
   Lock,
   Pin,
   PlugZap,
+  RefreshCw,
   ShieldCheck,
   Terminal,
   Trash2,
   Upload,
 } from 'lucide-react';
 import type { PluginItem } from '../types/brain';
+
+interface GitUpdateStatusInfo {
+  gitAvailable: boolean;
+  gitVersion?: string;
+  isGitRepo: boolean;
+  projectRoot: string;
+  remoteName: string;
+  remoteUrl?: string;
+  branch?: string;
+  currentCommit?: {
+    hash: string;
+    shortHash: string;
+    subject: string;
+    committedAt?: string;
+  };
+  dirtyFilesCount: number;
+  dirtyFiles: string[];
+  aheadCount: number;
+  behindCount: number;
+  distBuilt: boolean;
+  envProtected: boolean;
+  dataDirProtected: boolean;
+}
+
+interface GitCheckSummary {
+  upToDate: boolean;
+  aheadCount: number;
+  behindCount: number;
+  incomingCommits: Array<{ hash: string; subject: string }>;
+  changedFiles: string[];
+}
 
 interface PluginsBackupViewProps {
   onVaultChanged?: () => void;
@@ -49,6 +85,14 @@ export const PluginsBackupView: React.FC<PluginsBackupViewProps> = ({ onVaultCha
   const [restoreZipBase64, setRestoreZipBase64] = useState<string>('');
   const [restoreFileName, setRestoreFileName] = useState<string>('');
 
+  const [updateStatus, setUpdateStatus] = useState<GitUpdateStatusInfo | null>(null);
+  const [repoConnectUrl, setRepoConnectUrl] = useState('');
+  const [repoBranch, setRepoBranch] = useState('main');
+  const [stashLocalEdits, setStashLocalEdits] = useState(true);
+  const [autoBuildAfterPull, setAutoBuildAfterPull] = useState(true);
+  const [checkSummary, setCheckSummary] = useState<GitCheckSummary | null>(null);
+  const [updateBusy, setUpdateBusy] = useState(false);
+
   const [notice, setNotice] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -64,9 +108,130 @@ export const PluginsBackupView: React.FC<PluginsBackupViewProps> = ({ onVaultCha
     }
   }, []);
 
+  const loadUpdateStatus = useCallback(async () => {
+    try {
+      const res = await fetch('/api/updates/status');
+      if (!res.ok) return;
+      const data = (await res.json()) as { status: GitUpdateStatusInfo };
+      setUpdateStatus(data.status);
+      if (data.status.branch) setRepoBranch(data.status.branch);
+      if (data.status.remoteUrl && !repoConnectUrl) {
+        setRepoConnectUrl(data.status.remoteUrl.replace(/\.git$/i, ''));
+      }
+    } catch {
+      // ignore
+    }
+  }, [repoConnectUrl]);
+
   useEffect(() => {
     void loadPlugins();
-  }, [loadPlugins]);
+    void loadUpdateStatus();
+  }, [loadPlugins, loadUpdateStatus]);
+
+  const handleConnectGitRepo = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!repoConnectUrl.trim()) return;
+    setUpdateBusy(true);
+    setErrorMsg(null);
+    setNotice(null);
+    try {
+      const res = await fetch('/api/updates/connect', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          repoUrl: repoConnectUrl.trim(),
+          branch: repoBranch.trim() || 'main',
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setErrorMsg(data.error || 'Failed to connect GitHub repository.');
+        return;
+      }
+      setUpdateStatus(data.status as GitUpdateStatusInfo);
+      setNotice(
+        `Connected folder to ${data.status.remoteUrl} (${data.status.branch || repoBranch}). Future updates can be pulled directly without downloading ZIP files.`
+      );
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to connect GitHub repository.');
+    } finally {
+      setUpdateBusy(false);
+    }
+  };
+
+  const handleCheckUpdates = async () => {
+    setUpdateBusy(true);
+    setErrorMsg(null);
+    setNotice(null);
+    try {
+      const res = await fetch('/api/updates/check', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ branch: repoBranch.trim() || undefined }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setErrorMsg(data.error || 'Failed to check GitHub for updates.');
+        return;
+      }
+      setUpdateStatus(data.status as GitUpdateStatusInfo);
+      setCheckSummary({
+        upToDate: Boolean(data.upToDate),
+        aheadCount: Number(data.aheadCount || 0),
+        behindCount: Number(data.behindCount || 0),
+        incomingCommits: Array.isArray(data.incomingCommits) ? data.incomingCommits : [],
+        changedFiles: Array.isArray(data.changedFiles) ? data.changedFiles : [],
+      });
+      if (data.upToDate) {
+        setNotice('Already up to date with GitHub.');
+      } else {
+        setNotice(`${data.behindCount} new commit(s) ready to pull from GitHub.`);
+      }
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to check GitHub for updates.');
+    } finally {
+      setUpdateBusy(false);
+    }
+  };
+
+  const handlePullUpdates = async () => {
+    setUpdateBusy(true);
+    setErrorMsg(null);
+    setNotice(null);
+    try {
+      const res = await fetch('/api/updates/pull', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          branch: repoBranch.trim() || undefined,
+          stashLocalChanges: stashLocalEdits,
+          autoInstallAndBuild: autoBuildAfterPull,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setErrorMsg(data.error || 'Failed to pull updates from GitHub.');
+        return;
+      }
+      setUpdateStatus(data.status as GitUpdateStatusInfo);
+      setCheckSummary(null);
+      const count = Array.isArray(data.pulledCommits) ? data.pulledCommits.length : 0;
+      const extras: string[] = [];
+      if (data.stashed) extras.push('stashed local edits safely');
+      if (data.ranInstall) extras.push('installed updated packages');
+      if (data.ranBuild) extras.push('rebuilt frontend bundle');
+      if (data.restartRecommended) extras.push('restart server to load backend updates');
+      setNotice(
+        count > 0
+          ? `Pulled ${count} commit(s) from GitHub${extras.length ? ` (${extras.join(', ')})` : ''}.`
+          : 'Already up to date with GitHub.'
+      );
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to pull updates from GitHub.');
+    } finally {
+      setUpdateBusy(false);
+    }
+  };
 
   const handleInspectPlugin = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -217,6 +382,162 @@ export const PluginsBackupView: React.FC<PluginsBackupViewProps> = ({ onVaultCha
         </div>
       )}
 
+      {/* GitHub Direct Updates (No ZIP Re-Downloads) */}
+      <section className="p-3.5 rounded-lg border border-cyan-500/25 bg-[#051022]/95 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <GitPullRequest className="w-4 h-4 text-cyan-300" />
+            <h3 className="text-xs font-bold tracking-wider uppercase text-white">
+              GitHub App Updates (Pull Without ZIP)
+            </h3>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 text-[11px] font-mono text-slate-300 tabular-nums">
+            <span>
+              {updateStatus?.gitAvailable
+                ? updateStatus.gitVersion || 'git ready'
+                : 'Git CLI not detected'}
+            </span>
+            <span className="text-slate-600">·</span>
+            <span className={updateStatus?.envProtected ? 'text-emerald-300' : 'text-amber-300'}>
+              {updateStatus?.envProtected ? '.env protected' : 'check .gitignore'}
+            </span>
+            <span className="text-slate-600">·</span>
+            <span className={updateStatus?.dataDirProtected ? 'text-emerald-300' : 'text-amber-300'}>
+              {updateStatus?.dataDirProtected ? 'local DB protected' : 'add .second-brain-data/'}
+            </span>
+          </div>
+        </div>
+
+        <p className="text-xs text-slate-300 leading-relaxed">
+          Connect your local app folder to your GitHub repository once to pull future updates directly
+          via Git—keeping your local <code>.env</code> keys, SQLite database, and Markdown vault
+          untouched. You can also run <code>update-windows.bat</code> anytime before launching.
+        </p>
+
+        {updateStatus?.isGitRepo && updateStatus.remoteUrl ? (
+          <div className="p-2.5 rounded border border-cyan-500/20 bg-[#030916] flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div className="space-y-0.5 min-w-0">
+              <div className="flex flex-wrap items-center gap-2 font-mono text-[11px] text-cyan-200">
+                <GitBranch className="w-3.5 h-3.5 text-cyan-300 shrink-0" />
+                <span className="truncate">{updateStatus.remoteUrl}</span>
+                <span className="text-slate-500">·</span>
+                <span className="text-white">{updateStatus.branch || 'main'}</span>
+                {updateStatus.behindCount > 0 && (
+                  <>
+                    <span className="text-slate-500">·</span>
+                    <span className="text-amber-300 tabular-nums">
+                      {updateStatus.behindCount} behind
+                    </span>
+                  </>
+                )}
+              </div>
+              {updateStatus.currentCommit && (
+                <div className="text-[11px] text-slate-400 truncate font-mono">
+                  Current: {updateStatus.currentCommit.shortHash} — {updateStatus.currentCommit.subject}
+                </div>
+              )}
+              {updateStatus.dirtyFilesCount > 0 && (
+                <div className="text-[11px] text-amber-300 font-mono tabular-nums">
+                  {updateStatus.dirtyFilesCount} local modified file(s): {updateStatus.dirtyFiles.slice(0, 3).join(', ')}
+                </div>
+              )}
+            </div>
+
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                disabled={updateBusy || !updateStatus.gitAvailable}
+                onClick={() => void handleCheckUpdates()}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded border border-cyan-500/40 bg-[#051226] hover:border-cyan-300 text-xs text-cyan-100 cursor-pointer disabled:opacity-45 whitespace-nowrap shrink-0"
+              >
+                {updateBusy ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <RefreshCw className="w-3.5 h-3.5" />
+                )}
+                <span>Check Updates</span>
+              </button>
+              <button
+                type="button"
+                disabled={updateBusy || !updateStatus.gitAvailable}
+                onClick={() => void handlePullUpdates()}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded bg-emerald-400 hover:bg-emerald-300 text-slate-950 font-semibold text-xs cursor-pointer disabled:opacity-45 whitespace-nowrap shrink-0"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>Pull Updates</span>
+              </button>
+            </div>
+          </div>
+        ) : (
+          <div className="p-2.5 rounded border border-amber-400/30 bg-[#081529] text-xs text-amber-100">
+            This folder isn&apos;t linked to a GitHub remote yet (typical if started from a ZIP
+            download). Paste your GitHub repository URL below to initialize safe Git tracking in place.
+          </div>
+        )}
+
+        <form onSubmit={(e) => void handleConnectGitRepo(e)} className="flex flex-wrap items-center gap-2">
+          <input
+            type="url"
+            value={repoConnectUrl}
+            onChange={(e) => setRepoConnectUrl(e.target.value)}
+            placeholder="https://github.com/owner/second-brain-os"
+            className="flex-1 min-w-[230px] px-3 py-1.5 rounded border border-cyan-500/35 bg-[#030916] text-xs font-mono text-white"
+          />
+          <input
+            type="text"
+            value={repoBranch}
+            onChange={(e) => setRepoBranch(e.target.value)}
+            placeholder="main"
+            aria-label="Git branch"
+            className="w-28 px-2.5 py-1.5 rounded border border-cyan-500/35 bg-[#030916] text-xs font-mono text-white"
+          />
+          <button
+            type="submit"
+            disabled={updateBusy || !repoConnectUrl.trim() || updateStatus?.gitAvailable === false}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded border border-cyan-400/45 bg-cyan-500/15 hover:bg-cyan-500/25 text-xs text-cyan-100 font-medium cursor-pointer disabled:opacity-45 whitespace-nowrap shrink-0"
+          >
+            <Link2 className="w-3.5 h-3.5" />
+            <span>{updateStatus?.isGitRepo ? 'Update Remote' : 'Connect GitHub Repo'}</span>
+          </button>
+        </form>
+
+        <div className="flex flex-wrap items-center gap-4 text-[11px] text-slate-300">
+          <label className="inline-flex items-center gap-1.5 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={stashLocalEdits}
+              onChange={(e) => setStashLocalEdits(e.target.checked)}
+              className="accent-cyan-400"
+            />
+            <span>Stash local edits safely before pulling</span>
+          </label>
+          <label className="inline-flex items-center gap-1.5 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={autoBuildAfterPull}
+              onChange={(e) => setAutoBuildAfterPull(e.target.checked)}
+              className="accent-cyan-400"
+            />
+            <span>Auto-install dependencies &amp; rebuild bundle if changed</span>
+          </label>
+        </div>
+
+        {checkSummary && checkSummary.incomingCommits.length > 0 && (
+          <div className="p-2.5 rounded border border-emerald-400/30 bg-[#041422] space-y-1 text-xs">
+            <div className="font-mono text-[11px] text-emerald-300 tabular-nums">
+              {checkSummary.behindCount} incoming commit(s) · {checkSummary.changedFiles.length} file(s) changed
+            </div>
+            <div className="space-y-0.5 max-h-28 overflow-y-auto font-mono text-[11px] text-slate-200">
+              {checkSummary.incomingCommits.map((c) => (
+                <div key={c.hash} className="truncate">
+                  <span className="text-cyan-300">{c.hash}</span> {c.subject}
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+      </section>
+
       {/* Portable ZIP Backup & Restore + Windows Setup Info */}
       <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
         <section className="p-3.5 rounded-lg border border-cyan-500/25 bg-[#051022]/95 space-y-3">
@@ -279,14 +600,15 @@ export const PluginsBackupView: React.FC<PluginsBackupViewProps> = ({ onVaultCha
           <div className="flex items-center gap-2">
             <Terminal className="w-4 h-4 text-emerald-300" />
             <h3 className="text-xs font-bold tracking-wider uppercase text-white">
-              Windows PC Setup (RTX 5060 · Ollama Local)
+              Windows PC Setup &amp; Updates
             </h3>
           </div>
           <div className="p-2.5 rounded border border-cyan-500/20 bg-[#030916] font-mono text-[11px] text-slate-200 space-y-1">
             <div>1. First-time setup: .\setup-windows.ps1</div>
             <div>2. Local GPU model (8 GB VRAM): ollama pull qwen3:4b</div>
-            <div>3. Add/update API keys anytime while running: configure-keys.bat (or npm run keys)</div>
-            <div>4. Launch loopback UI: .\launch-windows.bat (http://127.0.0.1:3000)</div>
+            <div>3. Add/update API keys anytime: configure-keys.bat (or npm run keys)</div>
+            <div>4. Pull GitHub updates without ZIP: .\update-windows.bat</div>
+            <div>5. Launch loopback UI: .\launch-windows.bat (http://127.0.0.1:3000)</div>
           </div>
           <p className="text-[11px] text-slate-400">
             Keys updated via <code>configure-keys.bat</code> or <code>.\configure-keys.ps1</code>{' '}

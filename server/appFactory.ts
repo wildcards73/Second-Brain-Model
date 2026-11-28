@@ -45,6 +45,7 @@ import {
   listDirectoriesForBrowser,
   pickFolderWithOsDialog,
 } from './folderPicker.ts';
+import { GitUpdaterService } from './gitUpdater.ts';
 
 function resolveBrainTaskProvider(body: Record<string, unknown> | undefined): {
   providerId: ProviderId;
@@ -75,10 +76,16 @@ export interface ServerServices {
   plugins: PluginManager;
   backup: BackupManager;
   troubleshoot: LiveTroubleshooterService;
+  gitUpdater: GitUpdaterService;
 }
 
 export function createSecondBrainApp(
-  options: { dataDir?: string; envFilePath?: string; projectRoot?: string } = {}
+  options: {
+    dataDir?: string;
+    envFilePath?: string;
+    projectRoot?: string;
+    allowLocalGitDirForTest?: boolean;
+  } = {}
 ): ServerServices {
   const app = express();
   app.use(express.json({ limit: '25mb' }));
@@ -95,6 +102,10 @@ export function createSecondBrainApp(
   const plugins = new PluginManager(db);
   const backup = new BackupManager(db, vault);
   const troubleshoot = new LiveTroubleshooterService(db, options.projectRoot);
+  const gitUpdater = new GitUpdaterService({
+    projectRoot: options.projectRoot,
+    allowLocalDirForTest: options.allowLocalGitDirForTest,
+  });
 
   const assertSameOrigin = (req: express.Request, res: express.Response): boolean => {
     const origin = req.headers.origin;
@@ -2836,5 +2847,79 @@ export function createSecondBrainApp(
     }
   });
 
-  return { app, db, vault, providers, crawler, youtube, plugins, backup, troubleshoot };
+  app.get('/api/updates/status', (req, res) => {
+    try {
+      const remoteName = typeof req.query.remote === 'string' ? req.query.remote : 'origin';
+      res.json({ status: gitUpdater.getStatus(remoteName) });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Unable to inspect Git update status.',
+      });
+    }
+  });
+
+  app.post('/api/updates/connect', (req, res) => {
+    if (!assertSameOrigin(req, res)) return;
+    try {
+      const body = (req.body ?? {}) as {
+        repoUrl?: unknown;
+        branch?: unknown;
+        remoteName?: unknown;
+      };
+      const repoUrl = typeof body.repoUrl === 'string' ? body.repoUrl.trim() : '';
+      const branch = typeof body.branch === 'string' ? body.branch.trim() : 'main';
+      const remoteName = typeof body.remoteName === 'string' ? body.remoteName.trim() : 'origin';
+      const status = gitUpdater.connectRepo({ repoUrl, branch, remoteName });
+      res.json({ status });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Unable to connect GitHub repository.',
+      });
+    }
+  });
+
+  app.post('/api/updates/check', (req, res) => {
+    if (!assertSameOrigin(req, res)) return;
+    try {
+      const body = (req.body ?? {}) as { branch?: unknown; remoteName?: unknown };
+      const branch = typeof body.branch === 'string' && body.branch.trim() ? body.branch.trim() : undefined;
+      const remoteName =
+        typeof body.remoteName === 'string' && body.remoteName.trim() ? body.remoteName.trim() : 'origin';
+      const result = gitUpdater.checkForUpdates({ remoteName, branch });
+      res.json(result);
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Failed to check GitHub for updates.',
+      });
+    }
+  });
+
+  app.post('/api/updates/pull', (req, res) => {
+    if (!assertSameOrigin(req, res)) return;
+    try {
+      const body = (req.body ?? {}) as {
+        branch?: unknown;
+        remoteName?: unknown;
+        stashLocalChanges?: unknown;
+        autoInstallAndBuild?: unknown;
+      };
+      const branch = typeof body.branch === 'string' && body.branch.trim() ? body.branch.trim() : undefined;
+      const remoteName =
+        typeof body.remoteName === 'string' && body.remoteName.trim() ? body.remoteName.trim() : 'origin';
+      const result = gitUpdater.pullUpdates({
+        remoteName,
+        branch,
+        stashLocalChanges: Boolean(body.stashLocalChanges),
+        autoInstallAndBuild: body.autoInstallAndBuild !== false,
+      });
+      res.json(result);
+    } catch (err: unknown) {
+      const errorObj = err as { status?: number; message?: string };
+      res.status(typeof errorObj?.status === 'number' ? errorObj.status : 400).json({
+        error: errorObj?.message || 'Failed to pull updates from GitHub.',
+      });
+    }
+  });
+
+  return { app, db, vault, providers, crawler, youtube, plugins, backup, troubleshoot, gitUpdater };
 }

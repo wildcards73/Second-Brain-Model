@@ -1,9 +1,15 @@
 import { after, before, describe, test } from 'node:test';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'child_process';
 import fs from 'fs';
 import http, { type Server } from 'http';
 import os from 'os';
 import path from 'path';
+import {
+  validateGitBranchName,
+  validateGitHubRepoUrl,
+  validateGitRemoteName,
+} from '../server/gitUpdater.ts';
 import { createSecondBrainApp, type ServerServices } from '../server/appFactory.ts';
 import {
   assertPublicHttpUrl,
@@ -2142,6 +2148,137 @@ describe('Second Brain OS — Local-First Acceptance Suite', () => {
       moveServices.db.db.close();
       fs.rmSync(moveDataDir, { recursive: true, force: true });
       fs.rmSync(moveVaultDir, { recursive: true, force: true });
+    }
+  });
+
+  test('22. GitHub updater validates repo URLs strictly, connects ZIP-started folders, checks updates, and pulls cleanly while protecting .env and local data', async () => {
+    // 1. Strict URL & branch/remote validation (no credentials, non-GitHub hosts, or shell payloads)
+    assert.deepEqual(validateGitHubRepoUrl('https://github.com/wildcards73/second-brain-os'), {
+      normalizedUrl: 'https://github.com/wildcards73/second-brain-os.git',
+      owner: 'wildcards73',
+      repo: 'second-brain-os',
+    });
+    assert.throws(() => validateGitHubRepoUrl('http://github.com/owner/repo'));
+    assert.throws(() => validateGitHubRepoUrl('https://evil.example.com/owner/repo'));
+    assert.throws(() => validateGitHubRepoUrl('https://ghp_secret@github.com/owner/repo'));
+    assert.throws(() => validateGitBranchName('main; rm -rf /'));
+    assert.throws(() => validateGitRemoteName('--upload-pack=evil'));
+
+    // 2. End-to-end git connect, check, and fast-forward pull against an isolated bare git remote
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'sb-git-updater-'));
+    const bareRemoteDir = path.join(tmpRoot, 'remote.git');
+    const authorCloneDir = path.join(tmpRoot, 'author');
+    const appDir = path.join(tmpRoot, 'user-zip-app');
+    const dataDir = path.join(tmpRoot, 'app-data');
+
+    try {
+      execFileSync('git', ['init', '--bare', bareRemoteDir], { stdio: 'ignore' });
+      execFileSync('git', ['symbolic-ref', 'HEAD', 'refs/heads/main'], {
+        cwd: bareRemoteDir,
+        stdio: 'ignore',
+      });
+
+      execFileSync('git', ['clone', bareRemoteDir, authorCloneDir], { stdio: 'ignore' });
+      execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: authorCloneDir });
+      execFileSync('git', ['config', 'user.name', 'Test Author'], { cwd: authorCloneDir });
+      execFileSync('git', ['checkout', '-b', 'main'], { cwd: authorCloneDir, stdio: 'ignore' });
+      fs.writeFileSync(path.join(authorCloneDir, 'README.md'), '# Second Brain OS v1\n', 'utf8');
+      execFileSync('git', ['add', 'README.md'], { cwd: authorCloneDir });
+      execFileSync('git', ['commit', '-m', 'Initial release'], { cwd: authorCloneDir });
+      execFileSync('git', ['push', '-u', 'origin', 'main'], {
+        cwd: authorCloneDir,
+        stdio: 'ignore',
+      });
+
+      // Simulate user starting from a downloaded ZIP (no .git folder) with local .env & .second-brain-data
+      fs.mkdirSync(path.join(appDir, '.second-brain-data'), { recursive: true });
+      fs.writeFileSync(path.join(appDir, 'README.md'), '# Second Brain OS v1\n', 'utf8');
+      fs.writeFileSync(path.join(appDir, '.env'), 'GEMINI_API_KEY=local-user-secret\n', 'utf8');
+      fs.writeFileSync(path.join(appDir, '.second-brain-data', 'notes.txt'), 'keep-me', 'utf8');
+
+      const updServices = createSecondBrainApp({
+        dataDir,
+        envFilePath: path.join(dataDir, '.env'),
+        projectRoot: appDir,
+        allowLocalGitDirForTest: true,
+      });
+      const updServer = updServices.app.listen(0, '127.0.0.1');
+      await new Promise<void>((resolve) => updServer.once('listening', resolve));
+      const addr = updServer.address();
+      assert(addr && typeof addr !== 'string');
+      const updBaseUrl = `http://127.0.0.1:${addr.port}`;
+
+      try {
+        const initialRes = await fetch(`${updBaseUrl}/api/updates/status`);
+        assert.equal(initialRes.status, 200);
+        const initialJson = await initialRes.json();
+        assert.equal(initialJson.status.gitAvailable, true);
+        assert.equal(initialJson.status.isGitRepo, false);
+
+        // Connect ZIP folder to remote
+        const connectRes = await fetch(`${updBaseUrl}/api/updates/connect`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ repoUrl: bareRemoteDir, branch: 'main' }),
+        });
+        assert.equal(connectRes.status, 200);
+        const connectJson = await connectRes.json();
+        assert.equal(connectJson.status.isGitRepo, true);
+        assert.equal(connectJson.status.envProtected, true);
+        assert.equal(connectJson.status.dataDirProtected, true);
+
+        // Push a new update to the remote repository
+        fs.writeFileSync(
+          path.join(authorCloneDir, 'README.md'),
+          '# Second Brain OS v2\nUpdated directly via GitHub pull.\n',
+          'utf8'
+        );
+        execFileSync('git', ['add', 'README.md'], { cwd: authorCloneDir });
+        execFileSync('git', ['commit', '-m', 'Add v2 update'], { cwd: authorCloneDir });
+        execFileSync('git', ['push', 'origin', 'main'], { cwd: authorCloneDir, stdio: 'ignore' });
+
+        // Check for updates
+        const checkRes = await fetch(`${updBaseUrl}/api/updates/check`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ branch: 'main' }),
+        });
+        assert.equal(checkRes.status, 200);
+        const checkJson = await checkRes.json();
+        assert.equal(checkJson.upToDate, false);
+        assert.equal(checkJson.behindCount, 1);
+        assert.ok(
+          checkJson.incomingCommits.some((c: { subject: string }) => /Add v2 update/.test(c.subject))
+        );
+
+        // Pull updates cleanly
+        const pullRes = await fetch(`${updBaseUrl}/api/updates/pull`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            branch: 'main',
+            stashLocalChanges: true,
+            autoInstallAndBuild: false,
+          }),
+        });
+        assert.equal(pullRes.status, 200);
+        const pullJson = await pullRes.json();
+        assert.equal(pullJson.pulledCommits.length, 1);
+        assert.match(fs.readFileSync(path.join(appDir, 'README.md'), 'utf8'), /Second Brain OS v2/i);
+        assert.equal(
+          fs.readFileSync(path.join(appDir, '.env'), 'utf8'),
+          'GEMINI_API_KEY=local-user-secret\n'
+        );
+        assert.equal(
+          fs.readFileSync(path.join(appDir, '.second-brain-data', 'notes.txt'), 'utf8'),
+          'keep-me'
+        );
+      } finally {
+        await new Promise<void>((resolve) => updServer.close(() => resolve()));
+        updServices.db.db.close();
+      }
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
     }
   });
 });
