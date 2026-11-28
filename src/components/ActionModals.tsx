@@ -18,6 +18,7 @@ import {
   BrainAgent,
   BrainNode,
   BrainScanCluster,
+  BrainScanConnectionMove,
   ConnectedFolder,
   GeminiQueryResult,
   LifeDomain,
@@ -72,7 +73,11 @@ interface ActionModalsProps {
   onBatchCreateNodes: (items: IngestCommitItem[]) => void;
   onCommitFolderNodes: (payload: FolderCommitPayload) => void;
   onRemoveConnectedFolder: (folderId: string) => void;
-  onApplyBrainScan: (clusters: BrainScanCluster[], createFilingRules: boolean) => Promise<void>;
+  onApplyBrainScan: (
+    clusters: BrainScanCluster[],
+    createFilingRules: boolean,
+    connectionMoves?: BrainScanConnectionMove[]
+  ) => Promise<void>;
   onUpdateProfile: (profile: UserProfile) => void;
   onResetWorkspace: () => void;
   onAddDomain: (name: string, color: string, description: string) => void;

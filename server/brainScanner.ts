@@ -17,6 +17,7 @@ export interface ScanNodeInput {
   summary?: string;
   content?: string;
   tags?: string[];
+  links?: string[];
   vaultRelativePath?: string;
   ingestionMode?: string;
 }
@@ -25,9 +26,11 @@ export interface BrainScanNoteCandidate {
   nodeId: string;
   title: string;
   mainDomainId: string;
+  currentDomainId: string;
   summary: string;
   bodyText: string;
   tags: string[];
+  links: string[];
   vaultRelativePath?: string;
   source: 'graph' | 'vault' | 'both';
 }
@@ -39,6 +42,9 @@ export interface BrainScanNoteRef {
   tags: string[];
   vaultRelativePath?: string;
   source: 'graph' | 'vault' | 'both';
+  currentDomainId?: string;
+  unnecessaryLinkIds?: string[];
+  unnecessaryLinkLabels?: string[];
 }
 
 export interface BrainScanCluster {
@@ -50,6 +56,26 @@ export interface BrainScanCluster {
   targetVaultFolder: string;
   rationale: string;
   notes: BrainScanNoteRef[];
+  movedConnectionsCount?: number;
+}
+
+export interface BrainScanConnectionMove {
+  moveId: string;
+  nodeId: string;
+  title: string;
+  fromDomainId: string;
+  fromDomainName: string;
+  toDomainId: string;
+  toDomainName: string;
+  targetHubId: string;
+  targetVaultFolder: string;
+  vaultRelativePath?: string;
+  removeLinkIds: string[];
+  removeLinkLabels: string[];
+  addLinkIds: string[];
+  addLinkLabels: string[];
+  rationale: string;
+  source: 'graph' | 'vault' | 'both';
 }
 
 export interface BrainScanStats {
@@ -57,6 +83,8 @@ export interface BrainScanStats {
   mainDomainsAnalyzed: number;
   proposedSubDomains: number;
   totalNotesGrouped: number;
+  proposedConnectionMoves?: number;
+  unnecessaryConnectionsToClean?: number;
 }
 
 const STOP_WORDS = new Set([
@@ -249,6 +277,208 @@ export function derivePrimaryClusterTitle(
   return toTitleCase(shortWords || shortest.slice(0, 32));
 }
 
+const DOMAIN_BUILTIN_KEYWORDS: Record<string, string[]> = {
+  'ai-tech': [
+    'ai', 'llm', 'llms', 'gpt', 'gemini', 'claude', 'openai', 'anthropic',
+    'neural', 'ml', 'transformer', 'transformers', 'embeddings', 'embedding',
+    'rag', 'retrieval', 'prompt', 'prompts', 'inference', 'agent', 'agents',
+    'agentic', 'multimodal', 'vision', 'cv', 'gpu', 'vram', 'finetune',
+    'fine-tuning', 'eval', 'evals', 'benchmark', 'benchmarks', 'model', 'models',
+  ],
+  projects: [
+    'project', 'projects', 'build', 'builds', 'app', 'apps', 'prototype',
+    'sprint', 'roadmap', 'deploy', 'deployment', 'launch', 'release', 'spec',
+    'feature', 'bug', 'repo', 'codebase', 'gamemind', 'soundboard', 'detector',
+  ],
+  learning: [
+    'book', 'books', 'paper', 'papers', 'course', 'courses', 'study',
+    'tutorial', 'tutorials', 'lecture', 'reading', 'curriculum', 'syllabus',
+    'research', 'textbook', 'flashcard', 'anki', 'evergreen',
+  ],
+  career: [
+    'career', 'resume', 'interview', 'interviews', 'job', 'jobs', 'role',
+    'roles', 'promotion', 'salary', 'leadership', 'portfolio', 'principal',
+    'staff', 'advisory', 'hiring', 'negotiation',
+  ],
+  health: [
+    'health', 'workout', 'workouts', 'fitness', 'gym', 'sleep', 'nutrition',
+    'protein', 'cardio', 'zone2', 'longevity', 'recovery', 'biomarker',
+    'biomarkers', 'strength', 'diet', 'hydration', 'exercise', 'mobility',
+  ],
+  finance: [
+    'finance', 'finances', 'budget', 'budgeting', 'invest', 'investing',
+    'investment', 'stock', 'stocks', 'etf', 'tax', 'taxes', 'receipt',
+    'receipts', 'wealth', 'income', 'runway', 'retirement', '401k', 'savings',
+    'cashflow', 'dividend', 'expense', 'expenses',
+  ],
+  relationships: [
+    'family', 'friend', 'friends', 'mentor', 'mentors', 'relationship',
+    'relationships', 'community', 'gathering', 'networking', 'mentorship',
+  ],
+  creativity: [
+    'creative', 'creativity', 'blender', 'shader', 'shaders', 'rigging', '3d',
+    'design', 'ui', 'ux', 'music', 'audio', 'synth', 'drawing', 'illustration',
+    'writing', 'story', 'editorial', 'film', 'video', 'typography', 'art',
+  ],
+  travel: [
+    'travel', 'trip', 'trips', 'flight', 'flights', 'hotel', 'hotels',
+    'itinerary', 'itineraries', 'destination', 'destinations', 'vacation',
+    'passport', 'bucket-list', 'tokyo', 'kyoto', 'paris', 'airport',
+  ],
+  ideas: ['idea', 'ideas', 'brainstorm', 'brainstorming', 'spark', 'scratchpad'],
+};
+
+export function resolveVaultFolderForDomain(
+  domain: ScanDomainInput,
+  allDomains: ScanDomainInput[],
+  existingFolder?: string
+): string {
+  if (domain.parentDomainId || domain.isSubDomain) {
+    const parent = allDomains.find((d) => d.id === domain.parentDomainId);
+    const parentFolder = parent
+      ? resolveVaultFolderForDomain(parent, allDomains)
+      : 'Projects';
+    return `${parentFolder}/${slugifyFileName(domain.name)}`;
+  }
+
+  switch (domain.id) {
+    case 'projects':
+    case 'ai-tech':
+      return 'Projects';
+    case 'learning':
+    case 'creativity':
+      return 'Reference';
+    case 'ideas':
+      return 'Inbox';
+    default:
+      if (existingFolder && existingFolder !== '.' && !existingFolder.includes('/')) {
+        return existingFolder;
+      }
+      return slugifyFileName(domain.name);
+  }
+}
+
+export interface GraphStructuralIndex {
+  nodeById: Map<string, ScanNodeInput>;
+  hubByDomainId: Map<string, ScanNodeInput>;
+  allHubIds: Set<string>;
+  hubToNodes: Map<string, Set<string>>;
+  domainKeywords: Map<string, Set<string>>;
+}
+
+export function buildGraphStructuralIndex(
+  domains: ScanDomainInput[],
+  clientNodes: ScanNodeInput[]
+): GraphStructuralIndex {
+  const nodeById = new Map<string, ScanNodeInput>();
+  const hubByDomainId = new Map<string, ScanNodeInput>();
+  const allHubIds = new Set<string>();
+  const hubToNodes = new Map<string, Set<string>>();
+
+  for (const n of clientNodes) {
+    nodeById.set(n.id, n);
+    if (n.kind === 'hub') {
+      allHubIds.add(n.id);
+      if (!hubByDomainId.has(n.domainId)) {
+        hubByDomainId.set(n.domainId, n);
+      }
+    }
+    if (n.kind === 'hub' || n.kind === 'core') {
+      const set = new Set<string>(Array.isArray(n.links) ? n.links : []);
+      hubToNodes.set(n.id, set);
+    }
+  }
+
+  const domainKeywords = new Map<string, Set<string>>();
+  for (const d of domains) {
+    const kw = new Set<string>();
+    const builtins = DOMAIN_BUILTIN_KEYWORDS[d.id] ?? [];
+    for (const w of builtins) kw.add(w);
+    for (const tok of tokenize(`${d.name} ${d.description || ''}`)) {
+      kw.add(tok);
+    }
+    const hub = hubByDomainId.get(d.id);
+    if (hub) {
+      for (const tag of hub.tags ?? []) {
+        const clean = tag.trim().toLowerCase();
+        if (clean && !GENERIC_TAGS.has(clean)) kw.add(clean);
+      }
+    }
+    domainKeywords.set(d.id, kw);
+  }
+
+  return { nodeById, hubByDomainId, allHubIds, hubToNodes, domainKeywords };
+}
+
+function formatStructuralNodeLabel(
+  id: string,
+  index: GraphStructuralIndex,
+  domains: ScanDomainInput[]
+): string {
+  if (id === 'you') return 'YOU (Core)';
+  const node = index.nodeById.get(id);
+  if (node) return `${node.title} Hub`;
+  const domId = id.replace(/^hub-/, '');
+  const dom = domains.find((d) => d.id === domId);
+  return dom ? `${dom.name} Hub` : id;
+}
+
+function collectTouchingStructuralLinks(
+  nodeId: string,
+  nodeLinks: string[],
+  index: GraphStructuralIndex
+): string[] {
+  const touching = new Set<string>();
+  for (const l of nodeLinks) {
+    if (l === 'you' || index.allHubIds.has(l) || l.startsWith('hub-')) {
+      touching.add(l);
+    }
+  }
+  for (const [structId, targets] of index.hubToNodes.entries()) {
+    if (targets.has(nodeId)) {
+      touching.add(structId);
+    }
+  }
+  return Array.from(touching);
+}
+
+function scoreNoteAgainstDomain(
+  candidate: { title: string; summary: string; bodyText: string; tags: string[] },
+  domain: ScanDomainInput,
+  index: GraphStructuralIndex
+): number {
+  const keywords = index.domainKeywords.get(domain.id);
+  if (!keywords || keywords.size === 0) return 0;
+
+  const titleTokens = new Set(tokenize(candidate.title));
+  const bodyTokens = new Set(tokenize(`${candidate.summary} ${candidate.bodyText.slice(0, 500)}`));
+  const tagTokens = new Set(
+    candidate.tags.map((t) => t.trim().toLowerCase()).filter((t) => !GENERIC_TAGS.has(t))
+  );
+
+  let score = 0;
+  for (const kw of keywords) {
+    if (titleTokens.has(kw)) score += 1.4;
+    if (tagTokens.has(kw)) score += 1.25;
+    if (bodyTokens.has(kw)) score += 0.7;
+  }
+
+  // Sub-domains whose name appears directly in title/tags get an extra affinity boost
+  if (domain.parentDomainId || domain.isSubDomain) {
+    const subToks = tokenize(domain.name);
+    if (subToks.length > 0 && subToks.every((t) => titleTokens.has(t) || tagTokens.has(t))) {
+      score += 2.0;
+    }
+  }
+
+  // Slight dampening on capture/inbox domain ('ideas') so concrete notes in Inbox move out cleanly
+  if (domain.id === 'ideas') {
+    score *= 0.45;
+  }
+
+  return score;
+}
+
 function buildCandidates(params: {
   domains: ScanDomainInput[];
   clientNodes: ScanNodeInput[];
@@ -256,6 +486,7 @@ function buildCandidates(params: {
 }): {
   mainDomains: ScanDomainInput[];
   candidatesByMain: Map<string, BrainScanNoteCandidate[]>;
+  allCandidates: BrainScanNoteCandidate[];
   totalScanned: number;
 } {
   const domainById = new Map<string, ScanDomainInput>();
@@ -272,18 +503,22 @@ function buildCandidates(params: {
   for (const n of params.clientNodes) {
     if (n.kind === 'core' || n.kind === 'hub' || n.kind === 'bridge') continue;
     const dom = domainById.get(n.domainId);
-    // Skip notes already organized into a sub-domain
-    if (dom?.parentDomainId || dom?.isSubDomain) continue;
+    const parentMain = dom?.parentDomainId && mainDomainIds.has(dom.parentDomainId)
+      ? dom.parentDomainId
+      : mainDomainIds.has(n.domainId)
+        ? n.domainId
+        : fallbackMainId;
 
-    const mainDomainId = mainDomainIds.has(n.domainId) ? n.domainId : fallbackMainId;
     const key = n.vaultRelativePath ? `vault:${n.vaultRelativePath}` : `node:${n.id}`;
     byKey.set(key, {
       nodeId: n.id,
       title: n.title.trim(),
-      mainDomainId,
+      mainDomainId: parentMain,
+      currentDomainId: n.domainId,
       summary: (n.summary || '').trim(),
       bodyText: `${n.summary || ''} ${n.content || ''}`.trim().slice(0, 1200),
       tags: Array.isArray(n.tags) ? n.tags.map((t) => String(t).trim()).filter(Boolean) : [],
+      links: Array.isArray(n.links) ? n.links.map((l) => String(l).trim()).filter(Boolean) : [],
       vaultRelativePath: n.vaultRelativePath,
       source: n.ingestionMode === 'vault-sync' ? 'vault' : 'graph',
     });
@@ -292,11 +527,16 @@ function buildCandidates(params: {
   for (const doc of params.vaultDocs) {
     if (!doc.searchable) continue;
     const dom = domainById.get(doc.domain_id);
-    if (dom?.parentDomainId || dom?.isSubDomain) continue;
+    const parentMain = dom?.parentDomainId && mainDomainIds.has(dom.parentDomainId)
+      ? dom.parentDomainId
+      : mainDomainIds.has(doc.domain_id)
+        ? doc.domain_id
+        : fallbackMainId;
 
     const key = `vault:${doc.relative_path}`;
     const existing = byKey.get(key);
     const parsedTags = JSON.parse(doc.tags_json || '[]') as string[];
+    const parsedLinks = JSON.parse(doc.links_json || '[]') as string[];
 
     if (existing) {
       existing.source = existing.source === 'graph' ? 'both' : 'vault';
@@ -306,23 +546,31 @@ function buildCandidates(params: {
       if (existing.tags.length === 0 || (existing.tags.length === 1 && existing.tags[0] === 'vault')) {
         existing.tags = parsedTags;
       }
+      if (existing.links.length === 0 && parsedLinks.length > 0) {
+        existing.links = parsedLinks;
+      }
     } else {
-      const mainDomainId = mainDomainIds.has(doc.domain_id) ? doc.domain_id : fallbackMainId;
       byKey.set(key, {
         nodeId: `vault-${doc.id}`,
         title: doc.title.trim(),
-        mainDomainId,
+        mainDomainId: parentMain,
+        currentDomainId: doc.domain_id,
         summary: (doc.summary || '').trim(),
         bodyText: `${doc.summary || ''} ${doc.annotations || ''}`.trim().slice(0, 1200),
         tags: parsedTags,
+        links: parsedLinks,
         vaultRelativePath: doc.relative_path,
         source: 'vault',
       });
     }
   }
 
+  const allCandidates = Array.from(byKey.values());
   const candidatesByMain = new Map<string, BrainScanNoteCandidate[]>();
-  for (const candidate of byKey.values()) {
+  for (const candidate of allCandidates) {
+    const dom = domainById.get(candidate.currentDomainId);
+    // Only unorganized notes sitting directly under Main Domains are eligible for new Sub-Domain clustering
+    if (dom?.parentDomainId || dom?.isSubDomain) continue;
     const list = candidatesByMain.get(candidate.mainDomainId) ?? [];
     list.push(candidate);
     candidatesByMain.set(candidate.mainDomainId, list);
@@ -331,7 +579,8 @@ function buildCandidates(params: {
   return {
     mainDomains,
     candidatesByMain,
-    totalScanned: byKey.size,
+    allCandidates,
+    totalScanned: allCandidates.length,
   };
 }
 
@@ -390,16 +639,73 @@ function scoreSimilarity(
   };
 }
 
+export function buildConnectionMoveRecommendation(params: {
+  candidate: BrainScanNoteCandidate;
+  targetDomain: ScanDomainInput;
+  domains: ScanDomainInput[];
+  index: GraphStructuralIndex;
+  rationale: string;
+}): BrainScanConnectionMove | null {
+  const { candidate, targetDomain, domains, index, rationale } = params;
+  const fromDomain = domains.find((d) => d.id === candidate.currentDomainId);
+  const fromDomainId = fromDomain?.id || candidate.currentDomainId || candidate.mainDomainId;
+  const fromDomainName = fromDomain?.name || fromDomainId;
+
+  const existingTargetHub = index.hubByDomainId.get(targetDomain.id);
+  const targetHubId = existingTargetHub?.id || `hub-${targetDomain.id}`;
+  const touching = collectTouchingStructuralLinks(candidate.nodeId, candidate.links, index);
+
+  const removeLinkIds = touching.filter((id) => id !== targetHubId);
+  const domainChanged = fromDomainId !== targetDomain.id;
+  const targetHubAlreadyLinked =
+    candidate.links.includes(targetHubId) &&
+    (!existingTargetHub || (index.hubToNodes.get(targetHubId)?.has(candidate.nodeId) ?? true));
+
+  if (!domainChanged && removeLinkIds.length === 0) {
+    return null;
+  }
+
+  const addLinkIds = !targetHubAlreadyLinked || domainChanged ? [targetHubId] : [];
+  const targetVaultFolder = resolveVaultFolderForDomain(
+    targetDomain,
+    domains,
+    candidate.vaultRelativePath?.split('/')[0]
+  );
+
+  return {
+    moveId: `move-${candidate.nodeId}-${targetDomain.id}`,
+    nodeId: candidate.nodeId,
+    title: candidate.title,
+    fromDomainId,
+    fromDomainName,
+    toDomainId: targetDomain.id,
+    toDomainName: targetDomain.name,
+    targetHubId,
+    targetVaultFolder,
+    vaultRelativePath: candidate.vaultRelativePath,
+    removeLinkIds,
+    removeLinkLabels: removeLinkIds.map((id) => formatStructuralNodeLabel(id, index, domains)),
+    addLinkIds,
+    addLinkLabels: addLinkIds.map((id) => formatStructuralNodeLabel(id, index, domains)),
+    rationale,
+    source: candidate.source,
+  };
+}
+
 export function runLocalBrainScan(params: {
   domains: ScanDomainInput[];
   clientNodes: ScanNodeInput[];
   vaultDocs: VaultDocRow[];
 }): {
   clusters: BrainScanCluster[];
+  connectionMoves: BrainScanConnectionMove[];
   stats: BrainScanStats;
   candidatesByMain: Map<string, BrainScanNoteCandidate[]>;
+  allCandidates: BrainScanNoteCandidate[];
 } {
-  const { mainDomains, candidatesByMain, totalScanned } = buildCandidates(params);
+  const { mainDomains, candidatesByMain, allCandidates, totalScanned } = buildCandidates(params);
+  const index = buildGraphStructuralIndex(params.domains, params.clientNodes);
+  const domainById = new Map(params.domains.map((d) => [d.id, d]));
   const existingSubTitles = new Set(
     params.domains
       .filter((d) => d.parentDomainId || d.isSubDomain)
@@ -407,6 +713,7 @@ export function runLocalBrainScan(params: {
   );
 
   const clusters: BrainScanCluster[] = [];
+  const clusteredNoteIds = new Set<string>();
 
   for (const mainDomain of mainDomains) {
     const notes = candidatesByMain.get(mainDomain.id) ?? [];
@@ -459,11 +766,33 @@ export function runLocalBrainScan(params: {
 
       const subSlug = slugifyId(subDomainTitle);
       const subDomainId = `sub-${mainDomain.id}-${subSlug}`;
+      const subHubId = `hub-${subDomainId}`;
       const mainFolder = resolveMainDomainFolder(mainDomain, groupNotes);
       const targetVaultFolder = `${mainFolder}/${slugifyFileName(subDomainTitle)}`;
       const topReason =
         Array.from(edgeReasons.entries()).sort((a, b) => b[1] - a[1])[0]?.[0] ||
         'similar concepts';
+
+      let movedConnectionsCount = 0;
+      const noteRefs: BrainScanNoteRef[] = groupNotes.map((n) => {
+        clusteredNoteIds.add(n.nodeId);
+        const touching = collectTouchingStructuralLinks(n.nodeId, n.links, index);
+        const unnecessary = touching.filter((id) => id !== subHubId);
+        movedConnectionsCount += unnecessary.length;
+        return {
+          nodeId: n.nodeId,
+          title: n.title,
+          summary: n.summary,
+          tags: n.tags,
+          vaultRelativePath: n.vaultRelativePath,
+          source: n.source,
+          currentDomainId: n.currentDomainId,
+          unnecessaryLinkIds: unnecessary,
+          unnecessaryLinkLabels: unnecessary.map((id) =>
+            formatStructuralNodeLabel(id, index, params.domains)
+          ),
+        };
+      });
 
       clusters.push({
         clusterId: `scan-${mainDomain.id}-${subSlug}`,
@@ -473,26 +802,123 @@ export function runLocalBrainScan(params: {
         subDomainTitle,
         targetVaultFolder,
         rationale: `Grouped ${groupNotes.length} similar notes under "${mainDomain.name}" (${topReason}).`,
-        notes: groupNotes.map((n) => ({
-          nodeId: n.nodeId,
-          title: n.title,
-          summary: n.summary,
-          tags: n.tags,
-          vaultRelativePath: n.vaultRelativePath,
-          source: n.source,
-        })),
+        notes: noteRefs,
+        movedConnectionsCount,
       });
     }
   }
 
+  // Evaluate Domain fit & unnecessary structural links across notes
+  const connectionMoves: BrainScanConnectionMove[] = [];
+
+  for (const candidate of allCandidates) {
+    if (clusteredNoteIds.has(candidate.nodeId)) continue;
+
+    const currentDom = domainById.get(candidate.currentDomainId);
+    const currentScore = currentDom ? scoreNoteAgainstDomain(candidate, currentDom, index) : 0;
+
+    let bestDom: ScanDomainInput | null = null;
+    let bestScore = currentScore;
+
+    for (const dom of params.domains) {
+      if (dom.id === candidate.currentDomainId) continue;
+      const s = scoreNoteAgainstDomain(candidate, dom, index);
+      if (s > bestScore) {
+        bestScore = s;
+        bestDom = dom;
+      }
+    }
+
+    const isInboxOrUnassigned =
+      !currentDom || candidate.currentDomainId === 'ideas' || candidate.currentDomainId === 'inbox';
+    const strongCrossDomainFit = Boolean(
+      bestDom &&
+        ((isInboxOrUnassigned && bestScore >= 1.4 && bestScore > currentScore + 0.7) ||
+          (currentScore === 0 && bestScore >= 2.1) ||
+          (bestScore >= 2.6 && bestScore >= currentScore + 1.8))
+    );
+
+    if (strongCrossDomainFit && bestDom) {
+      const move = buildConnectionMoveRecommendation({
+        candidate,
+        targetDomain: bestDom,
+        domains: params.domains,
+        index,
+        rationale: `Content & tags align strongly with "${bestDom.name}"; moving connections from "${currentDom?.name || candidate.currentDomainId}" removes unnecessary links.`,
+      });
+      if (move) {
+        connectionMoves.push(move);
+        continue;
+      }
+    }
+
+    // If staying in current domain, check for unnecessary connections ('you', mismatched domain hub, parent hub when in sub-domain)
+    if (currentDom) {
+      const move = buildConnectionMoveRecommendation({
+        candidate,
+        targetDomain: currentDom,
+        domains: params.domains,
+        index,
+        rationale: `Note belongs under "${currentDom.name}"; pruning unnecessary hub/core links keeps only its "${currentDom.name}" connection.`,
+      });
+      if (move && move.removeLinkIds.length > 0) {
+        connectionMoves.push(move);
+      }
+    }
+  }
+
+  // Also check Sub-Domain hubs that are still directly wired to 'you' instead of only their parent Main Domain hub
+  for (const n of params.clientNodes) {
+    if (n.kind !== 'hub') continue;
+    const dom = domainById.get(n.domainId);
+    if (!dom?.parentDomainId) continue;
+    const parentDom = domainById.get(dom.parentDomainId);
+    const parentHub = parentDom ? index.hubByDomainId.get(parentDom.id) : undefined;
+    if (!parentDom || !parentHub) continue;
+
+    const touchingYou =
+      (Array.isArray(n.links) && n.links.includes('you')) ||
+      (index.hubToNodes.get('you')?.has(n.id) ?? false);
+
+    if (touchingYou) {
+      connectionMoves.push({
+        moveId: `move-hub-${n.id}`,
+        nodeId: n.id,
+        title: n.title,
+        fromDomainId: dom.id,
+        fromDomainName: dom.name,
+        toDomainId: dom.id,
+        toDomainName: dom.name,
+        targetHubId: parentHub.id,
+        targetVaultFolder: resolveVaultFolderForDomain(dom, params.domains),
+        removeLinkIds: ['you'],
+        removeLinkLabels: ['YOU (Core)'],
+        addLinkIds: n.links?.includes(parentHub.id) ? [] : [parentHub.id],
+        addLinkLabels: n.links?.includes(parentHub.id)
+          ? []
+          : [`${parentDom.name} Hub`],
+        rationale: `Sub-Domain hub should connect only through "${parentDom.name}" rather than directly to YOU (Core).`,
+        source: 'graph',
+      });
+    }
+  }
+
+  const unnecessaryConnectionsToClean =
+    clusters.reduce((sum, c) => sum + (c.movedConnectionsCount ?? 0), 0) +
+    connectionMoves.reduce((sum, m) => sum + m.removeLinkIds.length, 0);
+
   return {
     clusters,
+    connectionMoves,
     candidatesByMain,
+    allCandidates,
     stats: {
       totalNotesScanned: totalScanned,
       mainDomainsAnalyzed: mainDomains.length,
       proposedSubDomains: clusters.length,
       totalNotesGrouped: clusters.reduce((sum, c) => sum + c.notes.length, 0),
+      proposedConnectionMoves: connectionMoves.length,
+      unnecessaryConnectionsToClean,
     },
   };
 }

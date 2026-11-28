@@ -31,9 +31,12 @@ import {
   serializeProposalRow,
 } from './liveTroubleshooter.ts';
 import {
+  buildConnectionMoveRecommendation,
+  buildGraphStructuralIndex,
   buildTargetFolderForSubDomain,
   runLocalBrainScan,
   type BrainScanCluster,
+  type BrainScanConnectionMove,
   type ScanDomainInput,
   type ScanNodeInput,
 } from './brainScanner.ts';
@@ -1032,6 +1035,7 @@ export function createSecondBrainApp(
       if (!useSelectedAi) {
         res.json({
           clusters: localScan.clusters,
+          connectionMoves: localScan.connectionMoves,
           stats: localScan.stats,
         });
         return;
@@ -1063,31 +1067,39 @@ export function createSecondBrainApp(
 
       const mainDomains = domainsInput.filter((d) => !d.parentDomainId && !d.isSubDomain);
       const candidateList = Array.from(localScan.candidatesByMain.values()).flat();
-      if (candidateList.length < 2) {
+      if (candidateList.length < 2 && localScan.allCandidates.length < 2) {
         res.json({
           clusters: localScan.clusters,
+          connectionMoves: localScan.connectionMoves,
           stats: localScan.stats,
         });
         return;
       }
 
-      const candidateMap = new Map(candidateList.map((c) => [c.nodeId, c]));
+      const candidateMap = new Map(localScan.allCandidates.map((c) => [c.nodeId, c]));
       const mainDomainMap = new Map(mainDomains.map((d) => [d.id, d]));
+      const allDomainMap = new Map(domainsInput.map((d) => [d.id, d]));
+      const graphIndex = buildGraphStructuralIndex(domainsInput, nodesInput);
 
       const prompt = [
-        'Analyze these Main Domains and notes. Group similar notes currently sitting under the same Main Domain into cohesive Sub-Domains.',
-        'For each Sub-Domain, set "subDomainTitle" to the primary shared title or core subject of those similar notes (concise 1-4 words).',
-        'Only form a Sub-Domain when at least 2 notes belong together cleanly. Do NOT move notes between different Main Domains.',
+        'Analyze these Domains and notes.',
+        '1. Group similar notes under the same Main Domain into cohesive Sub-Domains (subDomains). Set "subDomainTitle" to the primary shared title or subject (1-4 words). Only form a Sub-Domain when at least 2 notes belong together cleanly.',
+        '2. Also identify any misplaced notes or notes with unnecessary connections (connectionMoves) that should move to a more appropriate Domain so there are no unnecessary links.',
         '',
-        'Main Domains:',
-        mainDomains.map((d) => `- ${d.id}: ${d.name}`).join('\n'),
+        'Domains:',
+        domainsInput
+          .map(
+            (d) =>
+              `- ${d.id}: ${d.name}${d.parentDomainId ? ` (sub-domain of ${d.parentDomainId})` : ''}${d.description ? ` — ${d.description}` : ''}`
+          )
+          .join('\n'),
         '',
         'Notes to Organize:',
-        candidateList
+        localScan.allCandidates
           .slice(0, 70)
           .map(
             (n) =>
-              `- id="${n.nodeId}" | mainDomainId="${n.mainDomainId}" | title="${n.title}" | tags=[${n.tags.join(', ')}] | summary="${n.summary.slice(0, 140)}"`
+              `- id="${n.nodeId}" | currentDomainId="${n.currentDomainId}" | mainDomainId="${n.mainDomainId}" | title="${n.title}" | links=[${n.links.join(', ')}] | tags=[${n.tags.join(', ')}] | summary="${n.summary.slice(0, 140)}"`
           )
           .join('\n'),
       ].join('\n');
@@ -1099,14 +1111,19 @@ export function createSecondBrainApp(
           rationale?: string;
           noteIds?: unknown[];
         }>;
+        connectionMoves?: Array<{
+          nodeId?: string;
+          targetDomainId?: string;
+          rationale?: string;
+        }>;
       }>({
         providerId: target.providerId,
         modelId: resolvedModel,
         customBaseUrl: target.customBaseUrl,
         systemInstruction:
-          'You organize a personal Second Brain knowledge graph and Markdown vault. Group similar notes under their Main Domain into Sub-Domains named after the primary title of those notes. Return strict JSON: {"subDomains": [{"mainDomainId": string, "subDomainTitle": string, "rationale": string, "noteIds": string[]}]}.',
+          'You organize a personal Second Brain knowledge graph and Markdown vault. Group similar notes under their Main Domain into Sub-Domains, and move any misplaced notes or unnecessary hub/core links to their appropriate Domain. Return strict JSON: {"subDomains": [{"mainDomainId": string, "subDomainTitle": string, "rationale": string, "noteIds": string[]}], "connectionMoves": [{"nodeId": string, "targetDomainId": string, "rationale": string}]}.',
         userPrompt: prompt,
-        maxTokens: 2400,
+        maxTokens: 2600,
         geminiResponseSchema: {
           type: Type.OBJECT,
           properties: {
@@ -1123,6 +1140,18 @@ export function createSecondBrainApp(
                 required: ['mainDomainId', 'subDomainTitle', 'rationale', 'noteIds'],
               },
             },
+            connectionMoves: {
+              type: Type.ARRAY,
+              items: {
+                type: Type.OBJECT,
+                properties: {
+                  nodeId: { type: Type.STRING },
+                  targetDomainId: { type: Type.STRING },
+                  rationale: { type: Type.STRING },
+                },
+                required: ['nodeId', 'targetDomainId', 'rationale'],
+              },
+            },
           },
           required: ['subDomains'],
         },
@@ -1137,6 +1166,16 @@ export function createSecondBrainApp(
         const subTitle = String(item.subDomainTitle ?? '').trim();
         if (!mainDom || !subTitle) continue;
 
+        const slug =
+          subTitle
+            .toLowerCase()
+            .replace(/[^a-z0-9]+/g, '-')
+            .replace(/^-+|-+$/g, '')
+            .slice(0, 40) || 'cluster';
+        const subDomainId = `sub-${mainDom.id}-${slug}`;
+        const subHubId = `hub-${subDomainId}`;
+
+        let movedConnectionsCount = 0;
         const validNotes = (Array.isArray(item.noteIds) ? item.noteIds : [])
           .map(String)
           .filter((id) => {
@@ -1147,6 +1186,10 @@ export function createSecondBrainApp(
           .map((id) => {
             usedIds.add(id);
             const c = candidateMap.get(id)!;
+            const unnecessary = c.links.filter(
+              (l) => (l === 'you' || graphIndex.allHubIds.has(l) || l.startsWith('hub-')) && l !== subHubId
+            );
+            movedConnectionsCount += unnecessary.length;
             return {
               nodeId: c.nodeId,
               title: c.title,
@@ -1154,17 +1197,13 @@ export function createSecondBrainApp(
               tags: c.tags,
               vaultRelativePath: c.vaultRelativePath,
               source: c.source,
+              currentDomainId: c.currentDomainId,
+              unnecessaryLinkIds: unnecessary,
             };
           });
 
         if (validNotes.length < 2) continue;
 
-        const slug = subTitle
-          .toLowerCase()
-          .replace(/[^a-z0-9]+/g, '-')
-          .replace(/^-+|-+$/g, '')
-          .slice(0, 40) || 'cluster';
-        const subDomainId = `sub-${mainDom.id}-${slug}`;
         const targetVaultFolder = buildTargetFolderForSubDomain(mainDom, subTitle, validNotes);
 
         aiClusters.push({
@@ -1174,19 +1213,60 @@ export function createSecondBrainApp(
           subDomainId,
           subDomainTitle: subTitle,
           targetVaultFolder,
-          rationale: String(item.rationale || `AI grouped ${validNotes.length} related notes under "${mainDom.name}".`).trim(),
+          rationale: String(
+            item.rationale || `AI grouped ${validNotes.length} related notes under "${mainDom.name}".`
+          ).trim(),
           notes: validNotes,
+          movedConnectionsCount,
         });
       }
 
       const finalClusters = aiClusters.length > 0 ? aiClusters : localScan.clusters;
+      const clusteredIdSet = new Set(
+        finalClusters.flatMap((c) => c.notes.map((n) => n.nodeId))
+      );
+
+      const mergedMovesMap = new Map<string, BrainScanConnectionMove>();
+      for (const aiMove of exec.data.connectionMoves ?? []) {
+        const nodeId = String(aiMove.nodeId ?? '').trim();
+        const targetDomainId = String(aiMove.targetDomainId ?? '').trim();
+        if (!nodeId || clusteredIdSet.has(nodeId)) continue;
+        const candidate = candidateMap.get(nodeId);
+        const targetDom = allDomainMap.get(targetDomainId);
+        if (!candidate || !targetDom) continue;
+        const built = buildConnectionMoveRecommendation({
+          candidate,
+          targetDomain: targetDom,
+          domains: domainsInput,
+          index: graphIndex,
+          rationale:
+            String(aiMove.rationale ?? '').trim() ||
+            `AI recommends moving connections cleanly to "${targetDom.name}".`,
+        });
+        if (built) {
+          mergedMovesMap.set(nodeId, built);
+        }
+      }
+      for (const localMove of localScan.connectionMoves) {
+        if (!clusteredIdSet.has(localMove.nodeId) && !mergedMovesMap.has(localMove.nodeId)) {
+          mergedMovesMap.set(localMove.nodeId, localMove);
+        }
+      }
+      const finalMoves = Array.from(mergedMovesMap.values());
+      const unnecessaryConnectionsToClean =
+        finalClusters.reduce((s, c) => s + (c.movedConnectionsCount ?? 0), 0) +
+        finalMoves.reduce((s, m) => s + m.removeLinkIds.length, 0);
+
       res.json({
         clusters: finalClusters,
+        connectionMoves: finalMoves,
         stats: {
           totalNotesScanned: localScan.stats.totalNotesScanned,
           mainDomainsAnalyzed: localScan.stats.mainDomainsAnalyzed,
           proposedSubDomains: finalClusters.length,
           totalNotesGrouped: finalClusters.reduce((s, c) => s + c.notes.length, 0),
+          proposedConnectionMoves: finalMoves.length,
+          unnecessaryConnectionsToClean,
         },
         usedProvider: {
           providerId: exec.providerId,
@@ -1214,11 +1294,21 @@ export function createSecondBrainApp(
           createFilingRule?: boolean;
           notes?: Array<{ nodeId?: string; vaultRelativePath?: string }>;
         }>;
+        connectionMoves?: Array<{
+          nodeId?: string;
+          toDomainId?: string;
+          targetHubId?: string;
+          targetVaultFolder?: string;
+          vaultRelativePath?: string;
+        }>;
       };
 
       const clusters = Array.isArray(body.clusters) ? body.clusters : [];
-      if (clusters.length === 0) {
-        res.status(400).json({ error: 'At least one sub-domain cluster is required to apply.' });
+      const connectionMoves = Array.isArray(body.connectionMoves) ? body.connectionMoves : [];
+      if (clusters.length === 0 && connectionMoves.length === 0) {
+        res.status(400).json({
+          error: 'At least one sub-domain cluster or connection move is required to apply.',
+        });
         return;
       }
 
@@ -1239,6 +1329,8 @@ export function createSecondBrainApp(
             relativePath: note.vaultRelativePath,
             targetFolder: targetVaultFolder,
             subDomainId,
+            targetHubId: `hub-${subDomainId}`,
+            pruneUnnecessaryHubLinks: true,
             createRulePattern: !ruleWritten && cluster.createFilingRule ? subDomainTitle : undefined,
           });
           movedFilesCount += 1;
@@ -1267,8 +1359,31 @@ export function createSecondBrainApp(
         }
       }
 
+      for (const move of connectionMoves) {
+        const toDomainId = String(move.toDomainId ?? '').trim();
+        const targetVaultFolder = String(move.targetVaultFolder ?? '').trim();
+        const targetHubId = String(move.targetHubId ?? '').trim() || `hub-${toDomainId}`;
+        if (!toDomainId || !move.vaultRelativePath) continue;
+
+        const result = vault.assignNoteToSubDomain({
+          relativePath: move.vaultRelativePath,
+          targetFolder: targetVaultFolder || 'Inbox',
+          subDomainId: toDomainId,
+          targetHubId,
+          pruneUnnecessaryHubLinks: true,
+        });
+        movedFilesCount += 1;
+        movedPaths.push({
+          nodeId: String(move.nodeId ?? ''),
+          oldPath: result.oldPath,
+          newPath: result.newPath,
+          subDomainId: toDomainId,
+        });
+      }
+
       res.json({
         appliedClusters: clusters.length,
+        appliedConnectionMoves: connectionMoves.length,
         movedFilesCount,
         createdRulesCount,
         movedPaths,

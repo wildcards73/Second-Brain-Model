@@ -1138,6 +1138,8 @@ Test subtle cyan Fresnel rim highlight driven by distance-to-player float unifor
     relativePath: string;
     targetFolder: string;
     subDomainId: string;
+    targetHubId?: string;
+    pruneUnnecessaryHubLinks?: boolean;
     createRulePattern?: string;
   }): { oldPath: string; newPath: string; folder: string; domainId: string; ruleCreated?: boolean } {
     const { vaultPath } = this.getActiveVaultConfig();
@@ -1180,11 +1182,23 @@ Test subtle cyan Fresnel rim highlight driven by distance-to-player float unifor
         : existingDoc
           ? (JSON.parse(existingDoc.tags_json || '[]') as string[])
           : [];
-      const links = Array.isArray(fm.links)
+      const rawLinks = Array.isArray(fm.links)
         ? fm.links.map((l) => String(l).trim()).filter(Boolean)
         : existingDoc
           ? (JSON.parse(existingDoc.links_json || '[]') as string[])
           : [];
+      const targetHubId = (params.targetHubId || `hub-${subDomainId}`).trim();
+      const shouldPrune = params.pruneUnnecessaryHubLinks !== false;
+      const links = shouldPrune
+        ? Array.from(
+            new Set([
+              ...rawLinks.filter((l) => l !== 'you' && !l.startsWith('hub-')),
+              ...(rawLinks.some((l) => l === 'you' || l.startsWith('hub-')) || params.targetHubId
+                ? [targetHubId]
+                : []),
+            ])
+          )
+        : rawLinks;
       const updatedMarkdown = serializeMarkdownNote({
         id:
           (typeof fm.id === 'string' && fm.id.trim()) ||

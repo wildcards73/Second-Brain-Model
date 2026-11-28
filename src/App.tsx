@@ -21,6 +21,7 @@ import {
   BrainNode,
   BrainProject,
   BrainScanCluster,
+  BrainScanConnectionMove,
   BrainState,
   CenterTab,
   ConnectedFolder,
@@ -59,6 +60,10 @@ import {
   appendShiftedExcerptToText,
   stripExcerptFromText,
 } from './utils/nodeContentShift';
+import {
+  applyBrainScanOrganization,
+  type BrainScanMovedPath,
+} from './utils/brainScanOrganizer';
 
 const LEGACY_STORAGE_KEY = 'second-brain-os-v1';
 const WORKSPACE_MODE_KEY = 'second-brain-os-workspace-mode-v1';
@@ -236,9 +241,23 @@ export default function App() {
             };
           });
 
+        const vaultTargetHubById = new Map(
+          nextVaultNodes.map((vn) => [vn.id, vn.links[0]])
+        );
+        const cleanedPreserved = preservedNodes.map((pn) => {
+          if (pn.kind !== 'hub' && pn.kind !== 'core') return pn;
+          const filteredLinks = pn.links.filter((targetId) => {
+            const expectedHub = vaultTargetHubById.get(targetId);
+            return !expectedHub || expectedHub === pn.id;
+          });
+          return filteredLinks.length === pn.links.length
+            ? pn
+            : { ...pn, links: filteredLinks };
+        });
+
         return {
           ...prev,
-          nodes: [...preservedNodes, ...nextVaultNodes],
+          nodes: [...cleanedPreserved, ...nextVaultNodes],
         };
       });
     } catch {
@@ -1873,7 +1892,8 @@ export default function App() {
 
   const handleApplyBrainScan = async (
     clusters: BrainScanCluster[],
-    createFilingRules: boolean
+    createFilingRules: boolean,
+    connectionMoves: BrainScanConnectionMove[] = []
   ) => {
     const res = await fetch('/api/brain/scan/apply', {
       method: 'POST',
@@ -1883,6 +1903,13 @@ export default function App() {
           ...c,
           createFilingRule: createFilingRules,
         })),
+        connectionMoves: connectionMoves.map((m) => ({
+          nodeId: m.nodeId,
+          toDomainId: m.toDomainId,
+          targetHubId: m.targetHubId,
+          targetVaultFolder: m.targetVaultFolder,
+          vaultRelativePath: m.vaultRelativePath,
+        })),
       }),
     });
     const data = await res.json();
@@ -1890,153 +1917,18 @@ export default function App() {
       throw new Error(data.error || 'Failed to apply Brain Scan organization.');
     }
 
-    const movedList: Array<{
-      nodeId: string;
-      oldPath: string;
-      newPath: string;
-      subDomainId: string;
-    }> = Array.isArray(data.movedPaths) ? data.movedPaths : [];
-    const movedByNodeId = new Map(movedList.map((m) => [m.nodeId, m]));
-    const movedByOldPath = new Map(movedList.map((m) => [m.oldPath, m]));
+    const movedList: BrainScanMovedPath[] = Array.isArray(data.movedPaths)
+      ? data.movedPaths
+      : [];
 
-    setBrain((prev) => {
-      const nextDomains: LifeDomain[] = [...prev.domains];
-      let nextNodes: BrainNode[] = prev.nodes.map((n) => ({
-        ...n,
-        links: [...n.links],
-      }));
-
-      clusters.forEach((cluster, cIdx) => {
-        const parentDomain = nextDomains.find((d) => d.id === cluster.mainDomainId);
-        if (!nextDomains.some((d) => d.id === cluster.subDomainId)) {
-          nextDomains.push({
-            id: cluster.subDomainId,
-            name: cluster.subDomainTitle,
-            color: parentDomain?.color ?? '#38bdf8',
-            glowColor: parentDomain?.glowColor ?? 'rgba(56, 189, 248, 0.45)',
-            description: `Sub-domain under ${cluster.mainDomainName}: ${cluster.rationale}`,
-            baseCount: 0,
-            parentDomainId: cluster.mainDomainId,
-            isSubDomain: true,
-          });
-        }
-
-        const subHubId = `hub-${cluster.subDomainId}`;
-        const parentHubIdx = nextNodes.findIndex(
-          (n) => n.kind === 'hub' && n.domainId === cluster.mainDomainId
-        );
-        const parentHub = parentHubIdx >= 0 ? nextNodes[parentHubIdx] : undefined;
-
-        const baseAngle = parentHub ? Math.atan2(parentHub.y, parentHub.x) : (cIdx * 1.4);
-        const spreadAngle = baseAngle + (cIdx % 2 === 0 ? 1 : -1) * (0.28 + Math.floor(cIdx / 2) * 0.25);
-        const hubX = Math.round(
-          Math.max(-390, Math.min(390, (parentHub?.x ?? 0) + Math.cos(spreadAngle) * 110))
-        );
-        const hubY = Math.round(
-          Math.max(-270, Math.min(270, (parentHub?.y ?? 0) + Math.sin(spreadAngle) * 90))
-        );
-
-        let subHubIdx = nextNodes.findIndex((n) => n.id === subHubId);
-        const groupedIds: string[] = [];
-
-        cluster.notes.forEach((noteRef, nIdx) => {
-          const targetIdx = nextNodes.findIndex(
-            (n) =>
-              n.id === noteRef.nodeId ||
-              (noteRef.vaultRelativePath && n.vaultRelativePath === noteRef.vaultRelativePath)
-          );
-          if (targetIdx < 0) return;
-
-          const existing = nextNodes[targetIdx];
-          groupedIds.push(existing.id);
-
-          const moved =
-            movedByNodeId.get(noteRef.nodeId) ||
-            (noteRef.vaultRelativePath ? movedByOldPath.get(noteRef.vaultRelativePath) : undefined);
-
-          const satAngle = ((nIdx + 1) / Math.max(cluster.notes.length, 1)) * Math.PI * 2;
-          const satRadius = 72 + (nIdx % 2) * 18;
-          const sx = Math.round(Math.max(-415, Math.min(415, hubX + Math.cos(satAngle) * satRadius)));
-          const sy = Math.round(Math.max(-295, Math.min(295, hubY + Math.sin(satAngle) * satRadius)));
-
-          const nextLinks = existing.links.filter((l) => !parentHub || l !== parentHub.id);
-          if (!nextLinks.includes(subHubId)) {
-            nextLinks.push(subHubId);
-          }
-
-          nextNodes[targetIdx] = {
-            ...existing,
-            domainId: cluster.subDomainId,
-            x: sx,
-            y: sy,
-            links: nextLinks,
-            vaultRelativePath: moved?.newPath ?? existing.vaultRelativePath,
-            locationTag: moved?.newPath
-              ? `vault:${moved.newPath}`
-              : existing.locationTag,
-          };
-        });
-
-        const subHubLinks = Array.from(
-          new Set([
-            ...(parentHub ? [parentHub.id] : ['you']),
-            ...groupedIds,
-          ])
-        );
-
-        if (subHubIdx < 0) {
-          nextNodes.push({
-            id: subHubId,
-            title: cluster.subDomainTitle,
-            domainId: cluster.subDomainId,
-            kind: 'hub',
-            isSubDomainHub: true,
-            summary: cluster.rationale,
-            content: `Sub-domain created by Brain Scan under ${cluster.mainDomainName} grouping ${cluster.notes.length} similar notes.`,
-            tags: ['sub-domain', cluster.mainDomainId],
-            x: hubX,
-            y: hubY,
-            links: subHubLinks,
-            updatedAt: 'Today',
-            importance: 8,
-            status: 'active',
-          });
-        } else {
-          nextNodes[subHubIdx] = {
-            ...nextNodes[subHubIdx],
-            title: cluster.subDomainTitle,
-            links: Array.from(new Set([...nextNodes[subHubIdx].links, ...subHubLinks])),
-          };
-        }
-
-        if (parentHubIdx >= 0 && !nextNodes[parentHubIdx].links.includes(subHubId)) {
-          nextNodes[parentHubIdx] = {
-            ...nextNodes[parentHubIdx],
-            links: [...nextNodes[parentHubIdx].links, subHubId],
-          };
-        }
-      });
-
-      const summaryNames = clusters
-        .slice(0, 3)
-        .map((c) => c.subDomainTitle)
-        .join(', ');
-      const totalMovedNotes = clusters.reduce((sum, c) => sum + c.notes.length, 0);
-      const actEntry: ActivityEvent = {
-        id: `act-${Date.now()}`,
-        time: getCurrentTimeLabel(),
-        title: 'Brain Scan Organized',
-        subtitle: `${clusters.length} sub-domain(s) (${summaryNames}) · ${totalMovedNotes} notes`,
-        category: 'Brain Scan',
-      };
-
-      return {
-        ...prev,
-        domains: nextDomains,
-        nodes: nextNodes,
-        activities: [actEntry, ...prev.activities].slice(0, 24),
-      };
-    });
+    setBrain((prev) =>
+      applyBrainScanOrganization(prev, {
+        clusters,
+        connectionMoves,
+        movedPaths: movedList,
+        timeLabel: getCurrentTimeLabel(),
+      })
+    );
 
     await syncVaultToMap();
   };

@@ -1,9 +1,11 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
+  ArrowRight,
   Check,
   CheckCircle2,
   FolderTree,
+  GitBranch,
   HardDrive,
   Loader2,
   RefreshCw,
@@ -15,6 +17,7 @@ import {
 import type {
   BrainNode,
   BrainScanCluster,
+  BrainScanConnectionMove,
   BrainScanResponse,
   LifeDomain,
 } from '../types/brain';
@@ -25,7 +28,11 @@ interface BrainScanModalProps {
   nodes: BrainNode[];
   activeBackendTarget: SelectedBackendTarget;
   onClose: () => void;
-  onApplyClusters: (clusters: BrainScanCluster[], createFilingRules: boolean) => Promise<void>;
+  onApplyClusters: (
+    clusters: BrainScanCluster[],
+    createFilingRules: boolean,
+    connectionMoves?: BrainScanConnectionMove[]
+  ) => Promise<void>;
 }
 
 interface CloudConfirmPreview {
@@ -46,6 +53,7 @@ export const BrainScanModal: React.FC<BrainScanModalProps> = ({
   const [error, setError] = useState<string | null>(null);
   const [scanResult, setScanResult] = useState<BrainScanResponse | null>(null);
   const [selectedIds, setSelectedIds] = useState<Record<string, boolean>>({});
+  const [selectedMoveIds, setSelectedMoveIds] = useState<Record<string, boolean>>({});
   const [editedTitles, setEditedTitles] = useState<Record<string, string>>({});
   const [createFilingRules, setCreateFilingRules] = useState(true);
   const [cloudConfirm, setCloudConfirm] = useState<CloudConfirmPreview | null>(null);
@@ -74,6 +82,7 @@ export const BrainScanModal: React.FC<BrainScanModalProps> = ({
               summary: n.summary,
               content: n.content,
               tags: n.tags,
+              links: n.links,
               vaultRelativePath: n.vaultRelativePath,
               ingestionMode: n.ingestionMode,
             })),
@@ -114,7 +123,12 @@ export const BrainScanModal: React.FC<BrainScanModalProps> = ({
           nextSel[c.clusterId] = true;
           nextTitles[c.clusterId] = c.subDomainTitle;
         }
+        const nextMovesSel: Record<string, boolean> = {};
+        for (const m of parsed.connectionMoves ?? []) {
+          nextMovesSel[m.moveId] = true;
+        }
         setSelectedIds(nextSel);
+        setSelectedMoveIds(nextMovesSel);
         setEditedTitles(nextTitles);
       } catch (err) {
         setError(err instanceof Error ? err.message : 'Unable to reach Brain Scan backend.');
@@ -132,6 +146,8 @@ export const BrainScanModal: React.FC<BrainScanModalProps> = ({
   }, []);
 
   const clusters = scanResult?.clusters ?? [];
+  const connectionMoves = scanResult?.connectionMoves ?? [];
+
   const approvedClusters = useMemo(() => {
     return clusters
       .filter((c) => selectedIds[c.clusterId])
@@ -156,15 +172,20 @@ export const BrainScanModal: React.FC<BrainScanModalProps> = ({
       });
   }, [clusters, selectedIds, editedTitles]);
 
+  const approvedMoves = useMemo(
+    () => connectionMoves.filter((m) => selectedMoveIds[m.moveId]),
+    [connectionMoves, selectedMoveIds]
+  );
+
   const handleApply = async () => {
-    if (approvedClusters.length === 0 || applying) return;
+    if ((approvedClusters.length === 0 && approvedMoves.length === 0) || applying) return;
     setApplying(true);
     setError(null);
     try {
-      await onApplyClusters(approvedClusters, createFilingRules);
+      await onApplyClusters(approvedClusters, createFilingRules, approvedMoves);
       onClose();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to apply sub-domain organization.');
+      setError(err instanceof Error ? err.message : 'Failed to apply Brain Scan organization.');
     } finally {
       setApplying(false);
     }
@@ -179,11 +200,11 @@ export const BrainScanModal: React.FC<BrainScanModalProps> = ({
           </div>
           <div>
             <h3 className="text-base font-semibold text-white">
-              Brain Scan · Auto-Organize into Sub-Domains
+              Brain Scan · Sub-Domains &amp; Clean Domain Connections
             </h3>
             <p className="text-xs text-slate-400 mt-0.5">
-              Groups similar notes under their Main Domain and creates a Sub-Domain named after their
-              primary title.
+              Groups similar notes into Sub-Domains and moves connections cleanly to each
+              note&apos;s appropriate Domain so no unnecessary links remain.
             </p>
           </div>
         </div>
@@ -206,14 +227,19 @@ export const BrainScanModal: React.FC<BrainScanModalProps> = ({
           </span>
           <span className="text-slate-600">·</span>
           <span>
-            Sub-Domains found:{' '}
+            Sub-Domains:{' '}
             <strong className="text-cyan-300">{clusters.length}</strong>
           </span>
           <span className="text-slate-600">·</span>
           <span>
-            Grouped notes:{' '}
-            <strong className="text-emerald-300">
-              {scanResult?.stats.totalNotesGrouped ?? 0}
+            Domain Moves:{' '}
+            <strong className="text-emerald-300">{connectionMoves.length}</strong>
+          </span>
+          <span className="text-slate-600">·</span>
+          <span>
+            Unnecessary Links:{' '}
+            <strong className="text-amber-300">
+              {scanResult?.stats.unnecessaryConnectionsToClean ?? 0}
             </strong>
           </span>
           {scanResult?.usedProvider && (
@@ -296,21 +322,21 @@ export const BrainScanModal: React.FC<BrainScanModalProps> = ({
       {scanning ? (
         <div className="py-10 flex flex-col items-center justify-center gap-2 text-xs text-cyan-200">
           <Loader2 className="w-6 h-6 animate-spin text-cyan-300" />
-          <span>Scanning Main Domains and comparing note titles, tags, and content...</span>
+          <span>Scanning Domains, connections, tags, and note content...</span>
         </div>
-      ) : clusters.length === 0 ? (
+      ) : clusters.length === 0 && connectionMoves.length === 0 ? (
         <div className="p-6 rounded-xl border border-cyan-500/20 bg-[#051022]/80 text-center space-y-2">
           <CheckCircle2 className="w-6 h-6 text-emerald-300 mx-auto" />
           <div className="text-sm font-semibold text-white">
-            Your Notes Are Already Well-Organized
+            Your Notes &amp; Connections Are Cleanly Organized
           </div>
           <p className="text-xs text-slate-400 max-w-md mx-auto">
-            No additional groups of 2 or more similar notes were detected directly under a Main Domain.
-            Try refining with your selected AI or adding more notes on a shared project or topic.
+            Every scanned note is connected to its appropriate Domain with no unnecessary links or
+            unclustered topic groups detected.
           </p>
         </div>
       ) : (
-        <div className="space-y-3 max-h-[340px] overflow-y-auto pr-1">
+        <div className="space-y-3 max-h-[360px] overflow-y-auto pr-1">
           {clusters.map((cluster) => {
             const checked = Boolean(selectedIds[cluster.clusterId]);
             const editedTitle = editedTitles[cluster.clusterId] ?? cluster.subDomainTitle;
@@ -355,6 +381,9 @@ export const BrainScanModal: React.FC<BrainScanModalProps> = ({
 
                   <span className="text-[11px] font-mono text-slate-400 tabular-nums">
                     {cluster.notes.length} similar notes
+                    {(cluster.movedConnectionsCount ?? 0) > 0
+                      ? ` · ${cluster.movedConnectionsCount} link${cluster.movedConnectionsCount === 1 ? '' : 's'} moved`
+                      : ''}
                   </span>
                 </div>
 
@@ -396,7 +425,10 @@ export const BrainScanModal: React.FC<BrainScanModalProps> = ({
                   </div>
                 </div>
 
-                <p className="text-[11px] text-slate-400">{cluster.rationale}</p>
+                <p className="text-[11px] text-slate-400">
+                  {cluster.rationale} Connections to {cluster.mainDomainName} Hub or YOU will move cleanly
+                  to {editedTitle.trim() || cluster.subDomainTitle}.
+                </p>
 
                 {/* Grouped Notes */}
                 <div className="space-y-1 pt-1 border-t border-cyan-500/15">
@@ -406,7 +438,12 @@ export const BrainScanModal: React.FC<BrainScanModalProps> = ({
                       className="flex items-center justify-between gap-2 text-xs py-0.5"
                     >
                       <span className="text-slate-100 truncate font-medium">{n.title}</span>
-                      <span className="font-mono text-[10px] text-slate-400 shrink-0 inline-flex items-center gap-1">
+                      <span className="font-mono text-[10px] text-slate-400 shrink-0 inline-flex items-center gap-1.5">
+                        {n.unnecessaryLinkLabels && n.unnecessaryLinkLabels.length > 0 && (
+                          <span className="text-amber-300/90">
+                            replaces {n.unnecessaryLinkLabels.join(', ')}
+                          </span>
+                        )}
                         {n.vaultRelativePath && <HardDrive className="w-3 h-3 text-emerald-300" />}
                         <span>{n.vaultRelativePath || 'Map Node'}</span>
                       </span>
@@ -416,6 +453,90 @@ export const BrainScanModal: React.FC<BrainScanModalProps> = ({
               </div>
             );
           })}
+
+          {connectionMoves.length > 0 && (
+            <div className="space-y-2.5 pt-1">
+              <div className="flex items-center justify-between text-[11px] font-mono uppercase tracking-wider text-emerald-300/90 px-0.5">
+                <span className="inline-flex items-center gap-1.5">
+                  <GitBranch className="w-3.5 h-3.5" />
+                  <span>Move Connections to Appropriate Domain ({connectionMoves.length})</span>
+                </span>
+              </div>
+
+              {connectionMoves.map((move) => {
+                const checked = Boolean(selectedMoveIds[move.moveId]);
+                const targetDom = domains.find((d) => d.id === move.toDomainId);
+                const domainChanged = move.fromDomainId !== move.toDomainId;
+                return (
+                  <div
+                    key={move.moveId}
+                    className={`rounded-xl border p-3.5 space-y-2 transition-colors ${
+                      checked
+                        ? 'border-emerald-400/40 bg-[#041422]/95'
+                        : 'border-cyan-500/15 bg-[#040b18]/75 opacity-65'
+                    }`}
+                  >
+                    <div className="flex flex-wrap items-start justify-between gap-2">
+                      <label className="flex items-center gap-2.5 cursor-pointer min-w-0">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setSelectedMoveIds((prev) => ({
+                              ...prev,
+                              [move.moveId]: !prev[move.moveId],
+                            }))
+                          }
+                          className={`w-4 h-4 rounded flex items-center justify-center border shrink-0 cursor-pointer ${
+                            checked
+                              ? 'bg-emerald-400 border-emerald-200 text-[#031020]'
+                              : 'border-cyan-500/40 bg-[#030916]'
+                          }`}
+                        >
+                          {checked && <Check className="w-3 h-3 stroke-[3]" />}
+                        </button>
+                        <div className="min-w-0">
+                          <div className="text-xs font-semibold text-white truncate">{move.title}</div>
+                          <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-300 mt-0.5">
+                            {domainChanged ? (
+                              <>
+                                <span className="text-slate-400">{move.fromDomainName}</span>
+                                <ArrowRight className="w-3 h-3 text-emerald-300 shrink-0" />
+                              </>
+                            ) : null}
+                            <span
+                              className="w-2 h-2 rounded-full shrink-0"
+                              style={{ backgroundColor: targetDom?.color ?? '#34d399' }}
+                            />
+                            <span className="text-emerald-200 font-medium">{move.toDomainName}</span>
+                          </div>
+                        </div>
+                      </label>
+
+                      {move.vaultRelativePath && (
+                        <span className="font-mono text-[10px] text-slate-400 shrink-0 inline-flex items-center gap-1">
+                          <HardDrive className="w-3 h-3 text-emerald-300" />
+                          <span>{move.vaultRelativePath}</span>
+                        </span>
+                      )}
+                    </div>
+
+                    <p className="text-[11px] text-slate-400">{move.rationale}</p>
+
+                    <div className="flex flex-wrap items-center gap-x-4 gap-y-1 pt-1 border-t border-cyan-500/15 text-[11px] font-mono">
+                      {move.removeLinkLabels.length > 0 && (
+                        <span className="text-amber-300">
+                          Remove unnecessary: {move.removeLinkLabels.join(', ')}
+                        </span>
+                      )}
+                      <span className="text-emerald-300">
+                        Connect to: {move.addLinkLabels[0] || `${move.toDomainName} Hub`}
+                      </span>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
         </div>
       )}
 
@@ -435,15 +556,19 @@ export const BrainScanModal: React.FC<BrainScanModalProps> = ({
           <button
             type="button"
             onClick={onClose}
-            className="px-3 py-1.5 rounded-lg border border-slate-700 text-xs text-slate-300 hover:text-white cursor-pointer"
+            className="px-3 py-1.5 rounded-lg border border-slate-700 text-xs text-slate-300 hover:text-white cursor-pointer whitespace-nowrap shrink-0"
           >
             Cancel
           </button>
           <button
             type="button"
-            disabled={scanning || applying || approvedClusters.length === 0}
+            disabled={
+              scanning ||
+              applying ||
+              (approvedClusters.length === 0 && approvedMoves.length === 0)
+            }
             onClick={() => void handleApply()}
-            className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-lg bg-cyan-500 hover:bg-cyan-400 disabled:opacity-45 text-[#031020] font-semibold text-xs cursor-pointer whitespace-nowrap"
+            className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-lg bg-cyan-500 hover:bg-cyan-400 disabled:opacity-45 text-[#031020] font-semibold text-xs cursor-pointer whitespace-nowrap shrink-0"
           >
             {applying ? (
               <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -451,8 +576,11 @@ export const BrainScanModal: React.FC<BrainScanModalProps> = ({
               <CheckCircle2 className="w-3.5 h-3.5" />
             )}
             <span>
-              Create {approvedClusters.length}{' '}
-              {approvedClusters.length === 1 ? 'Sub-Domain' : 'Sub-Domains'} &amp; Organize
+              {approvedClusters.length > 0 && approvedMoves.length > 0
+                ? `Apply ${approvedClusters.length} Sub-Domain(s) & ${approvedMoves.length} Move(s)`
+                : approvedClusters.length > 0
+                  ? `Create ${approvedClusters.length} ${approvedClusters.length === 1 ? 'Sub-Domain' : 'Sub-Domains'} & Organize`
+                  : `Move ${approvedMoves.length} ${approvedMoves.length === 1 ? 'Connection' : 'Connections'} to Domain`}
             </span>
           </button>
         </div>

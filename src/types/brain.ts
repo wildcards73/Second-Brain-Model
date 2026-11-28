@@ -516,6 +516,9 @@ export interface BrainScanNoteRef {
   tags: string[];
   vaultRelativePath?: string;
   source: 'graph' | 'vault' | 'both';
+  currentDomainId?: string;
+  unnecessaryLinkIds?: string[];
+  unnecessaryLinkLabels?: string[];
 }
 
 export interface BrainScanCluster {
@@ -527,17 +530,41 @@ export interface BrainScanCluster {
   targetVaultFolder: string;
   rationale: string;
   notes: BrainScanNoteRef[];
+  movedConnectionsCount?: number;
+}
+
+export interface BrainScanConnectionMove {
+  moveId: string;
+  nodeId: string;
+  title: string;
+  fromDomainId: string;
+  fromDomainName: string;
+  toDomainId: string;
+  toDomainName: string;
+  targetHubId: string;
+  targetVaultFolder: string;
+  vaultRelativePath?: string;
+  removeLinkIds: string[];
+  removeLinkLabels: string[];
+  addLinkIds: string[];
+  addLinkLabels: string[];
+  rationale: string;
+  source: 'graph' | 'vault' | 'both';
 }
 
 export interface BrainScanResponse {
   clusters: BrainScanCluster[];
+  connectionMoves?: BrainScanConnectionMove[];
   stats: {
     totalNotesScanned: number;
     mainDomainsAnalyzed: number;
     proposedSubDomains: number;
     totalNotesGrouped: number;
+    proposedConnectionMoves?: number;
+    unnecessaryConnectionsToClean?: number;
   };
   usedProvider?: UsedAiProviderMeta;
 }
+
 
 

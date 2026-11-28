@@ -22,6 +22,8 @@ import {
   computeNetworkDensityAnalysis,
   createDensityColorScale,
 } from '../src/utils/networkDensity.ts';
+import { applyBrainScanOrganization } from '../src/utils/brainScanOrganizer.ts';
+import type { BrainState } from '../src/types/brain.ts';
 
 describe('Second Brain OS — Local-First Acceptance Suite', () => {
   let tmpDataDir: string;
@@ -1822,6 +1824,325 @@ describe('Second Brain OS — Local-First Acceptance Suite', () => {
     const emptyAnalysis = computeNetworkDensityAnalysis([sampleNodes[0]], []);
     assert.equal(emptyAnalysis.contours.length, 0);
     assert.equal(emptyAnalysis.topHubs.length, 0);
+  });
+
+  test('21. Brain Scan recommends moving misplaced notes & unnecessary connections to their appropriate Domain and prunes both sides cleanly', async () => {
+    const moveDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sb-brain-move-data-'));
+    const moveVaultDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sb-brain-move-vault-'));
+
+    fs.mkdirSync(path.join(moveVaultDir, 'Inbox'), { recursive: true });
+    fs.mkdirSync(path.join(moveVaultDir, 'Projects'), { recursive: true });
+
+    fs.writeFileSync(
+      path.join(moveVaultDir, 'Inbox', 'LLM Transformer Inference.md'),
+      `---\ntitle: "LLM Transformer Inference"\ndomainId: "ideas"\ntags: [llm, inference, neural]\nlinks: ["you", "hub-projects", "note-semantic-ref"]\n---\nKV-cache quantization and speculative decoding for transformer LLMs.\n`,
+      'utf8'
+    );
+
+    const moveServices = createSecondBrainApp({
+      dataDir: moveDataDir,
+      envFilePath: path.join(moveDataDir, '.env'),
+    });
+    const moveServer = moveServices.app.listen(0, '127.0.0.1');
+    await new Promise<void>((resolve) => moveServer.once('listening', resolve));
+    const addr = moveServer.address();
+    assert(addr && typeof addr !== 'string');
+    const moveBaseUrl = `http://127.0.0.1:${addr.port}`;
+
+    try {
+      const openRes = await fetch(`${moveBaseUrl}/api/vault/open`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ vaultPath: moveVaultDir, mode: 'open' }),
+      });
+      assert.equal(openRes.status, 200);
+      const openJson = await openRes.json();
+      const llmDoc = openJson.docs.find((d: { title: string }) =>
+        /LLM Transformer Inference/i.test(d.title)
+      );
+      assert.ok(llmDoc, 'Expected LLM Transformer Inference vault doc');
+      const llmNodeId = `vault-${llmDoc.id}`;
+
+      const domains = [
+        { id: 'ai-tech', name: 'AI & Technology', color: '#38bdf8', glowColor: '#38bdf8', description: 'LLMs, agents, neural nets', baseCount: 0 },
+        { id: 'projects', name: 'Projects', color: '#fb923c', glowColor: '#fb923c', description: 'Software builds', baseCount: 0 },
+        { id: 'health', name: 'Health', color: '#34d399', glowColor: '#34d399', description: 'Fitness and nutrition', baseCount: 0 },
+        { id: 'finance', name: 'Finance', color: '#facc15', glowColor: '#facc15', description: 'Investing and taxes', baseCount: 0 },
+        { id: 'ideas', name: 'Ideas & Inspiration', color: '#fde047', glowColor: '#fde047', description: 'Scratchpad inbox', baseCount: 0 },
+      ];
+
+      const initialNodes = [
+        {
+          id: 'you',
+          title: 'YOU',
+          domainId: 'ai-tech',
+          kind: 'core' as const,
+          summary: 'Core',
+          content: '',
+          tags: [],
+          x: 0,
+          y: 0,
+          links: ['hub-ai-tech', 'hub-projects', 'hub-health', 'hub-finance', llmNodeId, 'note-gm-1', 'note-cardio'],
+          updatedAt: 'Today',
+          importance: 10,
+        },
+        {
+          id: 'hub-ai-tech',
+          title: 'AI & Technology',
+          domainId: 'ai-tech',
+          kind: 'hub' as const,
+          summary: 'AI Hub',
+          content: '',
+          tags: ['ai', 'llm'],
+          x: 0,
+          y: -160,
+          links: ['you'],
+          updatedAt: 'Today',
+          importance: 10,
+        },
+        {
+          id: 'hub-projects',
+          title: 'Projects',
+          domainId: 'projects',
+          kind: 'hub' as const,
+          summary: 'Projects Hub',
+          content: '',
+          tags: ['projects'],
+          x: -200,
+          y: -100,
+          links: ['you', 'note-gm-1', 'note-gm-2', llmNodeId],
+          updatedAt: 'Today',
+          importance: 9,
+        },
+        {
+          id: 'hub-health',
+          title: 'Health',
+          domainId: 'health',
+          kind: 'hub' as const,
+          summary: 'Health Hub',
+          content: '',
+          tags: ['health', 'fitness'],
+          x: -200,
+          y: 120,
+          links: ['you', 'note-cardio'],
+          updatedAt: 'Today',
+          importance: 9,
+        },
+        {
+          id: 'hub-finance',
+          title: 'Finance',
+          domainId: 'finance',
+          kind: 'hub' as const,
+          summary: 'Finance Hub',
+          content: '',
+          tags: ['finance'],
+          x: -40,
+          y: 180,
+          links: ['you', 'note-cardio'],
+          updatedAt: 'Today',
+          importance: 8,
+        },
+        {
+          id: 'note-gm-1',
+          title: 'GameMind Combat Engine',
+          domainId: 'projects',
+          kind: 'satellite' as const,
+          summary: 'Combat tree for GameMind',
+          content: '',
+          tags: ['gamemind', 'combat'],
+          x: -250,
+          y: -140,
+          links: ['hub-projects', 'you'],
+          updatedAt: 'Today',
+          importance: 7,
+        },
+        {
+          id: 'note-gm-2',
+          title: 'GameMind Dialogue Graph',
+          domainId: 'projects',
+          kind: 'satellite' as const,
+          summary: 'Dialogue graph for GameMind',
+          content: '',
+          tags: ['gamemind', 'dialogue'],
+          x: -280,
+          y: -80,
+          links: ['hub-projects', 'hub-finance'],
+          updatedAt: 'Today',
+          importance: 7,
+        },
+        {
+          id: 'note-cardio',
+          title: 'Zone 2 Cardio Workout',
+          domainId: 'health',
+          kind: 'satellite' as const,
+          summary: 'Endurance workout protocol',
+          content: '',
+          tags: ['fitness', 'cardio'],
+          x: -240,
+          y: 150,
+          links: ['hub-health', 'hub-finance', 'you'],
+          updatedAt: 'Today',
+          importance: 7,
+        },
+        {
+          id: llmNodeId,
+          title: 'LLM Transformer Inference',
+          domainId: 'ideas',
+          kind: 'satellite' as const,
+          summary: 'KV-cache quantization for LLMs',
+          content: '',
+          tags: ['llm', 'inference', 'neural'],
+          x: 120,
+          y: 120,
+          links: ['you', 'hub-projects', 'note-semantic-ref'],
+          vaultRelativePath: llmDoc.relativePath,
+          ingestionMode: 'vault-sync' as const,
+          updatedAt: 'Today',
+          importance: 7,
+        },
+      ];
+
+      // 1. Run Brain Scan
+      const scanRes = await fetch(`${moveBaseUrl}/api/brain/scan`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          domains,
+          nodes: initialNodes,
+          useSelectedAi: false,
+        }),
+      });
+      assert.equal(scanRes.status, 200);
+      const scanJson = await scanRes.json();
+
+      // Verify GameMind cluster tracks unnecessary links that will be moved
+      const gmCluster = scanJson.clusters.find((c: { subDomainTitle: string }) =>
+        /gamemind/i.test(c.subDomainTitle)
+      );
+      assert.ok(gmCluster, 'Expected GameMind sub-domain cluster');
+      assert.ok((gmCluster.movedConnectionsCount ?? 0) >= 3);
+
+      // Verify LLM note is recommended to move from Ideas -> AI & Technology
+      const llmMove = scanJson.connectionMoves.find(
+        (m: { nodeId: string }) => m.nodeId === llmNodeId
+      );
+      assert.ok(llmMove, 'Expected connectionMove for misplaced LLM note');
+      assert.equal(llmMove.toDomainId, 'ai-tech');
+      assert.equal(llmMove.targetHubId, 'hub-ai-tech');
+      assert.ok(llmMove.removeLinkIds.includes('you'));
+      assert.ok(llmMove.removeLinkIds.includes('hub-projects'));
+
+      // Verify Zone 2 Cardio note is recommended to shed 'you' and 'hub-finance' while staying in Health
+      const cardioMove = scanJson.connectionMoves.find(
+        (m: { nodeId: string }) => m.nodeId === 'note-cardio'
+      );
+      assert.ok(cardioMove, 'Expected connectionMove cleanup for Zone 2 Cardio Workout');
+      assert.equal(cardioMove.toDomainId, 'health');
+      assert.ok(cardioMove.removeLinkIds.includes('you'));
+      assert.ok(cardioMove.removeLinkIds.includes('hub-finance'));
+
+      // 2. Apply via backend API (even vault files + connectionMoves)
+      const applyRes = await fetch(`${moveBaseUrl}/api/brain/scan/apply`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          clusters: [gmCluster],
+          connectionMoves: [llmMove, cardioMove],
+        }),
+      });
+      assert.equal(applyRes.status, 200);
+      const applyJson = await applyRes.json();
+      assert.equal(applyJson.appliedConnectionMoves, 2);
+      assert.equal(applyJson.movedFilesCount, 1);
+
+      // Check moved Markdown note on disk has domainId: "ai-tech" and cleaned links (no 'you' or 'hub-projects', keeps semantic link)
+      const movedLlmAbs = path.join(moveVaultDir, applyJson.movedPaths[0].newPath);
+      const movedMd = fs.readFileSync(movedLlmAbs, 'utf8');
+      assert.match(movedMd, /domainId:\s*"?ai-tech"?/);
+      assert.match(movedMd, /hub-ai-tech/);
+      assert.match(movedMd, /note-semantic-ref/);
+      assert.doesNotMatch(movedMd, /"you"/);
+      assert.doesNotMatch(movedMd, /hub-projects/);
+
+      // 3. Apply on graph state via applyBrainScanOrganization and verify bidirectional cleanup
+      const baseBrain: BrainState = {
+        profile: {
+          missionTitle: 'Test',
+          missionSubtitle: '',
+          headerMotto: '',
+          sidebarQuote: '',
+          focusScore: 80,
+          focusTrend: [],
+          weeklyGrowth: 10,
+          growthBars: [],
+        },
+        domains,
+        nodes: initialNodes,
+        objectives: [],
+        projects: [],
+        agents: [],
+        contextSources: [],
+        insights: [],
+        activities: [],
+        upcoming: [],
+        connectedFolders: [],
+        aiProviders: [],
+        activeProviderId: 'local-agents',
+      };
+
+      const organized = applyBrainScanOrganization(baseBrain, {
+        clusters: [gmCluster],
+        connectionMoves: [llmMove, cardioMove],
+        movedPaths: applyJson.movedPaths,
+      });
+
+      const byId = new Map(organized.nodes.map((n) => [n.id, n]));
+      const youNode = byId.get('you')!;
+      const projectsHub = byId.get('hub-projects')!;
+      const financeHub = byId.get('hub-finance')!;
+      const aiHub = byId.get('hub-ai-tech')!;
+      const healthHub = byId.get('hub-health')!;
+      const subHub = byId.get(`hub-${gmCluster.subDomainId}`)!;
+      const gm1 = byId.get('note-gm-1')!;
+      const gm2 = byId.get('note-gm-2')!;
+      const cardio = byId.get('note-cardio')!;
+      const llm = byId.get(llmNodeId)!;
+
+      // Bidirectional pruning on YOU & Hubs
+      assert.ok(!youNode.links.includes('note-gm-1'));
+      assert.ok(!youNode.links.includes('note-cardio'));
+      assert.ok(!youNode.links.includes(llmNodeId));
+      assert.ok(!youNode.links.includes(subHub.id));
+
+      assert.ok(!projectsHub.links.includes('note-gm-1'), 'Parent hub must not retain grouped note link');
+      assert.ok(!projectsHub.links.includes('note-gm-2'), 'Parent hub must not retain grouped note link');
+      assert.ok(!projectsHub.links.includes(llmNodeId), 'Old hub must not retain moved note link');
+      assert.ok(projectsHub.links.includes(subHub.id), 'Parent hub should link to sub-domain hub');
+
+      assert.ok(!financeHub.links.includes('note-gm-2'));
+      assert.ok(!financeHub.links.includes('note-cardio'));
+
+      // Notes have clean Domain/Sub-Domain connections only
+      assert.deepEqual(gm1.links, [subHub.id]);
+      assert.deepEqual(gm2.links, [subHub.id]);
+      assert.ok(subHub.links.includes('hub-projects'));
+      assert.ok(!subHub.links.includes('you'));
+
+      assert.equal(llm.domainId, 'ai-tech');
+      assert.ok(llm.links.includes('hub-ai-tech'));
+      assert.ok(llm.links.includes('note-semantic-ref'), 'Semantic non-hub link should be preserved');
+      assert.ok(!llm.links.includes('you'));
+      assert.ok(!llm.links.includes('hub-projects'));
+      assert.ok(aiHub.links.includes(llmNodeId));
+
+      assert.deepEqual(cardio.links, ['hub-health']);
+      assert.ok(healthHub.links.includes('note-cardio'));
+    } finally {
+      await new Promise<void>((resolve) => moveServer.close(() => resolve()));
+      moveServices.db.db.close();
+      fs.rmSync(moveDataDir, { recursive: true, force: true });
+      fs.rmSync(moveVaultDir, { recursive: true, force: true });
+    }
   });
 });
 
