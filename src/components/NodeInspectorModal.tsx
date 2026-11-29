@@ -27,6 +27,7 @@ import {
   ArrowRight,
 } from 'lucide-react';
 import {
+  AutoTagLinkProposal,
   BrainNode,
   ConnectionSuggestion,
   LifeDomain,
@@ -34,6 +35,12 @@ import {
   UsedAiProviderMeta,
 } from '../types/brain';
 import { flattenDomainTree } from '../utils/domainHierarchy';
+import {
+  buildCanonicalTagVocabulary,
+  extractAutoTagsForNote,
+  findTagConnectionsForSingleNode,
+  normalizeTag,
+} from '../utils/autoTagger';
 import type { SelectedBackendTarget } from '../utils/aiProviderSync';
 import { NodeRelationshipMap } from './NodeRelationshipMap';
 import {
@@ -179,6 +186,7 @@ export const NodeInspectorModal: React.FC<NodeInspectorModalProps> = ({
   const [execSummaryError, setExecSummaryError] = useState<string | null>(null);
   const [suggestingTags, setSuggestingTags] = useState(false);
   const [suggestedTags, setSuggestedTags] = useState<string[]>([]);
+  const [tagMatchedLinks, setTagMatchedLinks] = useState<AutoTagLinkProposal[]>([]);
   const [tagSuggestionError, setTagSuggestionError] = useState<string | null>(null);
   const [hasSearchedTags, setHasSearchedTags] = useState(false);
   const [downloadingCopy, setDownloadingCopy] = useState(false);
@@ -234,6 +242,7 @@ export const NodeInspectorModal: React.FC<NodeInspectorModalProps> = ({
       setExecSummaryProvider(null);
       setExecSummaryError(null);
       setSuggestedTags([]);
+      setTagMatchedLinks([]);
       setTagSuggestionError(null);
       setHasSearchedTags(false);
       setCopyMessage(null);
@@ -494,6 +503,78 @@ export const NodeInspectorModal: React.FC<NodeInspectorModalProps> = ({
     .map((t) => t.trim())
     .filter(Boolean);
 
+  const liveTagMatchedLinks = React.useMemo(() => {
+    if (!node) return [];
+    const combinedTags = Array.from(
+      new Set([
+        ...parsedCurrentTags.map((t) => normalizeTag(t) || t),
+        ...suggestedTags.map((t) => normalizeTag(t) || t),
+      ])
+    ).filter(Boolean);
+    if (combinedTags.length === 0) return [];
+    return findTagConnectionsForSingleNode(
+      {
+        id: node.id,
+        title: title.trim() || node.title,
+        domainId,
+        kind: node.kind,
+        summary: summary.trim(),
+        content: content.trim(),
+        tags: combinedTags,
+        links: node.links,
+      },
+      allNodes,
+      domains,
+      5
+    );
+  }, [node, title, domainId, summary, content, parsedCurrentTags, suggestedTags, allNodes, domains]);
+
+  const displayedTagMatchedLinks = tagMatchedLinks.length > 0 ? tagMatchedLinks : liveTagMatchedLinks;
+
+  const handleLocalAutoTag = () => {
+    if (!node) return;
+    setTagSuggestionError(null);
+    const vocab = buildCanonicalTagVocabulary(allNodes);
+    const extracted = extractAutoTagsForNote(
+      {
+        id: node.id,
+        title: title.trim() || node.title,
+        domainId,
+        kind: node.kind,
+        summary: summary.trim(),
+        content: content.trim(),
+        tags: parsedCurrentTags,
+        links: node.links,
+        vaultRelativePath: node.vaultRelativePath,
+      },
+      {
+        domains,
+        canonicalMap: vocab.canonicalMap,
+        vocabCounts: vocab.counts,
+        maxTotalTags: 8,
+        maxNewTags: 6,
+      }
+    );
+    const matches = findTagConnectionsForSingleNode(
+      {
+        id: node.id,
+        title: title.trim() || node.title,
+        domainId,
+        kind: node.kind,
+        summary: summary.trim(),
+        content: content.trim(),
+        tags: extracted.mergedTags,
+        links: node.links,
+      },
+      allNodes,
+      domains,
+      5
+    );
+    setSuggestedTags(extracted.suggestedTags);
+    setTagMatchedLinks(matches);
+    setHasSearchedTags(true);
+  };
+
   const handleSuggestTags = async () => {
     if (activeBackendTarget && !activeBackendTarget.canExecuteViaBackend) {
       setTagSuggestionError(activeBackendTarget.reasonIfUnsupported || 'Selected assistant is web-only.');
@@ -512,11 +593,26 @@ export const NodeInspectorModal: React.FC<NodeInspectorModalProps> = ({
           providerId: activeBackendTarget?.providerId,
           modelId: activeBackendTarget?.modelId,
           customBaseUrl: activeBackendTarget?.customBaseUrl,
-          title: title.trim() || node.title,
+          nodeId: node?.id,
+          domainId,
+          links: node?.links ?? [],
+          title: title.trim() || node?.title,
           domainName: domains.find((d) => d.id === domainId)?.name ?? domainId,
           summary: summary.trim(),
           content: content.trim(),
           existingTags: parsedCurrentTags,
+          domains: domains.map((d) => ({ id: d.id, name: d.name })),
+          candidateNodes: allNodes
+            .filter((n) => n.kind !== 'core' && n.kind !== 'hub')
+            .slice(0, 80)
+            .map((n) => ({
+              id: n.id,
+              title: n.title,
+              domainId: n.domainId,
+              kind: n.kind,
+              tags: n.tags,
+              links: n.links,
+            })),
         }),
       });
 
@@ -527,6 +623,9 @@ export const NodeInspectorModal: React.FC<NodeInspectorModalProps> = ({
       }
 
       setSuggestedTags(Array.isArray(data.suggestedTags) ? data.suggestedTags : []);
+      if (Array.isArray(data.tagMatchedConnections)) {
+        setTagMatchedLinks(data.tagMatchedConnections as AutoTagLinkProposal[]);
+      }
       setHasSearchedTags(true);
     } catch (err: unknown) {
       setTagSuggestionError(
@@ -538,19 +637,19 @@ export const NodeInspectorModal: React.FC<NodeInspectorModalProps> = ({
   };
 
   const handleAddTag = (tag: string) => {
-    const clean = tag.trim().toLowerCase();
+    const clean = normalizeTag(tag) || tag.trim().toLowerCase();
     if (!clean) return;
-    const existingLower = new Set(parsedCurrentTags.map((t) => t.toLowerCase()));
+    const existingLower = new Set(parsedCurrentTags.map((t) => normalizeTag(t) || t.toLowerCase()));
     if (existingLower.has(clean)) return;
     const updated = [...parsedCurrentTags, clean];
     setTagsText(updated.join(', '));
   };
 
   const handleAddAllSuggestedTags = () => {
-    const existingLower = new Set(parsedCurrentTags.map((t) => t.toLowerCase()));
+    const existingLower = new Set(parsedCurrentTags.map((t) => normalizeTag(t) || t.toLowerCase()));
     const merged = [...parsedCurrentTags];
     for (const t of suggestedTags) {
-      const clean = t.trim().toLowerCase();
+      const clean = normalizeTag(t) || t.trim().toLowerCase();
       if (clean && !existingLower.has(clean)) {
         existingLower.add(clean);
         merged.push(clean);
@@ -979,19 +1078,30 @@ export const NodeInspectorModal: React.FC<NodeInspectorModalProps> = ({
                 <label className="block text-[11px] font-medium text-cyan-300/90">
                   Tags (comma separated)
                 </label>
-                <button
-                  type="button"
-                  onClick={handleSuggestTags}
-                  disabled={suggestingTags}
-                  className="inline-flex items-center gap-1 text-[10px] font-medium text-cyan-300 hover:text-cyan-100 disabled:opacity-50 cursor-pointer whitespace-nowrap shrink-0"
-                >
-                  {suggestingTags ? (
-                    <Loader2 className="w-3 h-3 animate-spin" />
-                  ) : (
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={handleLocalAutoTag}
+                    title="Instantly extract canonical tags & find tag-matched notes offline"
+                    className="inline-flex items-center gap-1 text-[10px] font-medium text-emerald-300 hover:text-emerald-100 cursor-pointer whitespace-nowrap shrink-0"
+                  >
                     <Tag className="w-3 h-3" />
-                  )}
-                  <span>{suggestingTags ? 'Analyzing...' : 'Suggest Tags'}</span>
-                </button>
+                    <span>Auto-Tag</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleSuggestTags}
+                    disabled={suggestingTags}
+                    className="inline-flex items-center gap-1 text-[10px] font-medium text-cyan-300 hover:text-cyan-100 disabled:opacity-50 cursor-pointer whitespace-nowrap shrink-0"
+                  >
+                    {suggestingTags ? (
+                      <Loader2 className="w-3 h-3 animate-spin" />
+                    ) : (
+                      <Sparkles className="w-3 h-3" />
+                    )}
+                    <span>{suggestingTags ? 'Analyzing...' : 'AI Tags'}</span>
+                  </button>
+                </div>
               </div>
               <input
                 type="text"
@@ -1079,54 +1189,102 @@ export const NodeInspectorModal: React.FC<NodeInspectorModalProps> = ({
             </div>
           )}
 
-          {suggestedTags.length > 0 && (
-            <div className="rounded-lg border border-cyan-400/35 bg-[#051226]/90 p-2.5 space-y-2">
-              <div className="flex items-center justify-between gap-2 text-[11px]">
-                <span className="font-medium text-cyan-300">
-                  Recommended Tags ({suggestedTags.length})
-                </span>
-                <div className="flex items-center gap-2.5">
-                  <button
-                    type="button"
-                    onClick={handleAddAllSuggestedTags}
-                    className="text-cyan-200 hover:text-white font-medium cursor-pointer"
-                  >
-                    + Add All
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setSuggestedTags([]);
-                      setHasSearchedTags(false);
-                    }}
-                    className="text-slate-400 hover:text-slate-200 text-[10px] cursor-pointer"
-                  >
-                    Dismiss
-                  </button>
+          {(suggestedTags.length > 0 || displayedTagMatchedLinks.length > 0) && (
+            <div className="rounded-lg border border-cyan-400/35 bg-[#051226]/90 p-2.5 space-y-2.5">
+              {suggestedTags.length > 0 && (
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between gap-2 text-[11px]">
+                    <span className="font-medium text-cyan-300">
+                      Recommended Tags ({suggestedTags.length})
+                    </span>
+                    <div className="flex items-center gap-2.5">
+                      <button
+                        type="button"
+                        onClick={handleAddAllSuggestedTags}
+                        className="text-cyan-200 hover:text-white font-medium cursor-pointer whitespace-nowrap shrink-0"
+                      >
+                        + Add All
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSuggestedTags([]);
+                          setHasSearchedTags(false);
+                        }}
+                        className="text-slate-400 hover:text-slate-200 text-[10px] cursor-pointer whitespace-nowrap shrink-0"
+                      >
+                        Dismiss
+                      </button>
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {suggestedTags.map((tag) => {
+                      const alreadyAdded = parsedCurrentTags.some(
+                        (t) => (normalizeTag(t) || t.toLowerCase()) === (normalizeTag(tag) || tag.toLowerCase())
+                      );
+                      return (
+                        <button
+                          key={tag}
+                          type="button"
+                          disabled={alreadyAdded}
+                          onClick={() => handleAddTag(tag)}
+                          className={`inline-flex items-center gap-1 px-2 py-1 rounded border text-[11px] font-mono transition-colors whitespace-nowrap shrink-0 ${
+                            alreadyAdded
+                              ? 'border-emerald-400/45 bg-emerald-500/15 text-emerald-200 cursor-default'
+                              : 'border-cyan-400/40 bg-cyan-500/10 hover:bg-cyan-500/25 text-cyan-100 cursor-pointer'
+                          }`}
+                        >
+                          <span>{alreadyAdded ? `${tag} ✓` : `+ ${tag}`}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
                 </div>
-              </div>
-              <div className="flex flex-wrap gap-1.5">
-                {suggestedTags.map((tag) => {
-                  const alreadyAdded = parsedCurrentTags.some(
-                    (t) => t.toLowerCase() === tag.toLowerCase()
-                  );
-                  return (
-                    <button
-                      key={tag}
-                      type="button"
-                      disabled={alreadyAdded}
-                      onClick={() => handleAddTag(tag)}
-                      className={`inline-flex items-center gap-1 px-2 py-1 rounded border text-[11px] font-mono transition-colors ${
-                        alreadyAdded
-                          ? 'border-emerald-400/45 bg-emerald-500/15 text-emerald-200 cursor-default'
-                          : 'border-cyan-400/40 bg-cyan-500/10 hover:bg-cyan-500/25 text-cyan-100 cursor-pointer'
-                      }`}
-                    >
-                      <span>{alreadyAdded ? `${tag} ✓` : `+ ${tag}`}</span>
-                    </button>
-                  );
-                })}
-              </div>
+              )}
+
+              {displayedTagMatchedLinks.length > 0 && (
+                <div className={suggestedTags.length > 0 ? 'pt-2 border-t border-cyan-500/20 space-y-1.5' : 'space-y-1.5'}>
+                  <div className="text-[11px] font-medium text-emerald-300">
+                    Tag-Matched Unlinked Notes ({displayedTagMatchedLinks.length})
+                  </div>
+                  <div className="space-y-1.5">
+                    {displayedTagMatchedLinks.map((match) => {
+                      const isNowLinked = node.links.includes(match.targetNodeId);
+                      return (
+                        <div
+                          key={match.linkId}
+                          className="flex items-center justify-between gap-2 rounded border border-emerald-400/25 bg-[#040c1a] px-2.5 py-1.5 text-[11px]"
+                        >
+                          <div className="min-w-0">
+                            <div className="text-white font-medium truncate">
+                              {match.targetTitle}
+                            </div>
+                            <div className="text-[10px] font-mono text-slate-400 truncate">
+                              {match.sharedTags.map((t) => `#${t}`).join(' · ')}
+                              {' · '}
+                              <span className={match.isCrossDomain ? 'text-purple-300' : 'text-emerald-300'}>
+                                {match.isCrossDomain ? `Cross-Domain (${match.targetDomainName})` : match.targetDomainName}
+                              </span>
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            disabled={isNowLinked}
+                            onClick={() => onToggleLink(node.id, match.targetNodeId)}
+                            className={`px-2 py-1 rounded border text-[10px] font-semibold whitespace-nowrap shrink-0 ${
+                              isNowLinked
+                                ? 'border-emerald-400/45 bg-emerald-500/15 text-emerald-200 cursor-default'
+                                : 'border-emerald-400/40 bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-100 cursor-pointer'
+                            }`}
+                          >
+                            {isNowLinked ? 'Linked ✓' : '+ Link'}
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
             </div>
           )}
 

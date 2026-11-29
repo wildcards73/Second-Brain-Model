@@ -27,7 +27,7 @@ async function startServer() {
   } else {
     const distDir = path.resolve(__dirname, 'dist');
     const indexHtml = path.join(distDir, 'index.html');
-    app.use(express.static(distDir));
+    app.use(express.static(distDir, { index: false }));
     app.get('*', (_req, res) => {
       if (!fs.existsSync(indexHtml)) {
         res
@@ -36,6 +36,8 @@ async function startServer() {
           .send('Frontend bundle not built yet. Run "npm run build" or double-click launch-windows.bat.');
         return;
       }
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+      res.setHeader('Pragma', 'no-cache');
       res.sendFile(indexHtml);
     });
   }

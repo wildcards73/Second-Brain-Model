@@ -12,6 +12,8 @@ import {
   Check,
   ScanSearch,
   CornerDownRight,
+  Lock,
+  Unlock,
 } from 'lucide-react';
 import {
   AiProvider,
@@ -28,6 +30,11 @@ import {
 import { FileIngestModal, IngestCommitItem } from './FileIngestModal';
 import { FolderCommitPayload, FolderConnectModal } from './FolderConnectModal';
 import { BrainScanModal } from './BrainScanModal';
+import {
+  AutoTagLinkApplyItem,
+  AutoTagModal,
+  AutoTagUpdateItem,
+} from './AutoTagModal';
 import type { SelectedBackendTarget } from '../utils/aiProviderSync';
 import {
   canCreateChildSubDomain,
@@ -35,6 +42,12 @@ import {
   getDomainDepth,
   MAX_SUBDOMAIN_DEPTH,
 } from '../utils/domainHierarchy';
+import {
+  buildCanonicalTagVocabulary,
+  extractAutoTagsForNote,
+  findTagConnectionsForSingleNode,
+  normalizeTag,
+} from '../utils/autoTagger';
 
 export type ActiveModalType =
   | null
@@ -44,6 +57,7 @@ export type ActiveModalType =
   | { type: 'import-file' }
   | { type: 'connect-folder' }
   | { type: 'brain-scan' }
+  | { type: 'auto-tag' }
   | { type: 'daily-review' }
   | { type: 'add-upcoming' }
   | { type: 'assign-objective'; agent?: BrainAgent }
@@ -82,7 +96,12 @@ interface ActionModalsProps {
   onApplyBrainScan: (
     clusters: BrainScanCluster[],
     createFilingRules: boolean,
-    connectionMoves?: BrainScanConnectionMove[]
+    connectionMoves?: BrainScanConnectionMove[],
+    autoLockCreatedSubDomains?: boolean
+  ) => Promise<void>;
+  onApplyAutoTag?: (
+    tagUpdates: AutoTagUpdateItem[],
+    linkUpdates: AutoTagLinkApplyItem[]
   ) => Promise<void>;
   onUpdateProfile: (profile: UserProfile) => void;
   onResetWorkspace: () => void;
@@ -92,6 +111,7 @@ interface ActionModalsProps {
     description: string,
     parentDomainId?: string
   ) => LifeDomain | null;
+  onToggleDomainScanLock?: (domainId: string) => void;
   onAddUpcomingItem: (time: string, title: string, domainId: string) => void;
   onRunAIQuery: (prompt: string, agent?: BrainAgent) => void;
 }
@@ -113,9 +133,11 @@ export const ActionModals: React.FC<ActionModalsProps> = ({
   onCommitFolderNodes,
   onRemoveConnectedFolder,
   onApplyBrainScan,
+  onApplyAutoTag,
   onUpdateProfile,
   onResetWorkspace,
   onAddDomain,
+  onToggleDomainScanLock,
   onAddUpcomingItem,
   onRunAIQuery,
 }) => {
@@ -125,6 +147,7 @@ export const ActionModals: React.FC<ActionModalsProps> = ({
   const [capSummary, setCapSummary] = useState('');
   const [capContent, setCapContent] = useState('');
   const [capTags, setCapTags] = useState('');
+  const [capAutoTagConnect, setCapAutoTagConnect] = useState(true);
 
   // Profile edit state
   const [missionTitle, setMissionTitle] = useState(profile.missionTitle);
@@ -167,6 +190,7 @@ export const ActionModals: React.FC<ActionModalsProps> = ({
       setCapSummary('');
       setCapContent('');
       setCapTags('');
+      setCapAutoTagConnect(true);
     } else if (modal.type === 'edit-profile') {
       setMissionTitle(profile.missionTitle);
       setMissionSubtitle(profile.missionSubtitle);
@@ -185,13 +209,62 @@ export const ActionModals: React.FC<ActionModalsProps> = ({
     }
   }, [modal, profile, agents, domains]);
 
+  const captureAutoPreview = React.useMemo(() => {
+    if (modal?.type !== 'capture' || !capAutoTagConnect) {
+      return { suggestedTags: [] as string[], mergedTags: [] as string[], matches: [] as ReturnType<typeof findTagConnectionsForSingleNode> };
+    }
+    const manualTags = capTags
+      .split(',')
+      .map((t) => normalizeTag(t))
+      .filter(Boolean);
+    if (!capTitle.trim() && !capSummary.trim() && !capContent.trim() && manualTags.length === 0) {
+      return { suggestedTags: [] as string[], mergedTags: manualTags, matches: [] };
+    }
+    const vocab = buildCanonicalTagVocabulary(nodes);
+    const extracted = extractAutoTagsForNote(
+      {
+        id: 'capture-preview',
+        title: capTitle.trim() || 'Untitled Note',
+        domainId: capDomain,
+        summary: capSummary.trim(),
+        content: capContent.trim(),
+        tags: manualTags,
+      },
+      {
+        domains,
+        canonicalMap: vocab.canonicalMap,
+        vocabCounts: vocab.counts,
+        maxTotalTags: 5,
+        maxNewTags: 4,
+      }
+    );
+    const matches = findTagConnectionsForSingleNode(
+      {
+        id: 'capture-preview',
+        title: capTitle.trim() || 'Untitled Note',
+        domainId: capDomain,
+        summary: capSummary.trim(),
+        content: capContent.trim(),
+        tags: extracted.mergedTags,
+      },
+      nodes,
+      domains,
+      3
+    );
+    return {
+      suggestedTags: extracted.suggestedTags,
+      mergedTags: extracted.mergedTags,
+      matches,
+    };
+  }, [modal?.type, capAutoTagConnect, capTitle, capDomain, capSummary, capContent, capTags, nodes, domains]);
+
   if (!modal) return null;
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-sm">
       <div
         className={`w-full ${
-          modal.type === 'connect-folder'
+          modal.type === 'connect-folder' || modal.type === 'auto-tag'
             ? 'max-w-3xl'
             : modal.type === 'brain-scan'
               ? 'max-w-2xl'
@@ -204,15 +277,23 @@ export const ActionModals: React.FC<ActionModalsProps> = ({
             onSubmit={(e) => {
               e.preventDefault();
               if (!capTitle.trim()) return;
+              const manualTags = capTags
+                .split(',')
+                .map((t) => t.trim())
+                .filter(Boolean);
+              const finalTags = capAutoTagConnect
+                ? Array.from(new Set([...manualTags.map((t) => normalizeTag(t) || t), ...captureAutoPreview.suggestedTags]))
+                : manualTags;
+              const connectToIds = capAutoTagConnect
+                ? captureAutoPreview.matches.map((m) => m.targetNodeId)
+                : undefined;
               onCreateNode({
                 title: capTitle.trim(),
                 domainId: capDomain,
                 summary: capSummary.trim() || 'Captured note inside Second Brain OS.',
                 content: capContent.trim() || capSummary.trim(),
-                tags: capTags
-                  .split(',')
-                  .map((t) => t.trim())
-                  .filter(Boolean),
+                tags: finalTags,
+                connectToIds,
               });
               onClose();
             }}
@@ -295,6 +376,34 @@ export const ActionModals: React.FC<ActionModalsProps> = ({
                 placeholder="Write thoughts, highlights, or links..."
                 className="w-full rounded-lg border border-cyan-500/30 bg-[#051022] px-3 py-2 text-xs text-white focus:outline-none focus:border-cyan-300"
               />
+            </div>
+
+            <div className="rounded-lg border border-cyan-500/20 bg-[#040c1a] px-3 py-2 space-y-1.5">
+              <label className="inline-flex items-center gap-2 text-[11px] text-slate-200 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={capAutoTagConnect}
+                  onChange={(e) => setCapAutoTagConnect(e.target.checked)}
+                  className="accent-cyan-400"
+                />
+                <span>Auto-tag &amp; connect matching notes on save (offline taxonomy)</span>
+              </label>
+              {capAutoTagConnect &&
+                (captureAutoPreview.suggestedTags.length > 0 ||
+                  captureAutoPreview.matches.length > 0) && (
+                  <div className="text-[10px] font-mono text-slate-300 space-y-0.5 pl-5">
+                    {captureAutoPreview.suggestedTags.length > 0 && (
+                      <div className="text-cyan-300">
+                        Auto-tags: {captureAutoPreview.suggestedTags.map((t) => `#${t}`).join(' · ')}
+                      </div>
+                    )}
+                    {captureAutoPreview.matches.length > 0 && (
+                      <div className="text-emerald-300">
+                        Auto-connects: {captureAutoPreview.matches.map((m) => `${m.targetTitle} (${m.sharedTags.map((t) => `#${t}`).join(', ')})`).join(' · ')}
+                      </div>
+                    )}
+                  </div>
+                )}
             </div>
 
             <div className="flex justify-end gap-2 pt-2">
@@ -490,6 +599,34 @@ export const ActionModals: React.FC<ActionModalsProps> = ({
                             {depth >= MAX_SUBDOMAIN_DEPTH ? ' (Max)' : ''}
                           </span>
                         )}
+                        {onToggleDomainScanLock && (
+                          <button
+                            type="button"
+                            onClick={() => onToggleDomainScanLock(d.id)}
+                            title={
+                              d.scanLocked
+                                ? 'Unlock domain so Brain Scan can group or organize notes inside it'
+                                : 'Lock domain to prevent Brain Scan from auto-splitting or moving its notes'
+                            }
+                            className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-[10px] font-medium cursor-pointer whitespace-nowrap shrink-0 transition-colors ${
+                              d.scanLocked
+                                ? 'border-amber-400/50 bg-amber-500/15 text-amber-200 hover:bg-amber-500/25'
+                                : 'border-slate-700 bg-[#030916] text-slate-400 hover:text-cyan-200 hover:border-cyan-500/40'
+                            }`}
+                          >
+                            {d.scanLocked ? (
+                              <>
+                                <Lock className="w-2.5 h-2.5 shrink-0" />
+                                <span>Locked</span>
+                              </>
+                            ) : (
+                              <>
+                                <Unlock className="w-2.5 h-2.5 shrink-0" />
+                                <span>Lock</span>
+                              </>
+                            )}
+                          </button>
+                        )}
                         {canAddChild && (
                           <button
                             type="button"
@@ -497,7 +634,7 @@ export const ActionModals: React.FC<ActionModalsProps> = ({
                               setNewDomParentId(d.id);
                               setNewDomColor(d.color);
                             }}
-                            className="text-[10px] font-medium text-cyan-300 hover:text-white cursor-pointer whitespace-nowrap"
+                            className="text-[10px] font-medium text-cyan-300 hover:text-white cursor-pointer whitespace-nowrap shrink-0"
                           >
                             + Sub
                           </button>
@@ -652,6 +789,29 @@ export const ActionModals: React.FC<ActionModalsProps> = ({
             }
             onClose={onClose}
             onApplyClusters={onApplyBrainScan}
+            onToggleDomainScanLock={onToggleDomainScanLock}
+          />
+        )}
+
+        {/* AUTO-TAG & CONNECTION SCAN */}
+        {modal.type === 'auto-tag' && (
+          <AutoTagModal
+            domains={domains}
+            nodes={nodes}
+            activeBackendTarget={
+              activeBackendTarget ?? {
+                providerId: 'ollama',
+                modelId: activeProvider?.modelLabel || 'qwen3:4b',
+                displayName: activeProvider?.name || 'Active AI',
+                canExecuteViaBackend: false,
+              }
+            }
+            onClose={onClose}
+            onApplyAutoTag={async (tagUpdates, linkUpdates) => {
+              if (onApplyAutoTag) {
+                await onApplyAutoTag(tagUpdates, linkUpdates);
+              }
+            }}
           />
         )}
 

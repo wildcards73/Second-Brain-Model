@@ -17,6 +17,7 @@ import {
   GitCompare,
   Wrench,
   ScanSearch,
+  Tags,
 } from 'lucide-react';
 import type { QuickNoteSaveResult, VaultDocSummary, VaultStatusInfo } from '../types/brain';
 import type { LiveChatWidgetMode } from './LiveAiChatWidget';
@@ -30,6 +31,7 @@ interface BottomCenterStripProps {
       | 'import-file'
       | 'connect-folder'
       | 'brain-scan'
+      | 'auto-tag'
       | 'daily-review'
       | 'synthesize'
   ) => void;
@@ -192,6 +194,7 @@ export const BottomCenterStrip: React.FC<BottomCenterStripProps> = ({
     { id: 'import-file' as const, label: 'Ingest Files', icon: <Upload className="w-4 h-4 text-cyan-300" /> },
     { id: 'connect-folder' as const, label: 'Connect Folder', icon: <FolderSync className="w-4 h-4 text-cyan-300" /> },
     { id: 'brain-scan' as const, label: 'Brain Scan', icon: <ScanSearch className="w-4 h-4 text-cyan-300" /> },
+    { id: 'auto-tag' as const, label: 'Auto-Tag & Link', icon: <Tags className="w-4 h-4 text-emerald-300" /> },
     { id: 'daily-review' as const, label: 'Daily Review', icon: <CalendarCheck className="w-4 h-4 text-emerald-300" /> },
     { id: 'synthesize' as const, label: 'Synthesize', icon: <Sparkles className="w-4 h-4 text-purple-300" /> },
   ];
@@ -242,10 +245,19 @@ export const BottomCenterStrip: React.FC<BottomCenterStripProps> = ({
               type="button"
               onClick={() => onQuickAction('brain-scan')}
               title="Scan notes and group similar notes into Sub-Domains"
-              className="flex items-center gap-1 px-2.5 py-1 rounded border border-cyan-400/45 bg-cyan-500/15 hover:border-cyan-300 text-[11px] text-cyan-100 cursor-pointer whitespace-nowrap"
+              className="flex items-center gap-1 px-2.5 py-1 rounded border border-cyan-400/45 bg-cyan-500/15 hover:border-cyan-300 text-[11px] text-cyan-100 cursor-pointer whitespace-nowrap shrink-0"
             >
               <ScanSearch className="w-3 h-3 text-cyan-300" />
               <span>Brain Scan</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => onQuickAction('auto-tag')}
+              title="Auto-tag notes against canonical taxonomy and discover tag-driven connections"
+              className="flex items-center gap-1 px-2.5 py-1 rounded border border-emerald-400/45 bg-emerald-500/10 hover:border-emerald-300 text-[11px] text-emerald-100 cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <Tags className="w-3 h-3 text-emerald-300" />
+              <span>Auto-Tag</span>
             </button>
             {onOpenLiveChat && (
               <>
@@ -446,7 +458,7 @@ export const BottomCenterStrip: React.FC<BottomCenterStripProps> = ({
           </h2>
         </div>
 
-        <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-2">
+        <div className="grid grid-cols-3 sm:grid-cols-5 lg:grid-cols-9 gap-2">
           {quickActions.map((qa) => (
             <button
               key={qa.id}

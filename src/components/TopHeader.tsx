@@ -189,7 +189,7 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
   };
 
   return (
-    <header className="flex flex-wrap xl:flex-nowrap items-center justify-between gap-3 px-4 py-2.5 border-b border-cyan-500/25 bg-[#040a17]/95 backdrop-blur-md">
+    <header className="relative z-30 flex flex-wrap xl:flex-nowrap items-center justify-between gap-3 px-4 py-2.5 border-b border-cyan-500/25 bg-[#040a17]/95 backdrop-blur-md">
       {/* Left Brand Mark + AI Selection Dropdown */}
       <div className="flex items-center gap-3 shrink-0">
         <div className="flex items-center gap-3 shrink-0">

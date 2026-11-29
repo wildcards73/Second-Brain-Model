@@ -8,4 +8,5 @@ logs/
 .env*
 !.env.example
 .second-brain-data/
+.second-brain-updater.json
 

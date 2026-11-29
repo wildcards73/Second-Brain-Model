@@ -26,6 +26,7 @@ export interface LifeDomain {
   baseCount: number;
   parentDomainId?: string;
   isSubDomain?: boolean;
+  scanLocked?: boolean;
 }
 
 export interface NodeSnapshot {
@@ -85,6 +86,8 @@ export interface BrainNode {
   infoAssessment?: string;
   requiredInfoCriteria?: string;
   isSubDomainHub?: boolean;
+  organizedByScanAt?: string;
+  organizedDomainId?: string;
 }
 
 export interface ConnectedFolder {
@@ -556,9 +559,26 @@ export interface BrainScanConnectionMove {
   source: 'graph' | 'vault' | 'both';
 }
 
+export type BrainScanScope =
+  | 'main-only'
+  | 'overcrowded-only'
+  | 'deepen-subdomain'
+  | 'all-levels';
+
+export interface OvercrowdedSubDomainSummary {
+  domainId: string;
+  name: string;
+  depth: number;
+  parentPathLabel: string;
+  noteCount: number;
+  scanLocked: boolean;
+}
+
 export interface BrainScanResponse {
   clusters: BrainScanCluster[];
   connectionMoves?: BrainScanConnectionMove[];
+  appliedScope?: BrainScanScope;
+  overcrowdedSubDomains?: OvercrowdedSubDomainSummary[];
   stats: {
     totalNotesScanned: number;
     mainDomainsAnalyzed: number;
@@ -566,9 +586,60 @@ export interface BrainScanResponse {
     totalNotesGrouped: number;
     proposedConnectionMoves?: number;
     unnecessaryConnectionsToClean?: number;
+    skippedLockedDomains?: number;
+    skippedSubDomains?: number;
+    skippedAlreadyOrganizedNotes?: number;
+    overcrowdedThreshold?: number;
   };
   usedProvider?: UsedAiProviderMeta;
 }
 
+export interface AutoTagNoteProposal {
+  nodeId: string;
+  title: string;
+  domainId: string;
+  domainName: string;
+  vaultRelativePath?: string;
+  existingTags: string[];
+  suggestedTags: string[];
+  mergedTags: string[];
+  reason: string;
+}
 
+export interface AutoTagLinkProposal {
+  linkId: string;
+  sourceNodeId: string;
+  sourceTitle: string;
+  sourceDomainId: string;
+  sourceDomainName: string;
+  sourceVaultRelativePath?: string;
+  targetNodeId: string;
+  targetTitle: string;
+  targetDomainId: string;
+  targetDomainName: string;
+  targetVaultRelativePath?: string;
+  sharedTags: string[];
+  score: number;
+  isCrossDomain: boolean;
+  rationale: string;
+}
 
+export interface AutoTagTaxonomyItem {
+  tag: string;
+  count: number;
+}
+
+export interface AutoTagScanResponse {
+  tagProposals: AutoTagNoteProposal[];
+  linkProposals: AutoTagLinkProposal[];
+  taxonomy: AutoTagTaxonomyItem[];
+  stats: {
+    totalNotesAnalyzed: number;
+    notesNeedingTags: number;
+    totalTagsProposed: number;
+    totalLinksProposed: number;
+    crossDomainLinksProposed: number;
+    canonicalTagCount: number;
+  };
+  usedProvider?: UsedAiProviderMeta;
+}

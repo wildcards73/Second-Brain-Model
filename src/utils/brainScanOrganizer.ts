@@ -20,6 +20,7 @@ export interface ApplyBrainScanParams {
   connectionMoves?: BrainScanConnectionMove[];
   movedPaths?: BrainScanMovedPath[];
   timeLabel?: string;
+  autoLockCreatedSubDomains?: boolean;
 }
 
 function getTimeLabelFallback(): string {
@@ -41,6 +42,7 @@ export function applyBrainScanOrganization(
   const clusters = params.clusters ?? [];
   const connectionMoves = params.connectionMoves ?? [];
   const movedList = params.movedPaths ?? [];
+  const organizedTimestamp = new Date().toISOString();
 
   const movedByNodeId = new Map(movedList.map((m) => [m.nodeId, m]));
   const movedByOldPath = new Map(movedList.map((m) => [m.oldPath, m]));
@@ -165,7 +167,8 @@ export function applyBrainScanOrganization(
     targetHubId: string,
     extraRemoveIds: string[] = [],
     coords?: { x: number; y: number },
-    movedPath?: BrainScanMovedPath
+    movedPath?: BrainScanMovedPath,
+    markOrganized = false
   ) => {
     const existing = nextNodes[nodeIdx];
     const allHubIds = new Set(nextNodes.filter((n) => n.kind === 'hub').map((n) => n.id));
@@ -191,6 +194,12 @@ export function applyBrainScanOrganization(
       links: Array.from(new Set(filteredNodeLinks)).filter((l) => l !== existing.id),
       vaultRelativePath: movedPath?.newPath ?? existing.vaultRelativePath,
       locationTag: movedPath?.newPath ? `vault:${movedPath.newPath}` : existing.locationTag,
+      ...(markOrganized
+        ? {
+            organizedByScanAt: organizedTimestamp,
+            organizedDomainId: targetDomainId,
+          }
+        : {}),
     };
 
     // 2. Bidirectionally prune existing.id from 'you' and EVERY hub !== targetHubId,
@@ -236,6 +245,7 @@ export function applyBrainScanOrganization(
         baseCount: 0,
         parentDomainId: cluster.mainDomainId,
         isSubDomain: true,
+        ...(params.autoLockCreatedSubDomains ? { scanLocked: true } : {}),
       });
     }
 
@@ -312,7 +322,8 @@ export function applyBrainScanOrganization(
         subHubId,
         noteRef.unnecessaryLinkIds ?? [],
         { x: sx, y: sy },
-        moved
+        moved,
+        true
       );
     });
   });
@@ -364,7 +375,8 @@ export function applyBrainScanOrganization(
       targetHub.id,
       move.removeLinkIds,
       coords,
-      moved
+      moved,
+      domainChanged
     );
   });
 

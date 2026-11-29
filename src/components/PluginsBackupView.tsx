@@ -21,8 +21,11 @@ import type { PluginItem } from '../types/brain';
 
 interface GitUpdateStatusInfo {
   gitAvailable: boolean;
+  gitBinaryPath?: string;
   gitVersion?: string;
+  updateMode: 'git' | 'github-archive';
   isGitRepo: boolean;
+  isConnected: boolean;
   projectRoot: string;
   remoteName: string;
   remoteUrl?: string;
@@ -40,6 +43,7 @@ interface GitUpdateStatusInfo {
   distBuilt: boolean;
   envProtected: boolean;
   dataDirProtected: boolean;
+  canAutoRestart: boolean;
 }
 
 interface GitCheckSummary {
@@ -92,6 +96,9 @@ export const PluginsBackupView: React.FC<PluginsBackupViewProps> = ({ onVaultCha
   const [autoBuildAfterPull, setAutoBuildAfterPull] = useState(true);
   const [checkSummary, setCheckSummary] = useState<GitCheckSummary | null>(null);
   const [updateBusy, setUpdateBusy] = useState(false);
+  const [pendingReload, setPendingReload] = useState(false);
+  const [pendingRestart, setPendingRestart] = useState(false);
+  const [restartingServer, setRestartingServer] = useState(false);
 
   const [notice, setNotice] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -198,6 +205,8 @@ export const PluginsBackupView: React.FC<PluginsBackupViewProps> = ({ onVaultCha
     setUpdateBusy(true);
     setErrorMsg(null);
     setNotice(null);
+    setPendingReload(false);
+    setPendingRestart(false);
     try {
       const res = await fetch('/api/updates/pull', {
         method: 'POST',
@@ -216,20 +225,79 @@ export const PluginsBackupView: React.FC<PluginsBackupViewProps> = ({ onVaultCha
       setUpdateStatus(data.status as GitUpdateStatusInfo);
       setCheckSummary(null);
       const count = Array.isArray(data.pulledCommits) ? data.pulledCommits.length : 0;
+      const changedCount = Array.isArray(data.changedFiles) ? data.changedFiles.length : 0;
+      const reloadRecommended = Boolean(data.reloadRecommended);
+      const restartRecommended = Boolean(data.restartRecommended);
+
       const extras: string[] = [];
-      if (data.stashed) extras.push('stashed local edits safely');
+      if (data.stashed) extras.push('synced & stashed local edits safely');
       if (data.ranInstall) extras.push('installed updated packages');
       if (data.ranBuild) extras.push('rebuilt frontend bundle');
-      if (data.restartRecommended) extras.push('restart server to load backend updates');
-      setNotice(
-        count > 0
-          ? `Pulled ${count} commit(s) from GitHub${extras.length ? ` (${extras.join(', ')})` : ''}.`
-          : 'Already up to date with GitHub.'
-      );
+
+      if (restartRecommended) {
+        setPendingRestart(true);
+        setPendingReload(true);
+        setNotice(
+          `Pulled ${Math.max(count, changedCount > 0 ? 1 : 0)} update(s)${extras.length ? ` (${extras.join(', ')})` : ''}. Server code changed—restart the server or reload UI to apply.`
+        );
+      } else if (reloadRecommended) {
+        setPendingReload(true);
+        setNotice(
+          `Pulled updates${extras.length ? ` (${extras.join(', ')})` : ''} — reloading interface to show latest UI...`
+        );
+        window.setTimeout(() => {
+          window.location.reload();
+        }, 900);
+      } else {
+        setNotice(
+          count > 0 || changedCount > 0
+            ? `Pulled updates${extras.length ? ` (${extras.join(', ')})` : ''}.`
+            : 'Already up to date with GitHub.'
+        );
+      }
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Failed to pull updates from GitHub.');
     } finally {
       setUpdateBusy(false);
+    }
+  };
+
+  const handleRestartAndReload = async () => {
+    setRestartingServer(true);
+    setErrorMsg(null);
+    try {
+      const res = await fetch('/api/updates/restart', { method: 'POST' });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setErrorMsg(
+          data.error ||
+            'Automatic restart is only available via launch-windows.bat. Close and reopen launch-windows.bat, then refresh.'
+        );
+        setRestartingServer(false);
+        return;
+      }
+      setNotice('Restarting Second Brain OS server and reloading interface...');
+      const deadline = Date.now() + 18000;
+      const pollHealth = async () => {
+        if (Date.now() > deadline) {
+          window.location.reload();
+          return;
+        }
+        try {
+          const healthRes = await fetch('/api/health', { cache: 'no-store' });
+          if (healthRes.ok) {
+            window.location.reload();
+            return;
+          }
+        } catch {
+          // still restarting
+        }
+        window.setTimeout(() => void pollHealth(), 500);
+      };
+      window.setTimeout(() => void pollHealth(), 700);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to restart server.');
+      setRestartingServer(false);
     }
   };
 
@@ -392,10 +460,10 @@ export const PluginsBackupView: React.FC<PluginsBackupViewProps> = ({ onVaultCha
             </h3>
           </div>
           <div className="flex flex-wrap items-center gap-2 text-[11px] font-mono text-slate-300 tabular-nums">
-            <span>
+            <span className={updateStatus?.gitAvailable ? 'text-cyan-200' : 'text-emerald-300'}>
               {updateStatus?.gitAvailable
                 ? updateStatus.gitVersion || 'git ready'
-                : 'Git CLI not detected'}
+                : 'Archive Mode (No Git CLI needed)'}
             </span>
             <span className="text-slate-600">·</span>
             <span className={updateStatus?.envProtected ? 'text-emerald-300' : 'text-amber-300'}>
@@ -410,11 +478,12 @@ export const PluginsBackupView: React.FC<PluginsBackupViewProps> = ({ onVaultCha
 
         <p className="text-xs text-slate-300 leading-relaxed">
           Connect your local app folder to your GitHub repository once to pull future updates directly
-          via Git—keeping your local <code>.env</code> keys, SQLite database, and Markdown vault
-          untouched. You can also run <code>update-windows.bat</code> anytime before launching.
+          via Git or built-in HTTPS Archive sync—keeping your local <code>.env</code> keys, SQLite
+          database, and Markdown vault untouched. You can also run <code>update-windows.bat</code>{' '}
+          anytime before launching.
         </p>
 
-        {updateStatus?.isGitRepo && updateStatus.remoteUrl ? (
+        {updateStatus?.isConnected && updateStatus.remoteUrl ? (
           <div className="p-2.5 rounded border border-cyan-500/20 bg-[#030916] flex flex-wrap items-center justify-between gap-2 text-xs">
             <div className="space-y-0.5 min-w-0">
               <div className="flex flex-wrap items-center gap-2 font-mono text-[11px] text-cyan-200">
@@ -422,6 +491,10 @@ export const PluginsBackupView: React.FC<PluginsBackupViewProps> = ({ onVaultCha
                 <span className="truncate">{updateStatus.remoteUrl}</span>
                 <span className="text-slate-500">·</span>
                 <span className="text-white">{updateStatus.branch || 'main'}</span>
+                <span className="text-slate-500">·</span>
+                <span className="text-slate-400">
+                  {updateStatus.updateMode === 'git' ? 'Git CLI' : 'HTTPS Archive'}
+                </span>
                 {updateStatus.behindCount > 0 && (
                   <>
                     <span className="text-slate-500">·</span>
@@ -443,10 +516,10 @@ export const PluginsBackupView: React.FC<PluginsBackupViewProps> = ({ onVaultCha
               )}
             </div>
 
-            <div className="flex items-center gap-2 shrink-0">
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
               <button
                 type="button"
-                disabled={updateBusy || !updateStatus.gitAvailable}
+                disabled={updateBusy || restartingServer}
                 onClick={() => void handleCheckUpdates()}
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded border border-cyan-500/40 bg-[#051226] hover:border-cyan-300 text-xs text-cyan-100 cursor-pointer disabled:opacity-45 whitespace-nowrap shrink-0"
               >
@@ -459,19 +532,45 @@ export const PluginsBackupView: React.FC<PluginsBackupViewProps> = ({ onVaultCha
               </button>
               <button
                 type="button"
-                disabled={updateBusy || !updateStatus.gitAvailable}
+                disabled={updateBusy || restartingServer}
                 onClick={() => void handlePullUpdates()}
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded bg-emerald-400 hover:bg-emerald-300 text-slate-950 font-semibold text-xs cursor-pointer disabled:opacity-45 whitespace-nowrap shrink-0"
               >
                 <Download className="w-3.5 h-3.5" />
                 <span>Pull Updates</span>
               </button>
+              {pendingReload && (
+                <button
+                  type="button"
+                  onClick={() => window.location.reload()}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded border border-emerald-400/50 bg-emerald-500/20 hover:bg-emerald-500/30 text-xs text-emerald-100 font-medium cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  <RefreshCw className="w-3.5 h-3.5" />
+                  <span>Reload UI Now</span>
+                </button>
+              )}
+              {pendingRestart && updateStatus.canAutoRestart && (
+                <button
+                  type="button"
+                  disabled={restartingServer}
+                  onClick={() => void handleRestartAndReload()}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded bg-amber-400 hover:bg-amber-300 text-slate-950 font-semibold text-xs cursor-pointer disabled:opacity-50 whitespace-nowrap shrink-0"
+                >
+                  {restartingServer ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <RefreshCw className="w-3.5 h-3.5" />
+                  )}
+                  <span>Restart Server &amp; Reload UI</span>
+                </button>
+              )}
             </div>
           </div>
         ) : (
           <div className="p-2.5 rounded border border-amber-400/30 bg-[#081529] text-xs text-amber-100">
-            This folder isn&apos;t linked to a GitHub remote yet (typical if started from a ZIP
-            download). Paste your GitHub repository URL below to initialize safe Git tracking in place.
+            This folder isn&apos;t linked to a GitHub repo yet (typical if started from a ZIP
+            download). Paste your GitHub repository URL below to enable direct updates—even without
+            installing Git.
           </div>
         )}
 
@@ -493,11 +592,11 @@ export const PluginsBackupView: React.FC<PluginsBackupViewProps> = ({ onVaultCha
           />
           <button
             type="submit"
-            disabled={updateBusy || !repoConnectUrl.trim() || updateStatus?.gitAvailable === false}
+            disabled={updateBusy || !repoConnectUrl.trim()}
             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded border border-cyan-400/45 bg-cyan-500/15 hover:bg-cyan-500/25 text-xs text-cyan-100 font-medium cursor-pointer disabled:opacity-45 whitespace-nowrap shrink-0"
           >
             <Link2 className="w-3.5 h-3.5" />
-            <span>{updateStatus?.isGitRepo ? 'Update Remote' : 'Connect GitHub Repo'}</span>
+            <span>{updateStatus?.isConnected ? 'Update Remote' : 'Connect GitHub Repo'}</span>
           </button>
         </form>
 

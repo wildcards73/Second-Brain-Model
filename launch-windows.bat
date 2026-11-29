@@ -49,8 +49,16 @@ if not exist ".env" if exist ".env.example" (
 set NODE_ENV=production
 set SECOND_BRAIN_HOST=127.0.0.1
 set SECOND_BRAIN_PORT=3000
+set SECOND_BRAIN_AUTO_RESTART=1
 
 echo Starting Second Brain OS on http://127.0.0.1:3000 ...
 start "" /b cmd /c "timeout /t 2 /nobreak >nul & start http://127.0.0.1:3000"
+
+:RUN_SERVER
 node server.ts
+if "%ERRORLEVEL%"=="42" (
+  echo Reloading Second Brain OS server after GitHub update...
+  timeout /t 1 /nobreak >nul
+  goto RUN_SERVER
+)
 pause

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'child_process';
 import fs from 'fs';
 import http, { type Server } from 'http';
+import JSZip from 'jszip';
 import os from 'os';
 import path from 'path';
 import {
@@ -42,7 +43,7 @@ import {
   sanitizeSuggestedNewDomain,
   scanFilesForDomainSuggestions,
 } from '../src/utils/domainSuggestion.ts';
-import type { BrainState, LifeDomain } from '../src/types/brain.ts';
+import type { BrainNode, BrainState, LifeDomain } from '../src/types/brain.ts';
 
 describe('Second Brain OS — Local-First Acceptance Suite', () => {
   let tmpDataDir: string;
@@ -2594,6 +2595,7 @@ describe('Second Brain OS — Local-First Acceptance Suite', () => {
           domains: chainDomains,
           nodes: savedNodes,
           useSelectedAi: false,
+          scanScope: 'all-levels',
         }),
       });
       assert.equal(scanRes.status, 200);
@@ -2992,7 +2994,637 @@ describe('Second Brain OS — Local-First Acceptance Suite', () => {
       );
     }
   });
+
+  test('25. Zero-Git HTTPS Archive updater connects, checks, pulls safely (protecting .env, vault data, and blocking Zip-Slip), and signals UI reload', async () => {
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'sb-archive-updater-'));
+    const appDir = path.join(tmpRoot, 'zip-app');
+    const dataDir = path.join(tmpRoot, 'app-data');
+    fs.mkdirSync(path.join(appDir, 'src'), { recursive: true });
+    fs.mkdirSync(path.join(appDir, '.second-brain-data'), { recursive: true });
+    fs.writeFileSync(path.join(appDir, 'src', 'App.tsx'), '// v1 interface\n', 'utf8');
+    fs.writeFileSync(path.join(appDir, 'server.ts'), '// v1 server\n', 'utf8');
+    fs.writeFileSync(path.join(appDir, '.env'), 'GEMINI_API_KEY=keep-user-secret\n', 'utf8');
+    fs.writeFileSync(path.join(appDir, '.second-brain-data', 'notes.txt'), 'keep-vault-data', 'utf8');
+
+    const latestZip = new JSZip();
+    latestZip.file('second-brain-os-main/src/App.tsx', '// v2 interface updated\n');
+    latestZip.file('second-brain-os-main/server.ts', '// v2 server updated\n');
+    latestZip.file('second-brain-os-main/README.md', '# Second Brain OS v2 Archive\n');
+    // Protected entries and raw Zip-Slip placeholder (same byte length for raw ZIP header patch):
+    latestZip.file('second-brain-os-main/.env', 'GEMINI_API_KEY=overwritten\n');
+    latestZip.file('second-brain-os-main/.second-brain-data/notes.txt', 'wiped');
+    latestZip.file('second-brain-os-main/zzzzzzz1', 'zip-slip-attempt');
+    const rawZipBuffer = await latestZip.generateAsync({ type: 'nodebuffer' });
+    const zipText = rawZipBuffer.toString('latin1').replaceAll(
+      'second-brain-os-main/zzzzzzz1',
+      'second-brain-os-main/../evil1'
+    );
+    const zipBuffer = Buffer.from(zipText, 'latin1');
+
+    const latestSha = 'abcdef1234567890abcdef1234567890abcdef12';
+    const mockGitHubServer = http.createServer((req, res) => {
+      if (req.url?.startsWith('/repos/wildcards73/second-brain-os/commits')) {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify([
+            {
+              sha: latestSha,
+              commit: {
+                message: 'Ship v2 interface and archive updater\n\nDetails',
+                committer: { date: '2026-11-29T12:00:00Z' },
+              },
+            },
+          ])
+        );
+        return;
+      }
+      if (req.url === '/wildcards73/second-brain-os/zip/refs/heads/main') {
+        res.writeHead(200, { 'Content-Type': 'application/zip' });
+        res.end(zipBuffer);
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+
+    await new Promise<void>((resolve) => mockGitHubServer.listen(0, '127.0.0.1', resolve));
+    const ghAddr = mockGitHubServer.address();
+    assert(ghAddr && typeof ghAddr !== 'string');
+    const mockGhBase = `http://127.0.0.1:${ghAddr.port}`;
+
+    const archServices = createSecondBrainApp({
+      dataDir,
+      envFilePath: path.join(dataDir, '.env'),
+      projectRoot: appDir,
+      forceNoGitForTest: true,
+      archiveApiBaseForTest: mockGhBase,
+      archiveCodeloadBaseForTest: mockGhBase,
+    });
+    const archServer = archServices.app.listen(0, '127.0.0.1');
+    await new Promise<void>((resolve) => archServer.once('listening', resolve));
+    const archAddr = archServer.address();
+    assert(archAddr && typeof archAddr !== 'string');
+    const archBaseUrl = `http://127.0.0.1:${archAddr.port}`;
+
+    try {
+      const initialRes = await fetch(`${archBaseUrl}/api/updates/status`);
+      assert.equal(initialRes.status, 200);
+      const initialJson = await initialRes.json();
+      assert.equal(initialJson.status.gitAvailable, false);
+      assert.equal(initialJson.status.updateMode, 'github-archive');
+      assert.equal(initialJson.status.isConnected, false);
+
+      const connectRes = await fetch(`${archBaseUrl}/api/updates/connect`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          repoUrl: 'https://github.com/wildcards73/second-brain-os',
+          branch: 'main',
+        }),
+      });
+      assert.equal(connectRes.status, 200);
+      const connectJson = await connectRes.json();
+      assert.equal(connectJson.status.updateMode, 'github-archive');
+      assert.equal(connectJson.status.isConnected, true);
+      assert.equal(connectJson.status.envProtected, true);
+      assert.equal(connectJson.status.dataDirProtected, true);
+      assert.ok(fs.existsSync(path.join(appDir, '.second-brain-updater.json')));
+
+      const checkRes = await fetch(`${archBaseUrl}/api/updates/check`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ branch: 'main' }),
+      });
+      assert.equal(checkRes.status, 200);
+      const checkJson = await checkRes.json();
+      assert.equal(checkJson.upToDate, false);
+      assert.equal(checkJson.behindCount, 1);
+      assert.match(checkJson.incomingCommits[0].subject, /Ship v2 interface/);
+
+      const pullRes = await fetch(`${archBaseUrl}/api/updates/pull`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ branch: 'main', autoInstallAndBuild: false }),
+      });
+      assert.equal(pullRes.status, 200);
+      const pullJson = await pullRes.json();
+      assert.equal(pullJson.reloadRecommended, true);
+      assert.equal(pullJson.restartRecommended, true);
+      assert.ok(pullJson.changedFiles.includes('src/App.tsx'));
+      assert.ok(pullJson.changedFiles.includes('server.ts'));
+      assert.equal(
+        fs.readFileSync(path.join(appDir, 'src', 'App.tsx'), 'utf8'),
+        '// v2 interface updated\n'
+      );
+      assert.equal(
+        fs.readFileSync(path.join(appDir, '.env'), 'utf8'),
+        'GEMINI_API_KEY=keep-user-secret\n'
+      );
+      assert.equal(
+        fs.readFileSync(path.join(appDir, '.second-brain-data', 'notes.txt'), 'utf8'),
+        'keep-vault-data'
+      );
+      assert.equal(fs.existsSync(path.join(appDir, 'evil1')), false);
+      assert.equal(fs.existsSync(path.join(tmpRoot, 'evil1')), false);
+
+      const postCheckRes = await fetch(`${archBaseUrl}/api/updates/check`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ branch: 'main' }),
+      });
+      assert.equal(postCheckRes.status, 200);
+      const postCheckJson = await postCheckRes.json();
+      assert.equal(postCheckJson.upToDate, true);
+      assert.equal(postCheckJson.behindCount, 0);
+    } finally {
+      await new Promise<void>((resolve) => archServer.close(() => resolve()));
+      await new Promise<void>((resolve) => mockGitHubServer.close(() => resolve()));
+      archServices.db.db.close();
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  test('26. Brain Scan anti-overscanning: Depth-1 default cap, overcrowded detection, manual deepen, scanLocked & organized tracking', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sb-overscan-guard-'));
+    const services = createSecondBrainApp({
+      dataDir: tmpDir,
+      envFilePath: path.join(tmpDir, '.env'),
+    });
+    const server = services.app.listen(0, '127.0.0.1');
+    await new Promise<void>((resolve) => server.once('listening', resolve));
+    const addr = server.address();
+    assert(addr && typeof addr !== 'string');
+    const baseUrl = `http://127.0.0.1:${addr.port}`;
+
+    try {
+      const domains: LifeDomain[] = [
+        {
+          id: 'projects',
+          name: 'Projects',
+          color: '#38bdf8',
+          glowColor: '#38bdf8',
+          description: 'Active software builds',
+          baseCount: 0,
+        },
+        {
+          id: 'sub-projects-gamemind',
+          name: 'GameMind',
+          color: '#38bdf8',
+          glowColor: '#38bdf8',
+          description: 'GameMind L1 sub-domain',
+          baseCount: 0,
+          parentDomainId: 'projects',
+          isSubDomain: true,
+        },
+        {
+          id: 'health',
+          name: 'Health',
+          color: '#34d399',
+          glowColor: '#34d399',
+          description: 'Fitness and recovery',
+          baseCount: 0,
+          scanLocked: true,
+        },
+      ];
+
+      const nodes: BrainNode[] = [
+        { id: 'you', title: 'YOU', domainId: 'projects', kind: 'core', summary: '', content: '', tags: [], x: 0, y: 0, links: ['hub-projects', 'hub-health'], updatedAt: 'Today', importance: 10 },
+        { id: 'hub-projects', title: 'Projects', domainId: 'projects', kind: 'hub', summary: '', content: '', tags: ['hub'], x: -100, y: 0, links: ['you', 'hub-sub-projects-gamemind'], updatedAt: 'Today', importance: 9 },
+        { id: 'hub-sub-projects-gamemind', title: 'GameMind', domainId: 'sub-projects-gamemind', kind: 'hub', isSubDomainHub: true, summary: '', content: '', tags: ['sub-domain'], x: -160, y: 40, links: ['hub-projects'], updatedAt: 'Today', importance: 8 },
+        { id: 'hub-health', title: 'Health', domainId: 'health', kind: 'hub', summary: '', content: '', tags: ['hub'], x: 100, y: 0, links: ['you'], updatedAt: 'Today', importance: 9 },
+        // 5 notes inside L1 sub-projects-gamemind (overcrowded >= 5, with 2 clear shader notes & 3 audio notes)
+        { id: 'gm-1', title: 'GameMind Audio Mixer', domainId: 'sub-projects-gamemind', kind: 'satellite', summary: 'Spatial audio mixer buses', content: '', tags: ['audio'], x: -180, y: 60, links: ['hub-sub-projects-gamemind'], updatedAt: 'Today', importance: 6 },
+        { id: 'gm-2', title: 'GameMind Audio Reverb', domainId: 'sub-projects-gamemind', kind: 'satellite', summary: 'Spatial audio reverb zones', content: '', tags: ['audio'], x: -190, y: 70, links: ['hub-sub-projects-gamemind'], updatedAt: 'Today', importance: 6 },
+        { id: 'gm-3', title: 'GameMind Audio Ducking', domainId: 'sub-projects-gamemind', kind: 'satellite', summary: 'Audio ducking compression', content: '', tags: ['audio'], x: -170, y: 80, links: ['hub-sub-projects-gamemind'], updatedAt: 'Today', importance: 6 },
+        { id: 'gm-4', title: 'GameMind Shader Outline', domainId: 'sub-projects-gamemind', kind: 'satellite', summary: 'Toon outline shader pass', content: '', tags: ['shader'], x: -150, y: 90, links: ['hub-sub-projects-gamemind'], updatedAt: 'Today', importance: 6 },
+        { id: 'gm-5', title: 'GameMind Shader Fog', domainId: 'sub-projects-gamemind', kind: 'satellite', summary: 'Volumetric fog shader graph', content: '', tags: ['shader'], x: -140, y: 100, links: ['hub-sub-projects-gamemind'], updatedAt: 'Today', importance: 6 },
+        // 2 notes already organized inside projects (must be skipped on routine main-only scan)
+        {
+          id: 'org-1',
+          title: 'Compiler Pass Optimization',
+          domainId: 'projects',
+          kind: 'satellite',
+          summary: 'LLVM compiler pass optimization',
+          content: '',
+          tags: ['compiler'],
+          x: -90,
+          y: -40,
+          links: ['hub-projects'],
+          updatedAt: 'Today',
+          importance: 6,
+          organizedByScanAt: '2026-11-28T10:00:00.000Z',
+          organizedDomainId: 'projects',
+        },
+        {
+          id: 'org-2',
+          title: 'Compiler Register Allocator',
+          domainId: 'projects',
+          kind: 'satellite',
+          summary: 'LLVM compiler register allocation',
+          content: '',
+          tags: ['compiler'],
+          x: -80,
+          y: -50,
+          links: ['hub-projects'],
+          updatedAt: 'Today',
+          importance: 6,
+          organizedByScanAt: '2026-11-28T10:00:00.000Z',
+          organizedDomainId: 'projects',
+        },
+        // 2 similar notes inside scanLocked Health domain (must NOT trigger clustering)
+        { id: 'hl-1', title: 'Marathon Tempo Run', domainId: 'health', kind: 'satellite', summary: 'Marathon tempo pacing workout', content: '', tags: ['marathon'], x: 120, y: 30, links: ['hub-health'], updatedAt: 'Today', importance: 6 },
+        { id: 'hl-2', title: 'Marathon Long Run', domainId: 'health', kind: 'satellite', summary: 'Marathon endurance workout', content: '', tags: ['marathon'], x: 130, y: 40, links: ['hub-health'], updatedAt: 'Today', importance: 6 },
+        // 2 new unorganized notes matching an EXISTING L1 sub-domain name ("GameMind") inside Projects
+        { id: 'dup-1', title: 'GameMind Telemetry Spec', domainId: 'projects', kind: 'satellite', summary: 'GameMind telemetry metrics', content: '', tags: ['telemetry'], x: -70, y: 20, links: ['hub-projects'], updatedAt: 'Today', importance: 6 },
+        { id: 'dup-2', title: 'GameMind Telemetry Events', domainId: 'projects', kind: 'satellite', summary: 'GameMind telemetry event schema', content: '', tags: ['telemetry'], x: -65, y: 25, links: ['hub-projects'], updatedAt: 'Today', importance: 6 },
+      ];
+
+      // 1. Default scan (main-only): skips sub-domains, skips locked Health, skips already-organized compiler notes,
+      //    flags GameMind as overcrowded (5 notes), and routes GameMind-titled notes to existing sub-domain instead of duplicating it!
+      const defaultRes = await fetch(`${baseUrl}/api/brain/scan`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ domains, nodes, useSelectedAi: false }),
+      });
+      assert.equal(defaultRes.status, 200);
+      const defaultJson = await defaultRes.json();
+      assert.equal(defaultJson.appliedScope, 'main-only');
+      assert.equal(defaultJson.clusters.length, 0, 'Default main-only scan must not split L1 sub-domains, locked domains, organized notes, or duplicate existing sub-domains');
+      assert.ok((defaultJson.stats.skippedLockedDomains ?? 0) >= 1);
+      assert.ok((defaultJson.stats.skippedSubDomains ?? 0) >= 1);
+      assert.ok((defaultJson.stats.skippedAlreadyOrganizedNotes ?? 0) >= 2);
+      assert.equal(defaultJson.overcrowdedSubDomains.length, 1);
+      assert.equal(defaultJson.overcrowdedSubDomains[0].domainId, 'sub-projects-gamemind');
+      assert.equal(defaultJson.overcrowdedSubDomains[0].noteCount, 5);
+      const routedExisting = defaultJson.connectionMoves.filter(
+        (m: { nodeId: string; toDomainId: string }) =>
+          (m.nodeId === 'dup-1' || m.nodeId === 'dup-2') &&
+          m.toDomainId === 'sub-projects-gamemind'
+      );
+      assert.equal(routedExisting.length, 2, 'Expected matching notes to route into existing GameMind sub-domain');
+
+      // 2. Manual deepen on sub-projects-gamemind splits its overcrowded notes into L2 sub-domains
+      const deepenRes = await fetch(`${baseUrl}/api/brain/scan`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          domains,
+          nodes,
+          useSelectedAi: false,
+          scanScope: 'deepen-subdomain',
+          targetSubDomainId: 'sub-projects-gamemind',
+        }),
+      });
+      assert.equal(deepenRes.status, 200);
+      const deepenJson = await deepenRes.json();
+      assert.equal(deepenJson.appliedScope, 'deepen-subdomain');
+      assert.ok(
+        deepenJson.clusters.some(
+          (c: { mainDomainId: string; subDomainDepth?: number }) =>
+            c.mainDomainId === 'sub-projects-gamemind' && c.subDomainDepth === 2
+        ),
+        'Manual deepen must propose L2 sub-domains inside unlocked overcrowded sub-domain'
+      );
+
+      // 3. Locking sub-projects-gamemind blocks even manual deepen until unlocked
+      const lockedDomains = domains.map((d) =>
+        d.id === 'sub-projects-gamemind' ? { ...d, scanLocked: true } : d
+      );
+      const lockedDeepenRes = await fetch(`${baseUrl}/api/brain/scan`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          domains: lockedDomains,
+          nodes,
+          useSelectedAi: false,
+          scanScope: 'deepen-subdomain',
+          targetSubDomainId: 'sub-projects-gamemind',
+        }),
+      });
+      assert.equal(lockedDeepenRes.status, 200);
+      const lockedDeepenJson = await lockedDeepenRes.json();
+      assert.equal(lockedDeepenJson.clusters.length, 0, 'Locked sub-domain must not split');
+      assert.ok((lockedDeepenJson.stats.skippedLockedDomains ?? 0) >= 1);
+
+      // 4. Applying cluster stamps organizedByScanAt & organizedDomainId on grouped nodes and supports autoLockCreatedSubDomains
+      const organizedState = applyBrainScanOrganization(
+        {
+          profile: {
+            missionTitle: 'Test',
+            missionSubtitle: '',
+            headerMotto: '',
+            sidebarQuote: '',
+            focusScore: 80,
+            focusTrend: [],
+            weeklyGrowth: 10,
+            growthBars: [],
+          },
+          domains,
+          nodes,
+          objectives: [],
+          projects: [],
+          agents: [],
+          contextSources: [],
+          insights: [],
+          activities: [],
+          upcoming: [],
+          connectedFolders: [],
+          aiProviders: [],
+          activeProviderId: 'local-agents',
+        },
+        {
+          clusters: deepenJson.clusters,
+          autoLockCreatedSubDomains: true,
+        }
+      );
+      const firstCluster = deepenJson.clusters[0];
+      const movedNode = organizedState.nodes.find((n) => n.id === firstCluster.notes[0].nodeId);
+      assert.ok(movedNode?.organizedByScanAt);
+      assert.equal(movedNode?.organizedDomainId, firstCluster.subDomainId);
+      const createdSub = organizedState.domains.find((d) => d.id === firstCluster.subDomainId);
+      assert.equal(createdSub?.scanLocked, true);
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      services.db.db.close();
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  test('27. Canonical auto-tagging, tag-driven cross-domain connections, vault YAML apply, Cloud 409 gate, and offline suggest-tags', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sb-autotag-'));
+    const vaultDir = path.join(tmpDir, 'vault');
+    fs.mkdirSync(path.join(vaultDir, 'Projects'), { recursive: true });
+    fs.mkdirSync(path.join(vaultDir, 'Reference'), { recursive: true });
+
+    const services = createSecondBrainApp({
+      dataDir: tmpDir,
+      envFilePath: path.join(tmpDir, '.env'),
+    });
+    // Point vault to isolated temp directory
+    services.vault.openOrCreateVault(vaultDir, 'create');
+
+    const server = services.app.listen(0, '127.0.0.1');
+    await new Promise<void>((resolve) => server.once('listening', resolve));
+    const addr = server.address();
+    assert(addr && typeof addr !== 'string');
+    const baseUrl = `http://127.0.0.1:${addr.port}`;
+
+    try {
+      // Write two Markdown vault notes in different domains: one already tagged with canonical "graphrag"
+      // and "vector-search", one sparse note in Reference mentioning GraphRAG + vector search!
+      services.vault.saveNoteWithConflictCheck({
+        relativePath: 'Projects/GraphRAG Engine.md',
+        title: 'GraphRAG Engine',
+        domainId: 'projects',
+        tags: ['graphrag', 'vector-search'],
+        summary: 'Hybrid GraphRAG engine combining entity graphs with vector search.',
+        body: 'Implements GraphRAG retrieval pipelines and vector search indexing.',
+      });
+
+      services.vault.saveNoteWithConflictCheck({
+        relativePath: 'Reference/Hybrid Retrieval Notes.md',
+        title: 'Hybrid Retrieval Notes',
+        domainId: 'learning',
+        tags: [],
+        summary: 'Research notes on GraphRAG and vector search benchmarks.',
+        body: 'Comparing vector search latency with GraphRAG multi-hop recall.',
+      });
+
+      const domains: LifeDomain[] = [
+        {
+          id: 'projects',
+          name: 'Projects',
+          color: '#38bdf8',
+          glowColor: '#38bdf8',
+          description: 'Active builds',
+          baseCount: 0,
+        },
+        {
+          id: 'learning',
+          name: 'Learning & Research',
+          color: '#a855f7',
+          glowColor: '#a855f7',
+          description: 'Study notes',
+          baseCount: 0,
+        },
+      ];
+
+      const clientNodes: BrainNode[] = [
+        {
+          id: 'you',
+          title: 'YOU',
+          domainId: 'projects',
+          kind: 'core',
+          summary: '',
+          content: '',
+          tags: [],
+          x: 0,
+          y: 0,
+          links: ['hub-projects', 'hub-learning'],
+          updatedAt: 'Today',
+          importance: 10,
+        },
+        {
+          id: 'hub-projects',
+          title: 'Projects',
+          domainId: 'projects',
+          kind: 'hub',
+          summary: '',
+          content: '',
+          tags: ['hub'],
+          x: -100,
+          y: 0,
+          links: ['you'],
+          updatedAt: 'Today',
+          importance: 9,
+        },
+        {
+          id: 'hub-learning',
+          title: 'Learning & Research',
+          domainId: 'learning',
+          kind: 'hub',
+          summary: '',
+          content: '',
+          tags: ['hub'],
+          x: 100,
+          y: 0,
+          links: ['you'],
+          updatedAt: 'Today',
+          importance: 9,
+        },
+        // Variant-tagged note ("graph-rag" should canonicalize to existing dominant/clean form)
+        {
+          id: 'n-variant',
+          title: 'Graph RAG Evaluation',
+          domainId: 'learning',
+          kind: 'satellite',
+          summary: 'Evaluating GraphRAG recall',
+          content: 'Benchmarks for graphrag retrieval.',
+          tags: ['graph-rag', 'retrieval'],
+          x: 150,
+          y: 40,
+          links: ['hub-learning'],
+          updatedAt: 'Today',
+          importance: 6,
+        },
+      ];
+
+      // 1. Run local auto-tag scan across graph + vault
+      const scanRes = await fetch(`${baseUrl}/api/brain/auto-tag`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          domains,
+          nodes: clientNodes,
+          scope: 'sparse-only',
+          minSharedTagsForLink: 1,
+          useSelectedAi: false,
+        }),
+      });
+      assert.equal(scanRes.status, 200);
+      const scanJson = await scanRes.json();
+
+      // Untaggged vault note Reference/Hybrid Retrieval Notes.md must receive canonical taxonomy tags
+      const hybridProp = scanJson.tagProposals.find(
+        (p: { vaultRelativePath?: string }) =>
+          p.vaultRelativePath === 'Reference/Hybrid Retrieval Notes.md'
+      );
+      assert.ok(hybridProp, 'Expected sparse vault note to receive auto-tag proposal');
+      assert.ok(
+        hybridProp.mergedTags.includes('graphrag') || hybridProp.mergedTags.includes('graph-rag'),
+        'Expected canonical GraphRAG tag reuse'
+      );
+      assert.ok(
+        hybridProp.mergedTags.includes('vector-search'),
+        'Expected canonical vector-search tag reuse'
+      );
+
+      // Cross-domain connection between Projects/GraphRAG Engine.md and Reference/Hybrid Retrieval Notes.md must be discovered
+      const crossLink = scanJson.linkProposals.find(
+        (l: {
+          sourceVaultRelativePath?: string;
+          targetVaultRelativePath?: string;
+          isCrossDomain: boolean;
+        }) =>
+          l.isCrossDomain &&
+          ((l.sourceVaultRelativePath === 'Projects/GraphRAG Engine.md' &&
+            l.targetVaultRelativePath === 'Reference/Hybrid Retrieval Notes.md') ||
+            (l.targetVaultRelativePath === 'Projects/GraphRAG Engine.md' &&
+              l.sourceVaultRelativePath === 'Reference/Hybrid Retrieval Notes.md'))
+      );
+      assert.ok(crossLink, 'Expected cross-domain tag-driven link proposal between GraphRAG notes');
+      assert.ok(
+        !scanJson.linkProposals.some(
+          (l: { sourceNodeId: string; targetNodeId: string }) =>
+            l.sourceNodeId === 'you' ||
+            l.targetNodeId === 'you' ||
+            l.sourceNodeId.startsWith('hub-') ||
+            l.targetNodeId.startsWith('hub-')
+        ),
+        'Auto-tag link proposals must never include core/hub nodes'
+      );
+
+      // 2. Apply proposed tags and bidirectional link back to Markdown YAML frontmatter
+      const applyRes = await fetch(`${baseUrl}/api/brain/auto-tag/apply`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          tagUpdates: [
+            {
+              nodeId: hybridProp.nodeId,
+              vaultRelativePath: hybridProp.vaultRelativePath,
+              tags: hybridProp.mergedTags,
+            },
+          ],
+          linkUpdates: [
+            {
+              sourceNodeId: crossLink.sourceNodeId,
+              sourceVaultRelativePath: crossLink.sourceVaultRelativePath,
+              targetNodeId: crossLink.targetNodeId,
+              targetVaultRelativePath: crossLink.targetVaultRelativePath,
+            },
+          ],
+        }),
+      });
+      assert.equal(applyRes.status, 200);
+      const applyJson = await applyRes.json();
+      assert.equal(applyJson.updatedVaultTagsCount, 1);
+      assert.equal(applyJson.updatedVaultLinksCount, 2);
+
+      const updatedHybridDisk = fs.readFileSync(
+        path.join(vaultDir, 'Reference/Hybrid Retrieval Notes.md'),
+        'utf8'
+      );
+      assert.match(updatedHybridDisk, /vector-search/);
+      assert.match(updatedHybridDisk, new RegExp(crossLink.sourceNodeId === hybridProp.nodeId ? crossLink.targetNodeId : crossLink.sourceNodeId));
+
+      // Path traversal protection on /api/brain/auto-tag/apply
+      const traversalRes = await fetch(`${baseUrl}/api/brain/auto-tag/apply`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          tagUpdates: [{ nodeId: 'bad', vaultRelativePath: '../outside.md', tags: ['evil'] }],
+        }),
+      });
+      assert.equal(traversalRes.status, 400);
+
+      // 3. Remote provider AI auto-tag scan must trigger Cloud Pre-Send 409 Confirmation Gate
+      const cloudRes = await fetch(`${baseUrl}/api/brain/auto-tag`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          domains,
+          nodes: clientNodes,
+          scope: 'all',
+          useSelectedAi: true,
+          providerId: 'gemini',
+          modelId: 'gemini-2.5-flash',
+          confirmCloudSend: false,
+        }),
+      });
+      assert.equal(cloudRes.status, 409);
+      const cloudJson = await cloudRes.json();
+      assert.equal(cloudJson.requiresCloudConfirmation, true);
+
+      // 4. Offline suggest-tags (useSelectedAi: false) works with zero API keys & returns tagMatchedConnections
+      const offlineSuggestRes = await fetch(`${baseUrl}/api/brain/suggest-tags`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          useSelectedAi: false,
+          nodeId: 'draft-new',
+          domainId: 'projects',
+          title: 'Vector Search Reranker',
+          summary: 'Reranking retrieval results for GraphRAG',
+          existingTags: [],
+          domains: domains.map((d) => ({ id: d.id, name: d.name })),
+          candidateNodes: [
+            {
+              id: 'existing-1',
+              title: 'GraphRAG Engine',
+              domainId: 'projects',
+              tags: ['graphrag', 'vector-search'],
+              links: [],
+            },
+          ],
+        }),
+      });
+      assert.equal(offlineSuggestRes.status, 200);
+      const offlineJson = await offlineSuggestRes.json();
+      assert.equal(offlineJson.mode, 'local');
+      assert.ok(offlineJson.suggestedTags.length > 0);
+      assert.ok(
+        offlineJson.tagMatchedConnections.some((m: { targetNodeId: string }) => m.targetNodeId === 'existing-1'),
+        'Expected offline suggest-tags to highlight matching unlinked node'
+      );
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      services.db.db.close();
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
 });
+
 
 
 

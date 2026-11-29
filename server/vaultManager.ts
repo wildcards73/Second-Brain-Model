@@ -1257,6 +1257,110 @@ Test subtle cyan Fresnel rim highlight driven by distance-to-player float unifor
     };
   }
 
+  updateNoteTagsAndLinks(params: {
+    relativePath: string;
+    tags?: string[];
+    addLinkIds?: string[];
+    removeLinkIds?: string[];
+  }): { relativePath: string; tags: string[]; links: string[] } {
+    const { vaultPath } = this.getActiveVaultConfig();
+    const cleanRel = params.relativePath.replace(/\\/g, '/').replace(/^\/+/, '');
+    if (!cleanRel) {
+      throw new Error('relativePath is required.');
+    }
+
+    const absPath = resolveVaultPath(vaultPath, cleanRel);
+    if (!fs.existsSync(absPath)) {
+      throw new Error(`Note not found: ${cleanRel}`);
+    }
+
+    const existingDoc = this.db.getVaultDocByPath(cleanRel);
+    const ext = path.extname(absPath).toLowerCase();
+    if (ext !== '.md' && ext !== '.markdown') {
+      const existingTags = existingDoc
+        ? (JSON.parse(existingDoc.tags_json || '[]') as string[])
+        : [];
+      const existingLinks = existingDoc
+        ? (JSON.parse(existingDoc.links_json || '[]') as string[])
+        : [];
+      return {
+        relativePath: cleanRel,
+        tags: existingTags,
+        links: existingLinks,
+      };
+    }
+
+    const raw = fs.readFileSync(absPath, 'utf8');
+    const parsed = parseMarkdownNote(raw, cleanRel);
+    const fm = parsed.frontmatter;
+
+    const currentTags = Array.isArray(fm.tags)
+      ? fm.tags.map((t) => String(t).trim()).filter(Boolean)
+      : existingDoc
+        ? (JSON.parse(existingDoc.tags_json || '[]') as string[])
+        : [];
+
+    const nextTags = Array.isArray(params.tags)
+      ? Array.from(new Set(params.tags.map((t) => String(t).trim()).filter(Boolean)))
+      : currentTags;
+
+    const currentLinks = Array.isArray(fm.links)
+      ? fm.links.map((l) => String(l).trim()).filter(Boolean)
+      : existingDoc
+        ? (JSON.parse(existingDoc.links_json || '[]') as string[])
+        : [];
+
+    const removeSet = new Set(
+      Array.isArray(params.removeLinkIds)
+        ? params.removeLinkIds.map((l) => String(l).trim()).filter(Boolean)
+        : []
+    );
+
+    const safeAddLinks = Array.isArray(params.addLinkIds)
+      ? params.addLinkIds
+          .map((l) => String(l).trim())
+          .filter((l) => Boolean(l) && l !== 'you' && !l.startsWith('hub-'))
+      : [];
+
+    const nextLinks = Array.from(
+      new Set([...currentLinks.filter((l) => !removeSet.has(l)), ...safeAddLinks])
+    );
+
+    const updatedMarkdown = serializeMarkdownNote({
+      id:
+        (typeof fm.id === 'string' && fm.id.trim()) ||
+        existingDoc?.id ||
+        `note-${sha256(cleanRel)}`,
+      title: parsed.title,
+      domainId:
+        (typeof fm.domainId === 'string' && fm.domainId.trim()) ||
+        existingDoc?.domain_id ||
+        folderToDomainId(cleanRel),
+      tags: nextTags,
+      links: nextLinks,
+      summary:
+        (typeof fm.summary === 'string' && fm.summary.trim()) || existingDoc?.summary || undefined,
+      sourceId:
+        (typeof fm.sourceId === 'string' && fm.sourceId.trim()) ||
+        existingDoc?.source_id ||
+        null,
+      sourceUrl: typeof fm.sourceUrl === 'string' ? fm.sourceUrl : undefined,
+      createdAt:
+        (typeof fm.createdAt === 'string' && fm.createdAt) || existingDoc?.created_at || undefined,
+      updatedAt: new Date().toISOString(),
+      body: parsed.body,
+    });
+
+    fs.writeFileSync(absPath, updatedMarkdown, 'utf8');
+    this.refreshIndex();
+
+    return {
+      relativePath: cleanRel,
+      tags: nextTags,
+      links: nextLinks,
+    };
+  }
+
   readNote(relativePath: string): {
     docId: string;
     relativePath: string;

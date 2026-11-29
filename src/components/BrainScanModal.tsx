@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowRight,
@@ -7,11 +7,14 @@ import {
   FolderTree,
   GitBranch,
   HardDrive,
+  Layers,
   Loader2,
+  Lock,
   RefreshCw,
   ScanSearch,
   ShieldAlert,
   Sparkles,
+  Unlock,
   X,
 } from 'lucide-react';
 import type {
@@ -19,6 +22,7 @@ import type {
   BrainScanCluster,
   BrainScanConnectionMove,
   BrainScanResponse,
+  BrainScanScope,
   LifeDomain,
 } from '../types/brain';
 import type { SelectedBackendTarget } from '../utils/aiProviderSync';
@@ -31,8 +35,10 @@ interface BrainScanModalProps {
   onApplyClusters: (
     clusters: BrainScanCluster[],
     createFilingRules: boolean,
-    connectionMoves?: BrainScanConnectionMove[]
+    connectionMoves?: BrainScanConnectionMove[],
+    autoLockCreatedSubDomains?: boolean
   ) => Promise<void>;
+  onToggleDomainScanLock?: (domainId: string) => void;
 }
 
 interface CloudConfirmPreview {
@@ -47,7 +53,10 @@ export const BrainScanModal: React.FC<BrainScanModalProps> = ({
   activeBackendTarget,
   onClose,
   onApplyClusters,
+  onToggleDomainScanLock,
 }) => {
+  const [scanScope, setScanScope] = useState<BrainScanScope>('main-only');
+  const [targetSubDomainId, setTargetSubDomainId] = useState<string | undefined>(undefined);
   const [scanning, setScanning] = useState(true);
   const [applying, setApplying] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -56,25 +65,49 @@ export const BrainScanModal: React.FC<BrainScanModalProps> = ({
   const [selectedMoveIds, setSelectedMoveIds] = useState<Record<string, boolean>>({});
   const [editedTitles, setEditedTitles] = useState<Record<string, string>>({});
   const [createFilingRules, setCreateFilingRules] = useState(true);
+  const [autoLockNewSubDomains, setAutoLockNewSubDomains] = useState(false);
   const [cloudConfirm, setCloudConfirm] = useState<CloudConfirmPreview | null>(null);
 
+  const domainsRef = useRef(domains);
+  domainsRef.current = domains;
+  const nodesRef = useRef(nodes);
+  nodesRef.current = nodes;
+
   const runScan = useCallback(
-    async (useSelectedAi: boolean, confirmCloudSend = false) => {
+    async (
+      useSelectedAi: boolean,
+      confirmCloudSend = false,
+      overrideScope?: BrainScanScope,
+      overrideTargetSubDomainId?: string,
+      overrideDomains?: LifeDomain[]
+    ) => {
+      const effectiveScope = overrideScope ?? scanScope;
+      const effectiveTargetSubId =
+        effectiveScope === 'deepen-subdomain'
+          ? overrideTargetSubDomainId ?? targetSubDomainId
+          : undefined;
+      const effectiveDomains = overrideDomains ?? domainsRef.current;
+      const effectiveNodes = nodesRef.current;
+
+      setScanScope(effectiveScope);
+      setTargetSubDomainId(effectiveTargetSubId);
       setScanning(true);
       setError(null);
+
       try {
         const res = await fetch('/api/brain/scan', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            domains: domains.map((d) => ({
+            domains: effectiveDomains.map((d) => ({
               id: d.id,
               name: d.name,
               description: d.description,
               parentDomainId: d.parentDomainId,
               isSubDomain: d.isSubDomain,
+              scanLocked: Boolean(d.scanLocked),
             })),
-            nodes: nodes.map((n) => ({
+            nodes: effectiveNodes.map((n) => ({
               id: n.id,
               title: n.title,
               domainId: n.domainId,
@@ -85,12 +118,16 @@ export const BrainScanModal: React.FC<BrainScanModalProps> = ({
               links: n.links,
               vaultRelativePath: n.vaultRelativePath,
               ingestionMode: n.ingestionMode,
+              organizedByScanAt: n.organizedByScanAt,
+              organizedDomainId: n.organizedDomainId,
             })),
             useSelectedAi,
             providerId: activeBackendTarget.providerId,
             modelId: activeBackendTarget.modelId,
             customBaseUrl: activeBackendTarget.customBaseUrl,
             confirmCloudSend,
+            scanScope: effectiveScope,
+            ...(effectiveTargetSubId ? { targetSubDomainId: effectiveTargetSubId } : {}),
           }),
         });
 
@@ -136,17 +173,26 @@ export const BrainScanModal: React.FC<BrainScanModalProps> = ({
         setScanning(false);
       }
     },
-    [domains, nodes, activeBackendTarget]
+    [scanScope, targetSubDomainId, activeBackendTarget]
   );
 
   useEffect(() => {
-    void runScan(false, false);
-    // Run initial scan on modal open only
+    void runScan(false, false, 'main-only', undefined);
+    // Run initial main-only scan on modal open
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const clusters = scanResult?.clusters ?? [];
   const connectionMoves = scanResult?.connectionMoves ?? [];
+  const overcrowdedSubDomains = scanResult?.overcrowdedSubDomains ?? [];
+
+  const liveOvercrowded = useMemo(() => {
+    const domById = new Map(domains.map((d) => [d.id, d]));
+    return overcrowdedSubDomains.map((sub) => ({
+      ...sub,
+      scanLocked: Boolean(domById.get(sub.domainId)?.scanLocked ?? sub.scanLocked),
+    }));
+  }, [overcrowdedSubDomains, domains]);
 
   const approvedClusters = useMemo(() => {
     return clusters
@@ -186,7 +232,12 @@ export const BrainScanModal: React.FC<BrainScanModalProps> = ({
     setApplying(true);
     setError(null);
     try {
-      await onApplyClusters(approvedClusters, createFilingRules, approvedMoves);
+      await onApplyClusters(
+        approvedClusters,
+        createFilingRules,
+        approvedMoves,
+        autoLockNewSubDomains
+      );
       onClose();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to apply Brain Scan organization.');
@@ -194,6 +245,26 @@ export const BrainScanModal: React.FC<BrainScanModalProps> = ({
       setApplying(false);
     }
   };
+
+  const handleToggleLockAndRescan = (domainId: string) => {
+    if (!onToggleDomainScanLock) return;
+    onToggleDomainScanLock(domainId);
+    const updatedDomains = domains.map((d) =>
+      d.id === domainId ? { ...d, scanLocked: !d.scanLocked } : d
+    );
+    void runScan(false, false, scanScope, targetSubDomainId, updatedDomains);
+  };
+
+  const targetDeepenName = useMemo(() => {
+    if (!targetSubDomainId) return '';
+    return domains.find((d) => d.id === targetSubDomainId)?.name || targetSubDomainId;
+  }, [domains, targetSubDomainId]);
+
+  const skippedLockedCount = scanResult?.stats.skippedLockedDomains ?? 0;
+  const skippedSubCount = scanResult?.stats.skippedSubDomains ?? 0;
+  const skippedOrganizedCount = scanResult?.stats.skippedAlreadyOrganizedNotes ?? 0;
+  const hasSkippedSummary =
+    skippedLockedCount > 0 || skippedSubCount > 0 || skippedOrganizedCount > 0;
 
   return (
     <div className="space-y-4">
@@ -207,8 +278,8 @@ export const BrainScanModal: React.FC<BrainScanModalProps> = ({
               Brain Scan · Sub-Domains &amp; Clean Domain Connections
             </h3>
             <p className="text-xs text-slate-400 mt-0.5">
-              Groups similar notes into Sub-Domains and moves connections cleanly to each
-              note&apos;s appropriate Domain so no unnecessary links remain.
+              Default scan groups Main Domain notes into Depth 1 Sub-Domains and skips existing
+              Sub-Domains unless overcrowded (5+ notes) or manually deepened.
             </p>
           </div>
         </div>
@@ -222,22 +293,67 @@ export const BrainScanModal: React.FC<BrainScanModalProps> = ({
         </button>
       </div>
 
+      {/* Scan Scope Selector Bar */}
+      <div className="flex flex-wrap items-center justify-between gap-2 p-2 rounded-lg border border-cyan-500/20 bg-[#040d1d]">
+        <div className="flex flex-wrap items-center gap-1.5">
+          <span className="text-[10px] font-mono uppercase tracking-wider text-slate-400 mr-1">
+            Scope
+          </span>
+          {(
+            [
+              { id: 'main-only', label: 'Main Only · L1 (Default)' },
+              { id: 'overcrowded-only', label: 'Overcrowded · 5+' },
+              { id: 'all-levels', label: 'Deep Scan · Up to L5' },
+            ] as const
+          ).map((option) => {
+            const active = scanScope === option.id;
+            return (
+              <button
+                key={option.id}
+                type="button"
+                disabled={scanning}
+                onClick={() => void runScan(false, false, option.id, undefined)}
+                className={`px-2.5 py-1 rounded text-[11px] font-medium border cursor-pointer transition-colors whitespace-nowrap shrink-0 disabled:opacity-50 ${
+                  active
+                    ? 'border-cyan-400/70 bg-cyan-500/20 text-cyan-100'
+                    : 'border-cyan-500/20 bg-[#051022] text-slate-400 hover:text-slate-200 hover:border-cyan-500/40'
+                }`}
+              >
+                {option.label}
+              </button>
+            );
+          })}
+        </div>
+
+        {scanScope === 'deepen-subdomain' && targetDeepenName && (
+          <div className="flex items-center gap-2 text-[11px] font-mono text-amber-200">
+            <span>Deepening: {targetDeepenName}</span>
+            <button
+              type="button"
+              disabled={scanning}
+              onClick={() => void runScan(false, false, 'main-only', undefined)}
+              className="px-2 py-0.5 rounded border border-cyan-500/35 bg-[#051022] text-cyan-200 hover:text-white cursor-pointer whitespace-nowrap shrink-0"
+            >
+              Back to Main Only
+            </button>
+          </div>
+        )}
+      </div>
+
       {/* Scan Stats & Engine Bar */}
       <div className="flex flex-wrap items-center justify-between gap-2 p-2.5 rounded-lg border border-cyan-500/20 bg-[#051022] text-xs">
-        <div className="flex flex-wrap items-center gap-3 font-mono text-[11px] text-slate-300 tabular-nums">
+        <div className="flex flex-wrap items-center gap-2.5 font-mono text-[11px] text-slate-300 tabular-nums">
           <span>
             Scanned: <strong className="text-white">{scanResult?.stats.totalNotesScanned ?? 0}</strong>{' '}
             notes
           </span>
           <span className="text-slate-600">·</span>
           <span>
-            Sub-Domains:{' '}
-            <strong className="text-cyan-300">{clusters.length}</strong>
+            Sub-Domains: <strong className="text-cyan-300">{clusters.length}</strong>
           </span>
           <span className="text-slate-600">·</span>
           <span>
-            Domain Moves:{' '}
-            <strong className="text-emerald-300">{connectionMoves.length}</strong>
+            Domain Moves: <strong className="text-emerald-300">{connectionMoves.length}</strong>
           </span>
           <span className="text-slate-600">·</span>
           <span>
@@ -246,6 +362,21 @@ export const BrainScanModal: React.FC<BrainScanModalProps> = ({
               {scanResult?.stats.unnecessaryConnectionsToClean ?? 0}
             </strong>
           </span>
+          {hasSkippedSummary && (
+            <>
+              <span className="text-slate-600">·</span>
+              <span className="text-slate-400">
+                Protected:{' '}
+                {[
+                  skippedLockedCount > 0 ? `${skippedLockedCount} locked` : '',
+                  skippedSubCount > 0 ? `${skippedSubCount} sub-domains` : '',
+                  skippedOrganizedCount > 0 ? `${skippedOrganizedCount} organized` : '',
+                ]
+                  .filter(Boolean)
+                  .join(' · ')}
+              </span>
+            </>
+          )}
           {scanResult?.usedProvider && (
             <>
               <span className="text-slate-600">·</span>
@@ -261,7 +392,7 @@ export const BrainScanModal: React.FC<BrainScanModalProps> = ({
             type="button"
             disabled={scanning}
             onClick={() => void runScan(false, false)}
-            className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-cyan-500/35 bg-[#040d1d] hover:border-cyan-400 text-[11px] text-slate-200 cursor-pointer disabled:opacity-50 whitespace-nowrap"
+            className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-cyan-500/35 bg-[#040d1d] hover:border-cyan-400 text-[11px] text-slate-200 cursor-pointer disabled:opacity-50 whitespace-nowrap shrink-0"
           >
             <RefreshCw className={`w-3 h-3 ${scanning ? 'animate-spin' : ''}`} />
             <span>Local Rescan</span>
@@ -272,7 +403,7 @@ export const BrainScanModal: React.FC<BrainScanModalProps> = ({
               type="button"
               disabled={scanning}
               onClick={() => void runScan(true, false)}
-              className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-amber-400/45 bg-amber-500/15 hover:bg-amber-500/25 text-[11px] text-amber-100 cursor-pointer disabled:opacity-50 whitespace-nowrap"
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-amber-400/45 bg-amber-500/15 hover:bg-amber-500/25 text-[11px] text-amber-100 cursor-pointer disabled:opacity-50 whitespace-nowrap shrink-0"
             >
               <Sparkles className="w-3 h-3 text-amber-300" />
               <span>Refine with {activeBackendTarget.displayName}</span>
@@ -280,6 +411,79 @@ export const BrainScanModal: React.FC<BrainScanModalProps> = ({
           )}
         </div>
       </div>
+
+      {/* Overcrowded Sub-Domains Alert & Manual Deepen Controls */}
+      {liveOvercrowded.length > 0 && !scanning && (
+        <div className="rounded-lg border border-amber-400/35 bg-[#071326] p-3 space-y-2">
+          <div className="flex items-center justify-between gap-2 text-xs">
+            <span className="inline-flex items-center gap-1.5 font-semibold text-amber-200">
+              <Layers className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+              <span>
+                Overcrowded Sub-Domains ({scanResult?.stats.overcrowdedThreshold ?? 5}+ notes)
+              </span>
+            </span>
+            <span className="font-mono text-[10px] text-slate-400 tabular-nums">
+              Manual deepen only · skipped on routine L1 scans
+            </span>
+          </div>
+          <div className="space-y-1.5 max-h-36 overflow-y-auto pr-1">
+            {liveOvercrowded.map((sub) => (
+              <div
+                key={sub.domainId}
+                className="flex items-center justify-between gap-2 rounded border border-cyan-500/20 bg-[#040c1a] px-2.5 py-1.5 text-xs"
+              >
+                <div className="min-w-0">
+                  <div className="text-slate-100 font-medium truncate">{sub.parentPathLabel}</div>
+                  <div className="text-[10px] font-mono text-slate-400 tabular-nums">
+                    Level L{sub.depth} · {sub.noteCount} notes
+                    {sub.scanLocked ? ' · Locked' : ''}
+                  </div>
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  {onToggleDomainScanLock && (
+                    <button
+                      type="button"
+                      disabled={scanning}
+                      onClick={() => handleToggleLockAndRescan(sub.domainId)}
+                      className={`inline-flex items-center gap-1 px-2 py-1 rounded border text-[11px] font-medium cursor-pointer whitespace-nowrap shrink-0 ${
+                        sub.scanLocked
+                          ? 'border-amber-400/50 bg-amber-500/15 text-amber-200'
+                          : 'border-slate-700 bg-[#030916] text-slate-300 hover:border-cyan-500/40'
+                      }`}
+                    >
+                      {sub.scanLocked ? (
+                        <>
+                          <Unlock className="w-3 h-3" />
+                          <span>Unlock</span>
+                        </>
+                      ) : (
+                        <>
+                          <Lock className="w-3 h-3" />
+                          <span>Lock</span>
+                        </>
+                      )}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    disabled={scanning || sub.scanLocked}
+                    onClick={() => void runScan(false, false, 'deepen-subdomain', sub.domainId)}
+                    title={
+                      sub.scanLocked
+                        ? 'Unlock this sub-domain before deepening'
+                        : `Scan only inside ${sub.name} to split it into L${sub.depth + 1} sub-domains`
+                    }
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-cyan-400/50 bg-cyan-500/15 hover:bg-cyan-500/25 text-[11px] font-medium text-cyan-100 cursor-pointer disabled:opacity-40 whitespace-nowrap shrink-0"
+                  >
+                    <FolderTree className="w-3 h-3 text-cyan-300" />
+                    <span>Deepen</span>
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
       {/* Cloud Confirmation Gate */}
       {cloudConfirm && (
@@ -300,14 +504,14 @@ export const BrainScanModal: React.FC<BrainScanModalProps> = ({
             <button
               type="button"
               onClick={() => setCloudConfirm(null)}
-              className="px-2.5 py-1 rounded border border-slate-600 text-slate-300 text-[11px] cursor-pointer"
+              className="px-2.5 py-1 rounded border border-slate-600 text-slate-300 text-[11px] cursor-pointer whitespace-nowrap shrink-0"
             >
               Keep Local Scan
             </button>
             <button
               type="button"
               onClick={() => void runScan(true, true)}
-              className="px-3 py-1 rounded bg-amber-400 hover:bg-amber-300 text-slate-950 font-semibold text-[11px] cursor-pointer"
+              className="px-3 py-1 rounded bg-amber-400 hover:bg-amber-300 text-slate-950 font-semibold text-[11px] cursor-pointer whitespace-nowrap shrink-0"
             >
               Confirm &amp; Refine with AI
             </button>
@@ -335,12 +539,19 @@ export const BrainScanModal: React.FC<BrainScanModalProps> = ({
             Your Notes &amp; Connections Are Cleanly Organized
           </div>
           <p className="text-xs text-slate-400 max-w-md mx-auto">
-            Every scanned note is connected to its appropriate Domain with no unnecessary links or
-            unclustered topic groups detected.
+            {scanScope === 'main-only' && hasSkippedSummary
+              ? `No new Depth 1 Sub-Domains needed (${[
+                  skippedSubCount > 0 ? `${skippedSubCount} existing sub-domains` : '',
+                  skippedLockedCount > 0 ? `${skippedLockedCount} locked domains` : '',
+                  skippedOrganizedCount > 0 ? `${skippedOrganizedCount} organized notes` : '',
+                ]
+                  .filter(Boolean)
+                  .join(', ')} protected from over-scanning). Switch to Overcrowded or Deep Scan to go deeper.`
+              : 'Every scanned note is connected to its appropriate Domain with no unnecessary links or unclustered topic groups detected.'}
           </p>
         </div>
       ) : (
-        <div className="space-y-3 max-h-[360px] overflow-y-auto pr-1">
+        <div className="space-y-3 max-h-[340px] overflow-y-auto pr-1">
           {clusters.map((cluster) => {
             const checked = Boolean(selectedIds[cluster.clusterId]);
             const editedTitle = editedTitles[cluster.clusterId] ?? cluster.subDomainTitle;
@@ -550,15 +761,26 @@ export const BrainScanModal: React.FC<BrainScanModalProps> = ({
 
       {/* Options & Footer Actions */}
       <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-cyan-500/20">
-        <label className="inline-flex items-center gap-2 text-xs text-slate-300 cursor-pointer">
-          <input
-            type="checkbox"
-            checked={createFilingRules}
-            onChange={(e) => setCreateFilingRules(e.target.checked)}
-            className="accent-cyan-400"
-          />
-          <span>Create auto-filing rules for new sub-domains</span>
-        </label>
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5">
+          <label className="inline-flex items-center gap-2 text-xs text-slate-300 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={createFilingRules}
+              onChange={(e) => setCreateFilingRules(e.target.checked)}
+              className="accent-cyan-400"
+            />
+            <span>Create auto-filing rules for new sub-domains</span>
+          </label>
+          <label className="inline-flex items-center gap-2 text-xs text-slate-300 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={autoLockNewSubDomains}
+              onChange={(e) => setAutoLockNewSubDomains(e.target.checked)}
+              className="accent-amber-400"
+            />
+            <span>Lock new sub-domains from future scans</span>
+          </label>
+        </div>
 
         <div className="flex items-center gap-2 ml-auto">
           <button

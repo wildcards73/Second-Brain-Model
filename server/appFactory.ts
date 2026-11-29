@@ -34,6 +34,7 @@ import {
   buildConnectionMoveRecommendation,
   buildGraphStructuralIndex,
   buildTargetFolderForSubDomain,
+  DEFAULT_OVERCROWDED_MIN_NOTES,
   getDomainDepth,
   getDomainPathLabel,
   MAX_SUBDOMAIN_DEPTH,
@@ -41,6 +42,7 @@ import {
   runLocalBrainScan,
   type BrainScanCluster,
   type BrainScanConnectionMove,
+  type BrainScanScope,
   type ScanDomainInput,
   type ScanNodeInput,
 } from './brainScanner.ts';
@@ -61,6 +63,18 @@ import {
   type BatchSuggestedDomainGroup,
   type SuggestedNewDomain,
 } from '../src/utils/domainSuggestion.ts';
+import {
+  buildCanonicalTagVocabulary,
+  discoverTagConnections,
+  extractAutoTagsForNote,
+  findTagConnectionsForSingleNode,
+  isNoiseTag,
+  normalizeTag,
+  resolveCanonicalTag,
+  runAutoTagAnalysis,
+  type AutoTagDomainInput,
+  type AutoTagNodeInput,
+} from '../src/utils/autoTagger.ts';
 
 function resolveBrainTaskProvider(body: Record<string, unknown> | undefined): {
   providerId: ProviderId;
@@ -100,6 +114,9 @@ export function createSecondBrainApp(
     envFilePath?: string;
     projectRoot?: string;
     allowLocalGitDirForTest?: boolean;
+    forceNoGitForTest?: boolean;
+    archiveApiBaseForTest?: string;
+    archiveCodeloadBaseForTest?: string;
   } = {}
 ): ServerServices {
   const app = express();
@@ -146,6 +163,9 @@ export function createSecondBrainApp(
   const gitUpdater = new GitUpdaterService({
     projectRoot: options.projectRoot,
     allowLocalDirForTest: options.allowLocalGitDirForTest,
+    forceNoGitForTest: options.forceNoGitForTest,
+    archiveApiBaseForTest: options.archiveApiBaseForTest,
+    archiveCodeloadBaseForTest: options.archiveCodeloadBaseForTest,
   });
 
   const assertSameOrigin = (req: express.Request, res: express.Response): boolean => {
@@ -682,22 +702,85 @@ export function createSecondBrainApp(
         return;
       }
 
-      const target = resolveBrainTaskProvider(body);
       const currentTags = Array.isArray(existingTags)
         ? existingTags.map((t: unknown) => String(t).trim().toLowerCase()).filter(Boolean)
         : [];
+      const currentNodeId = typeof body.nodeId === 'string' && body.nodeId.trim() ? body.nodeId.trim() : 'draft-node';
+      const currentDomainId = typeof body.domainId === 'string' && body.domainId.trim() ? body.domainId.trim() : 'general';
+      const currentLinks = Array.isArray(body.links) ? body.links.map(String) : [];
+
+      const rawCandidates = Array.isArray(body.candidateNodes)
+        ? (body.candidateNodes as AutoTagNodeInput[])
+        : [];
+      const rawDomains = Array.isArray(body.domains)
+        ? (body.domains as AutoTagDomainInput[])
+        : [];
+      const vocab = rawCandidates.length > 0 ? buildCanonicalTagVocabulary(rawCandidates) : null;
+
+      if (body.useSelectedAi === false) {
+        const localExtracted = extractAutoTagsForNote(
+          {
+            id: currentNodeId,
+            title: String(title ?? 'Untitled'),
+            domainId: currentDomainId,
+            summary: String(summary ?? ''),
+            content: String(content ?? ''),
+            tags: currentTags,
+            links: currentLinks,
+          },
+          {
+            domains: rawDomains,
+            canonicalMap: vocab?.canonicalMap,
+            vocabCounts: vocab?.counts,
+            maxTotalTags: 8,
+            maxNewTags: 6,
+          }
+        );
+
+        const tagMatchedConnections =
+          rawCandidates.length > 0
+            ? findTagConnectionsForSingleNode(
+                {
+                  id: currentNodeId,
+                  title: String(title ?? 'Untitled'),
+                  domainId: currentDomainId,
+                  summary: String(summary ?? ''),
+                  content: String(content ?? ''),
+                  tags: localExtracted.mergedTags,
+                  links: currentLinks,
+                },
+                rawCandidates,
+                rawDomains,
+                6
+              )
+            : [];
+
+        res.json({
+          suggestedTags: localExtracted.suggestedTags,
+          tagMatchedConnections,
+          mode: 'local',
+        });
+        return;
+      }
+
+      const target = resolveBrainTaskProvider(body);
+      const taxonomyHint = vocab?.taxonomy.slice(0, 20).map((t) => t.tag).join(', ');
 
       const prompt = [
         'Analyze this Second Brain knowledge node and recommend 4 to 6 concise, high-signal tags.',
         'Format tags as short lowercase words or kebab-case phrases.',
+        'Prefer reusing matching tags from Existing Graph Taxonomy when appropriate so related notes connect cleanly.',
         'Do NOT include tags that are already in Existing Tags.',
         '',
         `Title: ${title ?? 'Untitled'}`,
         `Domain: ${domainName ?? 'General'}`,
         `Existing Tags: ${currentTags.join(', ') || '(none)'}`,
+        taxonomyHint ? `Existing Graph Taxonomy: ${taxonomyHint}` : '',
         `Summary: ${summary ?? ''}`,
         `Content:\n${String(content ?? '').slice(0, 4000)}`,
-      ].join('\n');
+      ]
+        .filter(Boolean)
+        .join('\n');
 
       const exec = await providers.executeStructuredJsonTask<{ suggestedTags?: string[] }>({
         providerId: target.providerId,
@@ -715,17 +798,40 @@ export function createSecondBrainApp(
         },
       });
 
-      const existingSet = new Set(currentTags);
+      const existingSet = new Set(currentTags.map((t) => normalizeTag(t) || t));
       const uniqueTags = Array.from(
         new Set(
           (exec.data.suggestedTags ?? [])
-            .map((t) => String(t).trim().toLowerCase().replace(/^#/, ''))
+            .map((t) => {
+              const cleaned = normalizeTag(String(t));
+              if (!cleaned) return '';
+              return vocab ? resolveCanonicalTag(cleaned, vocab.canonicalMap) : cleaned;
+            })
             .filter((t) => t.length > 0 && !existingSet.has(t))
         )
       ).slice(0, 6);
 
+      const tagMatchedConnections =
+        rawCandidates.length > 0
+          ? findTagConnectionsForSingleNode(
+              {
+                id: currentNodeId,
+                title: String(title ?? 'Untitled'),
+                domainId: currentDomainId,
+                summary: String(summary ?? ''),
+                content: String(content ?? ''),
+                tags: [...currentTags, ...uniqueTags],
+                links: currentLinks,
+              },
+              rawCandidates,
+              rawDomains,
+              6
+            )
+          : [];
+
       res.json({
         suggestedTags: uniqueTags,
+        tagMatchedConnections,
         usedProvider: {
           providerId: exec.providerId,
           providerName: exec.providerName,
@@ -1290,18 +1396,36 @@ export function createSecondBrainApp(
         ? (body.nodes as ScanNodeInput[])
         : [];
       const useSelectedAi = Boolean(body.useSelectedAi);
+      const rawScope = typeof body.scanScope === 'string' ? body.scanScope.trim() : '';
+      const scanScope: BrainScanScope =
+        rawScope === 'overcrowded-only' ||
+        rawScope === 'deepen-subdomain' ||
+        rawScope === 'all-levels'
+          ? rawScope
+          : 'main-only';
+      const targetSubDomainId =
+        typeof body.targetSubDomainId === 'string' ? body.targetSubDomainId.trim() : undefined;
+      const parsedMin = Number(body.overcrowdedMinNotes);
+      const overcrowdedMinNotes = Number.isFinite(parsedMin)
+        ? Math.max(3, Math.min(25, Math.round(parsedMin)))
+        : DEFAULT_OVERCROWDED_MIN_NOTES;
 
       const vaultDocs = db.listVaultDocs();
       const localScan = runLocalBrainScan({
         domains: domainsInput,
         clientNodes: nodesInput,
         vaultDocs,
+        scanScope,
+        targetSubDomainId,
+        overcrowdedMinNotes,
       });
 
       if (!useSelectedAi) {
         res.json({
           clusters: localScan.clusters,
           connectionMoves: localScan.connectionMoves,
+          appliedScope: localScan.appliedScope,
+          overcrowdedSubDomains: localScan.overcrowdedSubDomains,
           stats: localScan.stats,
         });
         return;
@@ -1335,38 +1459,78 @@ export function createSecondBrainApp(
       }
 
       const allDomainMap = new Map(domainsInput.map((d) => [d.id, d]));
-      const eligibleParents = domainsInput.filter(
-        (d) => getDomainDepth(d.id, allDomainMap) < MAX_SUBDOMAIN_DEPTH
+      const eligibleParents = localScan.eligibleParentDomains;
+      const eligibleParentMap = new Map(eligibleParents.map((d) => [d.id, d]));
+      const scopedCandidateList = eligibleParents.flatMap(
+        (d) => localScan.candidatesByParent.get(d.id) ?? []
       );
-      const candidateList = Array.from(localScan.candidatesByParent.values()).flat();
-      if (candidateList.length < 2 && localScan.allCandidates.length < 2) {
+      if (
+        eligibleParents.length === 0 ||
+        (scopedCandidateList.length < 2 && localScan.allCandidates.length < 2)
+      ) {
         res.json({
           clusters: localScan.clusters,
           connectionMoves: localScan.connectionMoves,
+          appliedScope: localScan.appliedScope,
+          overcrowdedSubDomains: localScan.overcrowdedSubDomains,
           stats: localScan.stats,
         });
         return;
       }
 
       const candidateMap = new Map(localScan.allCandidates.map((c) => [c.nodeId, c]));
-      const eligibleParentMap = new Map(eligibleParents.map((d) => [d.id, d]));
       const graphIndex = buildGraphStructuralIndex(domainsInput, nodesInput);
 
+      const aiCandidates =
+        scanScope === 'deepen-subdomain' && targetSubDomainId
+          ? localScan.allCandidates.filter((c) => c.currentDomainId === targetSubDomainId)
+          : localScan.allCandidates.filter((c) => {
+              const cur = allDomainMap.get(c.currentDomainId);
+              if (cur?.scanLocked) return false;
+              if (
+                c.organizedByScanAt &&
+                c.organizedDomainId === c.currentDomainId &&
+                scanScope !== 'all-levels'
+              ) {
+                return false;
+              }
+              return true;
+            });
+
+      const scopeRuleText =
+        scanScope === 'main-only'
+          ? 'SCOPE RULE: Only create Depth 1 Sub-Domains directly under Main Domains (eligible parent domains listed below). Do NOT split existing Sub-Domains.'
+          : scanScope === 'deepen-subdomain'
+            ? `SCOPE RULE: Only propose Sub-Domains directly under "${targetSubDomainId}". Do NOT modify other domains.`
+            : scanScope === 'overcrowded-only'
+              ? `SCOPE RULE: Only create Sub-Domains under the listed eligible Main Domains or Overcrowded (${overcrowdedMinNotes}+ notes) Sub-Domains.`
+              : 'SCOPE RULE: You may group notes under any eligible unlocked Domain/Sub-Domain up to depth 5.';
+
       const prompt = [
-        'Analyze these Domains (up to 5 sub-domain levels deep) and notes.',
-        '1. Group similar notes under the same Domain or Sub-Domain (depth 0-4) into cohesive Sub-Domains (subDomains, max depth 5). Set "mainDomainId" to that parent Domain/Sub-Domain id and "subDomainTitle" to the primary shared subject (1-4 words). Only form a Sub-Domain when at least 2 notes belong together cleanly.',
-        '2. Also identify any misplaced notes or notes with unnecessary connections (connectionMoves) that should move to a more appropriate Domain or Sub-Domain so there are no unnecessary links.',
+        'Analyze these Domains and notes.',
+        scopeRuleText,
+        '1. Group similar notes under eligible unlocked parent Domains into cohesive Sub-Domains (subDomains, max depth 5). Set "mainDomainId" to that eligible parent Domain id and "subDomainTitle" to the primary shared subject (1-4 words). Only form a Sub-Domain when at least 2 notes belong together cleanly and no child sub-domain with that exact name already exists.',
+        '2. Also identify any misplaced notes or notes with unnecessary connections (connectionMoves) that should move to a more appropriate unlocked Domain or Sub-Domain so there are no unnecessary links.',
         '',
-        'Domains:',
-        domainsInput
+        'Eligible Parent Domains for Sub-Domain Creation:',
+        eligibleParents
           .map((d) => {
             const depth = getDomainDepth(d.id, allDomainMap);
             return `- ${d.id}: ${d.name} [L${depth}]${d.parentDomainId ? ` (sub-domain of ${d.parentDomainId})` : ''}${d.description ? ` — ${d.description}` : ''}`;
           })
           .join('\n'),
         '',
+        'All Unlocked Target Domains:',
+        domainsInput
+          .filter((d) => !d.scanLocked)
+          .map((d) => {
+            const depth = getDomainDepth(d.id, allDomainMap);
+            return `- ${d.id}: ${d.name} [L${depth}]${d.parentDomainId ? ` (sub-domain of ${d.parentDomainId})` : ''}`;
+          })
+          .join('\n'),
+        '',
         'Notes to Organize:',
-        localScan.allCandidates
+        aiCandidates
           .slice(0, 70)
           .map(
             (n) =>
@@ -1435,7 +1599,14 @@ export function createSecondBrainApp(
         const parentId = String(item.mainDomainId ?? '').trim();
         const parentDom = eligibleParentMap.get(parentId);
         const subTitle = String(item.subDomainTitle ?? '').trim();
-        if (!parentDom || !subTitle) continue;
+        if (!parentDom || parentDom.scanLocked || !subTitle) continue;
+
+        const existingChild = domainsInput.find(
+          (d) =>
+            d.parentDomainId === parentDom.id &&
+            d.name.trim().toLowerCase() === subTitle.toLowerCase()
+        );
+        if (existingChild) continue;
 
         const parentDepth = getDomainDepth(parentDom.id, allDomainMap);
         const childDepth = parentDepth + 1;
@@ -1459,8 +1630,17 @@ export function createSecondBrainApp(
           .filter((id) => {
             if (usedIds.has(id)) return false;
             const c = candidateMap.get(id);
+            if (!c) return false;
+            if (
+              parentDepth === 0 &&
+              c.organizedByScanAt &&
+              c.organizedDomainId === c.currentDomainId &&
+              scanScope !== 'all-levels'
+            ) {
+              return false;
+            }
             return Boolean(
-              c && (c.currentDomainId === parentId || (childDepth === 1 && c.mainDomainId === parentId))
+              c.currentDomainId === parentId || (childDepth === 1 && c.mainDomainId === parentId)
             );
           })
           .map((id) => {
@@ -1512,24 +1692,27 @@ export function createSecondBrainApp(
       );
 
       const mergedMovesMap = new Map<string, BrainScanConnectionMove>();
-      for (const aiMove of exec.data.connectionMoves ?? []) {
-        const nodeId = String(aiMove.nodeId ?? '').trim();
-        const targetDomainId = String(aiMove.targetDomainId ?? '').trim();
-        if (!nodeId || clusteredIdSet.has(nodeId)) continue;
-        const candidate = candidateMap.get(nodeId);
-        const targetDom = allDomainMap.get(targetDomainId);
-        if (!candidate || !targetDom) continue;
-        const built = buildConnectionMoveRecommendation({
-          candidate,
-          targetDomain: targetDom,
-          domains: domainsInput,
-          index: graphIndex,
-          rationale:
-            String(aiMove.rationale ?? '').trim() ||
-            `AI recommends moving connections cleanly to "${targetDom.name}".`,
-        });
-        if (built) {
-          mergedMovesMap.set(nodeId, built);
+      if (scanScope !== 'deepen-subdomain') {
+        for (const aiMove of exec.data.connectionMoves ?? []) {
+          const nodeId = String(aiMove.nodeId ?? '').trim();
+          const targetDomainId = String(aiMove.targetDomainId ?? '').trim();
+          if (!nodeId || clusteredIdSet.has(nodeId)) continue;
+          const candidate = candidateMap.get(nodeId);
+          const targetDom = allDomainMap.get(targetDomainId);
+          const currentDom = candidate ? allDomainMap.get(candidate.currentDomainId) : undefined;
+          if (!candidate || !targetDom || targetDom.scanLocked || currentDom?.scanLocked) continue;
+          const built = buildConnectionMoveRecommendation({
+            candidate,
+            targetDomain: targetDom,
+            domains: domainsInput,
+            index: graphIndex,
+            rationale:
+              String(aiMove.rationale ?? '').trim() ||
+              `AI recommends moving connections cleanly to "${targetDom.name}".`,
+          });
+          if (built) {
+            mergedMovesMap.set(nodeId, built);
+          }
         }
       }
       for (const localMove of localScan.connectionMoves) {
@@ -1545,9 +1728,10 @@ export function createSecondBrainApp(
       res.json({
         clusters: finalClusters,
         connectionMoves: finalMoves,
+        appliedScope: localScan.appliedScope,
+        overcrowdedSubDomains: localScan.overcrowdedSubDomains,
         stats: {
-          totalNotesScanned: localScan.stats.totalNotesScanned,
-          mainDomainsAnalyzed: localScan.stats.mainDomainsAnalyzed,
+          ...localScan.stats,
           proposedSubDomains: finalClusters.length,
           totalNotesGrouped: finalClusters.reduce((s, c) => s + c.notes.length, 0),
           proposedConnectionMoves: finalMoves.length,
@@ -1679,6 +1863,373 @@ export function createSecondBrainApp(
     } catch (err: unknown) {
       res.status(400).json({
         error: err instanceof Error ? err.message : 'Failed to apply Brain Scan organization.',
+      });
+    }
+  });
+
+  app.post('/api/brain/auto-tag', async (req, res) => {
+    try {
+      const body = (req.body ?? {}) as Record<string, unknown>;
+      const domainsInput = Array.isArray(body.domains)
+        ? (body.domains as AutoTagDomainInput[])
+        : [];
+      const clientNodes = Array.isArray(body.nodes)
+        ? (body.nodes as AutoTagNodeInput[])
+        : [];
+      const scope = body.scope === 'all' ? 'all' : 'sparse-only';
+      const useSelectedAi = Boolean(body.useSelectedAi);
+      const parsedMinShared = Number(body.minSharedTagsForLink);
+      const minSharedTagsForLink = Number.isFinite(parsedMinShared)
+        ? Math.max(1, Math.min(4, Math.round(parsedMinShared)))
+        : 2;
+      const parsedMaxTags = Number(body.maxTagsPerNode);
+      const maxTagsPerNode = Number.isFinite(parsedMaxTags)
+        ? Math.max(2, Math.min(8, Math.round(parsedMaxTags)))
+        : 5;
+
+      const byKey = new Map<string, AutoTagNodeInput>();
+      for (const n of clientNodes) {
+        if (!n || typeof n.id !== 'string' || !n.title) continue;
+        if (n.kind === 'core' || n.kind === 'hub' || n.kind === 'bridge') continue;
+        const key = n.vaultRelativePath ? `vault:${n.vaultRelativePath}` : `node:${n.id}`;
+        byKey.set(key, {
+          id: n.id,
+          title: String(n.title).trim(),
+          domainId: String(n.domainId || 'general'),
+          kind: n.kind,
+          summary: String(n.summary ?? '').trim(),
+          content: String(n.content ?? '').slice(0, 3000),
+          tags: Array.isArray(n.tags) ? n.tags.map(String) : [],
+          links: Array.isArray(n.links) ? n.links.map(String) : [],
+          vaultRelativePath: n.vaultRelativePath,
+        });
+      }
+
+      const vaultDocs = db.listVaultDocs();
+      for (const doc of vaultDocs) {
+        if (!doc.searchable) continue;
+        const key = `vault:${doc.relative_path}`;
+        const parsedTags = JSON.parse(doc.tags_json || '[]') as string[];
+        const parsedLinks = JSON.parse(doc.links_json || '[]') as string[];
+        const existing = byKey.get(key);
+        if (existing) {
+          if ((!existing.summary || existing.summary.startsWith('Vault file:')) && doc.summary) {
+            existing.summary = doc.summary;
+          }
+          if (!existing.content && doc.annotations) {
+            existing.content = doc.annotations;
+          }
+          if (!existing.tags || existing.tags.length === 0 || (existing.tags.length === 1 && existing.tags[0] === 'vault')) {
+            existing.tags = parsedTags;
+          }
+          if ((!existing.links || existing.links.length === 0) && parsedLinks.length > 0) {
+            existing.links = parsedLinks;
+          }
+        } else {
+          byKey.set(key, {
+            id: `vault-${doc.id}`,
+            title: doc.title.trim(),
+            domainId: doc.domain_id || 'general',
+            kind: 'satellite',
+            summary: (doc.summary || '').trim(),
+            content: (doc.annotations || '').trim(),
+            tags: parsedTags,
+            links: parsedLinks,
+            vaultRelativePath: doc.relative_path,
+          });
+        }
+      }
+
+      const mergedCandidates = Array.from(byKey.values());
+      const sparseNodeIds =
+        scope === 'sparse-only'
+          ? mergedCandidates
+              .filter((n) => {
+                const signalCount = (n.tags ?? []).filter((t) => !isNoiseTag(String(t))).length;
+                return signalCount < 2;
+              })
+              .map((n) => n.id)
+          : undefined;
+
+      const localAnalysis = runAutoTagAnalysis({
+        nodes: mergedCandidates,
+        domains: domainsInput,
+        targetNodeIds: sparseNodeIds,
+        maxTagsPerNode,
+        minSharedTagsForLink,
+      });
+
+      const fullGraphConnections = discoverTagConnections(localAnalysis.enrichedNodes, {
+        domains: domainsInput,
+        minSharedTags: minSharedTagsForLink,
+      });
+
+      if (!useSelectedAi) {
+        res.json({
+          tagProposals: localAnalysis.tagProposals,
+          linkProposals: fullGraphConnections,
+          taxonomy: localAnalysis.taxonomy,
+          stats: {
+            ...localAnalysis.stats,
+            totalLinksProposed: fullGraphConnections.length,
+            crossDomainLinksProposed: fullGraphConnections.filter((l) => l.isCrossDomain).length,
+          },
+        });
+        return;
+      }
+
+      const target = resolveBrainTaskProvider(body);
+      const adapter = providers.getAdapter(target.providerId);
+      const status = await adapter.inspectStatus(target.customBaseUrl);
+      const resolvedModel = String(target.modelId || status.models[0]?.id || '').trim();
+
+      const aiTargetCandidates = (
+        localAnalysis.tagProposals.length > 0
+          ? mergedCandidates.filter((n) =>
+              localAnalysis.tagProposals.some((p) => p.nodeId === n.id)
+            )
+          : mergedCandidates
+      ).slice(0, 35);
+
+      if (status.locality === 'remote' && body.confirmCloudSend !== true) {
+        res.status(409).json({
+          requiresCloudConfirmation: true,
+          preview: {
+            providerId: target.providerId,
+            providerName: status.name,
+            modelId: resolvedModel,
+            destination: status.baseUrl || status.name,
+            locality: status.locality,
+            notesPreview: aiTargetCandidates.slice(0, 12).map((n) => `${n.title} (${n.domainId})`),
+          },
+        });
+        return;
+      }
+
+      if (aiTargetCandidates.length === 0) {
+        res.json({
+          tagProposals: localAnalysis.tagProposals,
+          linkProposals: fullGraphConnections,
+          taxonomy: localAnalysis.taxonomy,
+          stats: {
+            ...localAnalysis.stats,
+            totalLinksProposed: fullGraphConnections.length,
+            crossDomainLinksProposed: fullGraphConnections.filter((l) => l.isCrossDomain).length,
+          },
+        });
+        return;
+      }
+
+      const baseVocab = buildCanonicalTagVocabulary(mergedCandidates);
+      const domainNameById = new Map(domainsInput.map((d) => [d.id, d.name]));
+      const taxonomyList = localAnalysis.taxonomy.slice(0, 30).map((t) => t.tag);
+
+      const prompt = [
+        'Recommend canonical, reusable tags (lowercase kebab-case, 2 to 4 new tags per note) so related Second Brain notes connect cleanly across domains.',
+        'Prefer reusing tags from Canonical Graph Taxonomy whenever semantically accurate so notes do not fragment under near-duplicate spellings.',
+        'Never repeat tags already present on a note, and omit generic noise tags like "note", "vault", "draft", or "active".',
+        '',
+        `Canonical Graph Taxonomy: ${taxonomyList.join(', ') || '(none yet)'}`,
+        '',
+        'Notes to Tag:',
+        aiTargetCandidates
+          .map(
+            (n) =>
+              `- nodeId="${n.id}" | title="${n.title}" | domain="${domainNameById.get(n.domainId) ?? n.domainId}" | existingTags=[${(n.tags ?? []).join(', ')}] | summary="${(n.summary ?? '').slice(0, 160)}" | excerpt="${(n.content ?? '').slice(0, 260)}"`
+          )
+          .join('\n'),
+      ].join('\n');
+
+      const exec = await providers.executeStructuredJsonTask<{
+        noteTags?: Array<{ nodeId?: string; tags?: unknown[]; reason?: string }>;
+      }>({
+        providerId: target.providerId,
+        modelId: resolvedModel,
+        customBaseUrl: target.customBaseUrl,
+        systemInstruction:
+          'You are a Second Brain canonical taxonomy & connection architect. Return strict JSON: {"noteTags": [{"nodeId": string, "tags": string[], "reason": string}]}.',
+        userPrompt: prompt,
+        maxTokens: 2200,
+        geminiResponseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            noteTags: {
+              type: Type.ARRAY,
+              items: {
+                type: Type.OBJECT,
+                properties: {
+                  nodeId: { type: Type.STRING },
+                  tags: { type: Type.ARRAY, items: { type: Type.STRING } },
+                  reason: { type: Type.STRING },
+                },
+                required: ['nodeId', 'tags'],
+              },
+            },
+          },
+          required: ['noteTags'],
+        },
+      });
+
+      const aiTagMap = new Map<string, { tags: string[]; reason?: string }>();
+      for (const item of exec.data.noteTags ?? []) {
+        if (!item?.nodeId) continue;
+        const cleaned = Array.isArray(item.tags)
+          ? Array.from(
+              new Set(
+                item.tags
+                  .map((t) => resolveCanonicalTag(String(t), baseVocab.canonicalMap))
+                  .filter((t) => t.length > 0 && !isNoiseTag(t))
+              )
+            ).slice(0, maxTagsPerNode)
+          : [];
+        if (cleaned.length > 0) {
+          aiTagMap.set(String(item.nodeId), {
+            tags: cleaned,
+            reason: typeof item.reason === 'string' ? item.reason.trim() : undefined,
+          });
+        }
+      }
+
+      const localPropByNodeId = new Map(localAnalysis.tagProposals.map((p) => [p.nodeId, p]));
+      const mergedProposals = [];
+      const aiEnrichedNodes: AutoTagNodeInput[] = [];
+
+      for (const node of mergedCandidates) {
+        const aiPick = aiTagMap.get(node.id);
+        const localProp = localPropByNodeId.get(node.id);
+        const existingNorm = (node.tags ?? [])
+          .map((t) => {
+            const norm = normalizeTag(String(t));
+            return isNoiseTag(norm) ? norm : resolveCanonicalTag(norm, baseVocab.canonicalMap) || norm;
+          })
+          .filter(Boolean);
+        const existingSet = new Set(existingNorm);
+
+        if (aiPick) {
+          const filteredAiTags = aiPick.tags.filter((t) => !existingSet.has(t)).slice(0, maxTagsPerNode);
+          const mergedTags = Array.from(new Set([...existingNorm, ...filteredAiTags]));
+          aiEnrichedNodes.push({ ...node, tags: mergedTags });
+          if (filteredAiTags.length > 0) {
+            mergedProposals.push({
+              nodeId: node.id,
+              title: node.title,
+              domainId: node.domainId,
+              domainName: domainNameById.get(node.domainId) ?? node.domainId,
+              vaultRelativePath: node.vaultRelativePath,
+              existingTags: existingNorm,
+              suggestedTags: filteredAiTags,
+              mergedTags,
+              reason: aiPick.reason || `AI suggested ${filteredAiTags.length} canonical tag(s).`,
+            });
+          }
+        } else if (localProp) {
+          aiEnrichedNodes.push({ ...node, tags: localProp.mergedTags });
+          mergedProposals.push(localProp);
+        } else {
+          aiEnrichedNodes.push(node);
+        }
+      }
+
+      const aiConnections = discoverTagConnections(aiEnrichedNodes, {
+        domains: domainsInput,
+        minSharedTags: minSharedTagsForLink,
+      });
+      const finalVocab = buildCanonicalTagVocabulary(aiEnrichedNodes);
+
+      res.json({
+        tagProposals: mergedProposals,
+        linkProposals: aiConnections,
+        taxonomy: finalVocab.taxonomy,
+        stats: {
+          totalNotesAnalyzed: localAnalysis.stats.totalNotesAnalyzed,
+          notesNeedingTags: mergedProposals.length,
+          totalTagsProposed: mergedProposals.reduce((sum, p) => sum + p.suggestedTags.length, 0),
+          totalLinksProposed: aiConnections.length,
+          crossDomainLinksProposed: aiConnections.filter((l) => l.isCrossDomain).length,
+          canonicalTagCount: finalVocab.counts.size,
+        },
+        usedProvider: {
+          providerId: exec.providerId,
+          providerName: exec.providerName,
+          modelId: exec.modelId,
+          locality: exec.locality,
+        },
+      });
+    } catch (err: unknown) {
+      const errorObj = err as { status?: number; message?: string };
+      res.status(typeof errorObj?.status === 'number' ? errorObj.status : 500).json({
+        error: errorObj?.message || 'Auto-tag scan failed.',
+      });
+    }
+  });
+
+  app.post('/api/brain/auto-tag/apply', (req, res) => {
+    try {
+      const body = (req.body ?? {}) as {
+        tagUpdates?: Array<{ nodeId?: string; vaultRelativePath?: string; tags?: unknown[] }>;
+        linkUpdates?: Array<{
+          sourceNodeId?: string;
+          sourceVaultRelativePath?: string;
+          targetNodeId?: string;
+          targetVaultRelativePath?: string;
+        }>;
+      };
+
+      const tagUpdates = Array.isArray(body.tagUpdates) ? body.tagUpdates : [];
+      const linkUpdates = Array.isArray(body.linkUpdates) ? body.linkUpdates : [];
+
+      if (tagUpdates.length === 0 && linkUpdates.length === 0) {
+        res.status(400).json({ error: 'At least one tag update or link update is required.' });
+        return;
+      }
+
+      let updatedVaultTagsCount = 0;
+      let updatedVaultLinksCount = 0;
+
+      for (const tu of tagUpdates) {
+        if (!tu?.vaultRelativePath || !Array.isArray(tu.tags)) continue;
+        const cleanTags = Array.from(
+          new Set(tu.tags.map((t) => String(t).trim()).filter(Boolean))
+        );
+        vault.updateNoteTagsAndLinks({
+          relativePath: String(tu.vaultRelativePath),
+          tags: cleanTags,
+        });
+        updatedVaultTagsCount += 1;
+      }
+
+      for (const lu of linkUpdates) {
+        const srcId = String(lu?.sourceNodeId ?? '').trim();
+        const tgtId = String(lu?.targetNodeId ?? '').trim();
+        if (!srcId || !tgtId || srcId === tgtId) continue;
+
+        if (lu?.sourceVaultRelativePath) {
+          vault.updateNoteTagsAndLinks({
+            relativePath: String(lu.sourceVaultRelativePath),
+            addLinkIds: [tgtId],
+          });
+          updatedVaultLinksCount += 1;
+        }
+        if (lu?.targetVaultRelativePath) {
+          vault.updateNoteTagsAndLinks({
+            relativePath: String(lu.targetVaultRelativePath),
+            addLinkIds: [srcId],
+          });
+          updatedVaultLinksCount += 1;
+        }
+      }
+
+      res.json({
+        appliedTagUpdates: tagUpdates.length,
+        appliedLinkUpdates: linkUpdates.length,
+        updatedVaultTagsCount,
+        updatedVaultLinksCount,
+        status: formatVaultStatus(),
+        docs: db.listVaultDocs().map(serializeVaultDoc),
+      });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Failed to apply auto-tag updates.',
       });
     }
   });
@@ -3132,7 +3683,7 @@ export function createSecondBrainApp(
     }
   });
 
-  app.post('/api/updates/connect', (req, res) => {
+  app.post('/api/updates/connect', async (req, res) => {
     if (!assertSameOrigin(req, res)) return;
     try {
       const body = (req.body ?? {}) as {
@@ -3143,7 +3694,7 @@ export function createSecondBrainApp(
       const repoUrl = typeof body.repoUrl === 'string' ? body.repoUrl.trim() : '';
       const branch = typeof body.branch === 'string' ? body.branch.trim() : 'main';
       const remoteName = typeof body.remoteName === 'string' ? body.remoteName.trim() : 'origin';
-      const status = gitUpdater.connectRepo({ repoUrl, branch, remoteName });
+      const status = await gitUpdater.connectRepo({ repoUrl, branch, remoteName });
       res.json({ status });
     } catch (err) {
       res.status(400).json({
@@ -3152,14 +3703,14 @@ export function createSecondBrainApp(
     }
   });
 
-  app.post('/api/updates/check', (req, res) => {
+  app.post('/api/updates/check', async (req, res) => {
     if (!assertSameOrigin(req, res)) return;
     try {
       const body = (req.body ?? {}) as { branch?: unknown; remoteName?: unknown };
       const branch = typeof body.branch === 'string' && body.branch.trim() ? body.branch.trim() : undefined;
       const remoteName =
         typeof body.remoteName === 'string' && body.remoteName.trim() ? body.remoteName.trim() : 'origin';
-      const result = gitUpdater.checkForUpdates({ remoteName, branch });
+      const result = await gitUpdater.checkForUpdates({ remoteName, branch });
       res.json(result);
     } catch (err) {
       res.status(400).json({
@@ -3168,7 +3719,7 @@ export function createSecondBrainApp(
     }
   });
 
-  app.post('/api/updates/pull', (req, res) => {
+  app.post('/api/updates/pull', async (req, res) => {
     if (!assertSameOrigin(req, res)) return;
     try {
       const body = (req.body ?? {}) as {
@@ -3180,7 +3731,7 @@ export function createSecondBrainApp(
       const branch = typeof body.branch === 'string' && body.branch.trim() ? body.branch.trim() : undefined;
       const remoteName =
         typeof body.remoteName === 'string' && body.remoteName.trim() ? body.remoteName.trim() : 'origin';
-      const result = gitUpdater.pullUpdates({
+      const result = await gitUpdater.pullUpdates({
         remoteName,
         branch,
         stashLocalChanges: Boolean(body.stashLocalChanges),
@@ -3193,6 +3744,21 @@ export function createSecondBrainApp(
         error: errorObj?.message || 'Failed to pull updates from GitHub.',
       });
     }
+  });
+
+  app.post('/api/updates/restart', (req, res) => {
+    if (!assertSameOrigin(req, res)) return;
+    if (process.env.SECOND_BRAIN_AUTO_RESTART !== '1') {
+      res.status(409).json({
+        error:
+          'Automatic process restart is available when launched via launch-windows.bat. Close the server terminal and reopen launch-windows.bat.',
+      });
+      return;
+    }
+    res.json({ restarting: true });
+    setTimeout(() => {
+      process.exit(42);
+    }, 250);
   });
 
   return { app, db, vault, providers, crawler, youtube, plugins, backup, troubleshoot, gitUpdater };

@@ -45,6 +45,10 @@ import { ActionModals, ActiveModalType } from './components/ActionModals';
 import { IngestCommitItem } from './components/FileIngestModal';
 import { FolderCommitPayload } from './components/FolderConnectModal';
 import {
+  AutoTagLinkApplyItem,
+  AutoTagUpdateItem,
+} from './components/AutoTagModal';
+import {
   LiveAiChatWidget,
   type LiveChatWidgetMode,
 } from './components/LiveAiChatWidget';
@@ -63,6 +67,12 @@ import {
   applyBrainScanOrganization,
   type BrainScanMovedPath,
 } from './utils/brainScanOrganizer';
+import {
+  buildCanonicalTagVocabulary,
+  extractAutoTagsForNote,
+  findTagConnectionsForSingleNode,
+  isNoiseTag,
+} from './utils/autoTagger';
 import {
   canCreateChildSubDomain,
   enforceCleanSubDomainLinksForNodes,
@@ -1264,10 +1274,48 @@ export default function App() {
         Math.max(-290, Math.min(290, anchorY + Math.sin(angle) * radius))
       );
 
+      const vocab = buildCanonicalTagVocabulary(nextBaseNodes);
+      const signalTagsCount = payload.tags.filter((t) => !isNoiseTag(t)).length;
+      const enrichedTags =
+        signalTagsCount < 2
+          ? extractAutoTagsForNote(
+              {
+                id: newId,
+                title: payload.title,
+                domainId: resolvedDomainId,
+                summary: payload.summary,
+                content: payload.content,
+                tags: payload.tags,
+              },
+              {
+                domains: nextDomains,
+                canonicalMap: vocab.canonicalMap,
+                vocabCounts: vocab.counts,
+                maxTotalTags: 5,
+                maxNewTags: 4,
+              }
+            ).mergedTags
+          : payload.tags;
+
+      const autoMatches = findTagConnectionsForSingleNode(
+        {
+          id: newId,
+          title: payload.title,
+          domainId: resolvedDomainId,
+          summary: payload.summary,
+          content: payload.content,
+          tags: enrichedTags,
+        },
+        nextBaseNodes,
+        nextDomains,
+        2
+      ).map((m) => m.targetNodeId);
+
       const linkTargets = Array.from(
         new Set([
           ...(hub ? [hub.id] : ['you']),
           ...(payload.connectToIds ?? []),
+          ...autoMatches,
         ])
       );
 
@@ -1278,7 +1326,7 @@ export default function App() {
         kind: 'satellite',
         summary: payload.summary,
         content: payload.content,
-        tags: payload.tags,
+        tags: enrichedTags,
         x,
         y,
         links: linkTargets,
@@ -1289,7 +1337,7 @@ export default function App() {
 
       const updatedNodes = nextBaseNodes.map((n) =>
         linkTargets.includes(n.id)
-          ? { ...n, links: [...n.links, newId] }
+          ? { ...n, links: Array.from(new Set([...n.links, newId])) }
           : n
       );
 
@@ -1452,6 +1500,27 @@ export default function App() {
     return createdDomain;
   };
 
+  const handleToggleDomainScanLock = (domainId: string) => {
+    const targetDom = latestDomainsRef.current.find((d) => d.id === domainId);
+    const nextLocked = !targetDom?.scanLocked;
+    latestDomainsRef.current = latestDomainsRef.current.map((d) =>
+      d.id === domainId ? { ...d, scanLocked: nextLocked } : d
+    );
+    setBrain((prev) => ({
+      ...prev,
+      domains: prev.domains.map((d) =>
+        d.id === domainId ? { ...d, scanLocked: !d.scanLocked } : d
+      ),
+    }));
+    if (targetDom) {
+      appendActivity(
+        nextLocked ? 'Domain Scan Locked' : 'Domain Scan Unlocked',
+        `${targetDom.name} (${nextLocked ? 'protected from auto-scan' : 'eligible for Brain Scan'})`,
+        'Brain Scan'
+      );
+    }
+  };
+
   const handleBatchCreateNodes = (items: IngestCommitItem[]) => {
     if (items.length === 0) return;
     const timestamp = Date.now();
@@ -1460,6 +1529,8 @@ export default function App() {
     setBrain((prev) => {
       let currentNodes = [...prev.nodes];
       const addedNodes: BrainNode[] = [];
+
+      const batchVocab = buildCanonicalTagVocabulary(currentNodes);
 
       items.forEach((payload, index) => {
         const newId = `node-${timestamp}-${index}`;
@@ -1478,10 +1549,47 @@ export default function App() {
           Math.max(-290, Math.min(290, anchorY + Math.sin(angle) * radius))
         );
 
+        const signalTagsCount = payload.tags.filter((t) => !isNoiseTag(t)).length;
+        const enrichedTags =
+          signalTagsCount < 2
+            ? extractAutoTagsForNote(
+                {
+                  id: newId,
+                  title: payload.title,
+                  domainId: payload.domainId,
+                  summary: payload.summary,
+                  content: payload.content,
+                  tags: payload.tags,
+                },
+                {
+                  domains: prev.domains,
+                  canonicalMap: batchVocab.canonicalMap,
+                  vocabCounts: batchVocab.counts,
+                  maxTotalTags: 5,
+                  maxNewTags: 4,
+                }
+              ).mergedTags
+            : payload.tags;
+
+        const autoTagMatches = findTagConnectionsForSingleNode(
+          {
+            id: newId,
+            title: payload.title,
+            domainId: payload.domainId,
+            summary: payload.summary,
+            content: payload.content,
+            tags: enrichedTags,
+          },
+          currentNodes,
+          prev.domains,
+          2
+        ).map((m) => m.targetNodeId);
+
         const linkTargets = Array.from(
           new Set([
             ...(hub ? [hub.id] : ['you']),
             ...(payload.connectToIds ?? []),
+            ...autoTagMatches,
           ])
         );
 
@@ -1492,7 +1600,7 @@ export default function App() {
           kind: 'satellite',
           summary: payload.summary,
           content: payload.content,
-          tags: payload.tags,
+          tags: enrichedTags,
           x,
           y,
           links: linkTargets,
@@ -1504,7 +1612,9 @@ export default function App() {
         };
 
         currentNodes = currentNodes.map((n) =>
-          linkTargets.includes(n.id) ? { ...n, links: [...n.links, newId] } : n
+          linkTargets.includes(n.id)
+            ? { ...n, links: Array.from(new Set([...n.links, newId])) }
+            : n
         );
         addedNodes.push(newNode);
       });
@@ -1576,6 +1686,8 @@ export default function App() {
       let currentNodes = [...prev.nodes];
       const addedNodes: BrainNode[] = [];
 
+      const folderVocab = buildCanonicalTagVocabulary(currentNodes);
+
       items.forEach((item, index) => {
         const newId = fileIdToNodeId.get(item.fileId)!;
         const hub = currentNodes.find(
@@ -1598,11 +1710,48 @@ export default function App() {
           .map((fid) => fileIdToNodeId.get(fid))
           .filter((id): id is string => Boolean(id) && id !== newId);
 
+        const signalTagsCount = item.tags.filter((t) => !isNoiseTag(t)).length;
+        const enrichedTags =
+          signalTagsCount < 2
+            ? extractAutoTagsForNote(
+                {
+                  id: newId,
+                  title: item.title,
+                  domainId: item.domainId,
+                  summary: item.summary,
+                  content: item.content,
+                  tags: item.tags,
+                },
+                {
+                  domains: prev.domains,
+                  canonicalMap: folderVocab.canonicalMap,
+                  vocabCounts: folderVocab.counts,
+                  maxTotalTags: 6,
+                  maxNewTags: 4,
+                }
+              ).mergedTags
+            : item.tags;
+
+        const autoTagMatches = findTagConnectionsForSingleNode(
+          {
+            id: newId,
+            title: item.title,
+            domainId: item.domainId,
+            summary: item.summary,
+            content: item.content,
+            tags: enrichedTags,
+          },
+          currentNodes,
+          prev.domains,
+          2
+        ).map((m) => m.targetNodeId);
+
         const linkTargets = Array.from(
           new Set([
             ...(hub ? [hub.id] : ['you']),
             ...item.connectToIds,
             ...siblingNodeIds,
+            ...autoTagMatches,
           ])
         );
 
@@ -1613,7 +1762,7 @@ export default function App() {
           kind: 'satellite',
           summary: item.summary,
           content: item.content,
-          tags: item.tags,
+          tags: enrichedTags,
           x,
           y,
           links: linkTargets,
@@ -1634,7 +1783,7 @@ export default function App() {
         };
 
         currentNodes = currentNodes.map((n) =>
-          item.connectToIds.includes(n.id) || n.id === hub?.id
+          item.connectToIds.includes(n.id) || autoTagMatches.includes(n.id) || n.id === hub?.id
             ? { ...n, links: Array.from(new Set([...n.links, newId])) }
             : n
         );
@@ -2042,7 +2191,8 @@ export default function App() {
   const handleApplyBrainScan = async (
     clusters: BrainScanCluster[],
     createFilingRules: boolean,
-    connectionMoves: BrainScanConnectionMove[] = []
+    connectionMoves: BrainScanConnectionMove[] = [],
+    autoLockCreatedSubDomains = false
   ) => {
     const res = await fetch('/api/brain/scan/apply', {
       method: 'POST',
@@ -2076,10 +2226,89 @@ export default function App() {
         connectionMoves,
         movedPaths: movedList,
         timeLabel: getCurrentTimeLabel(),
+        autoLockCreatedSubDomains,
       })
     );
 
     await syncVaultToMap();
+  };
+
+  const handleApplyAutoTag = async (
+    tagUpdates: AutoTagUpdateItem[],
+    linkUpdates: AutoTagLinkApplyItem[]
+  ) => {
+    if (tagUpdates.length === 0 && linkUpdates.length === 0) return;
+
+    const hasVaultUpdates =
+      tagUpdates.some((t) => Boolean(t.vaultRelativePath)) ||
+      linkUpdates.some((l) => Boolean(l.sourceVaultRelativePath || l.targetVaultRelativePath));
+
+    if (hasVaultUpdates) {
+      const res = await fetch('/api/brain/auto-tag/apply', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ tagUpdates, linkUpdates }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error || 'Failed to apply auto-tag updates to vault.');
+      }
+    }
+
+    const tagsByNodeId = new Map<string, string[]>();
+    const tagsByPath = new Map<string, string[]>();
+    for (const tu of tagUpdates) {
+      tagsByNodeId.set(tu.nodeId, tu.tags);
+      if (tu.vaultRelativePath) {
+        tagsByPath.set(tu.vaultRelativePath, tu.tags);
+      }
+    }
+
+    const addedLinksByNodeId = new Map<string, Set<string>>();
+    const addEdge = (a: string, b: string) => {
+      if (!a || !b || a === b || a === 'you' || b === 'you' || a.startsWith('hub-') || b.startsWith('hub-')) {
+        return;
+      }
+      const setA = addedLinksByNodeId.get(a) ?? new Set<string>();
+      setA.add(b);
+      addedLinksByNodeId.set(a, setA);
+    };
+    for (const lu of linkUpdates) {
+      addEdge(lu.sourceNodeId, lu.targetNodeId);
+      addEdge(lu.targetNodeId, lu.sourceNodeId);
+    }
+
+    setBrain((prev) => ({
+      ...prev,
+      nodes: prev.nodes.map((n) => {
+        const nextTags =
+          tagsByNodeId.get(n.id) ??
+          (n.vaultRelativePath ? tagsByPath.get(n.vaultRelativePath) : undefined);
+        const extraLinks = addedLinksByNodeId.get(n.id);
+        if (!nextTags && !extraLinks) return n;
+        return {
+          ...n,
+          ...(nextTags ? { tags: nextTags, updatedAt: 'Just now' } : {}),
+          ...(extraLinks
+            ? { links: Array.from(new Set([...n.links, ...Array.from(extraLinks)])) }
+            : {}),
+        };
+      }),
+      activities: [
+        {
+          id: `act-autotag-${Date.now()}`,
+          time: getCurrentTimeLabel(),
+          title: 'Auto-Tagged & Linked Notes',
+          subtitle: `${tagUpdates.length} note${tagUpdates.length === 1 ? '' : 's'} tagged · ${linkUpdates.length} tag-driven connection${linkUpdates.length === 1 ? '' : 's'} added`,
+          category: 'Knowledge Graph',
+        },
+        ...prev.activities,
+      ].slice(0, 24),
+    }));
+
+    if (hasVaultUpdates) {
+      await syncVaultToMap();
+    }
   };
 
   const handleQuickAction = (
@@ -2090,6 +2319,7 @@ export default function App() {
       | 'import-file'
       | 'connect-folder'
       | 'brain-scan'
+      | 'auto-tag'
       | 'daily-review'
       | 'synthesize'
   ) => {
@@ -2119,6 +2349,9 @@ export default function App() {
         break;
       case 'brain-scan':
         setActiveModal({ type: 'brain-scan' });
+        break;
+      case 'auto-tag':
+        setActiveModal({ type: 'auto-tag' });
         break;
       case 'daily-review':
         setActiveModal({ type: 'daily-review' });
@@ -2577,6 +2810,7 @@ export default function App() {
         onCommitFolderNodes={handleCommitFolderNodes}
         onRemoveConnectedFolder={handleRemoveConnectedFolder}
         onApplyBrainScan={handleApplyBrainScan}
+        onApplyAutoTag={handleApplyAutoTag}
         onUpdateProfile={(profile: UserProfile) =>
           setBrain((prev) => ({ ...prev, profile }))
         }
@@ -2588,6 +2822,7 @@ export default function App() {
           }
         }}
         onAddDomain={handleAddDomain}
+        onToggleDomainScanLock={handleToggleDomainScanLock}
         onAddUpcomingItem={(time, title, domainId) => {
           setBrain((prev) => ({
             ...prev,

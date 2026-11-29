@@ -1,7 +1,24 @@
 import type { VaultDocRow } from './db.ts';
 import { slugifyFileName } from './vaultManager.ts';
+import { normalizeTag } from '../src/utils/autoTagger.ts';
 
 export const MAX_SUBDOMAIN_DEPTH = 5;
+export const DEFAULT_OVERCROWDED_MIN_NOTES = 5;
+
+export type BrainScanScope =
+  | 'main-only'
+  | 'overcrowded-only'
+  | 'deepen-subdomain'
+  | 'all-levels';
+
+export interface OvercrowdedSubDomainSummary {
+  domainId: string;
+  name: string;
+  depth: number;
+  parentPathLabel: string;
+  noteCount: number;
+  scanLocked: boolean;
+}
 
 export interface ScanDomainInput {
   id: string;
@@ -9,6 +26,7 @@ export interface ScanDomainInput {
   description?: string;
   parentDomainId?: string;
   isSubDomain?: boolean;
+  scanLocked?: boolean;
 }
 
 export interface ScanNodeInput {
@@ -22,6 +40,8 @@ export interface ScanNodeInput {
   links?: string[];
   vaultRelativePath?: string;
   ingestionMode?: string;
+  organizedByScanAt?: string;
+  organizedDomainId?: string;
 }
 
 export interface BrainScanNoteCandidate {
@@ -35,6 +55,8 @@ export interface BrainScanNoteCandidate {
   links: string[];
   vaultRelativePath?: string;
   source: 'graph' | 'vault' | 'both';
+  organizedByScanAt?: string;
+  organizedDomainId?: string;
 }
 
 export interface BrainScanNoteRef {
@@ -89,6 +111,10 @@ export interface BrainScanStats {
   totalNotesGrouped: number;
   proposedConnectionMoves?: number;
   unnecessaryConnectionsToClean?: number;
+  skippedLockedDomains?: number;
+  skippedSubDomains?: number;
+  skippedAlreadyOrganizedNotes?: number;
+  overcrowdedThreshold?: number;
 }
 
 const STOP_WORDS = new Set([
@@ -557,6 +583,7 @@ function buildCandidates(params: {
   mainDomains: ScanDomainInput[];
   candidatesByMain: Map<string, BrainScanNoteCandidate[]>;
   candidatesByParent: Map<string, BrainScanNoteCandidate[]>;
+  directNoteCountByDomain: Map<string, number>;
   allCandidates: BrainScanNoteCandidate[];
   totalScanned: number;
 } {
@@ -586,6 +613,8 @@ function buildCandidates(params: {
       links: Array.isArray(n.links) ? n.links.map((l) => String(l).trim()).filter(Boolean) : [],
       vaultRelativePath: n.vaultRelativePath,
       source: n.ingestionMode === 'vault-sync' ? 'vault' : 'graph',
+      organizedByScanAt: n.organizedByScanAt,
+      organizedDomainId: n.organizedDomainId,
     });
   }
 
@@ -628,14 +657,17 @@ function buildCandidates(params: {
   const allCandidates = Array.from(byKey.values());
   const candidatesByMain = new Map<string, BrainScanNoteCandidate[]>();
   const candidatesByParent = new Map<string, BrainScanNoteCandidate[]>();
+  const directNoteCountByDomain = new Map<string, number>();
 
   for (const candidate of allCandidates) {
     const dom = domainById.get(candidate.currentDomainId);
+    const parentKey = dom ? dom.id : candidate.mainDomainId;
+    directNoteCountByDomain.set(parentKey, (directNoteCountByDomain.get(parentKey) ?? 0) + 1);
+
     const depth = dom ? getDomainDepth(dom.id, domainById) : 0;
     // Allow notes in depth 0..4 domains to cluster into child sub-domains up to depth 5
     if (depth >= MAX_SUBDOMAIN_DEPTH) continue;
 
-    const parentKey = dom ? dom.id : candidate.mainDomainId;
     const byParentList = candidatesByParent.get(parentKey) ?? [];
     byParentList.push(candidate);
     candidatesByParent.set(parentKey, byParentList);
@@ -651,6 +683,7 @@ function buildCandidates(params: {
     mainDomains,
     candidatesByMain,
     candidatesByParent,
+    directNoteCountByDomain,
     allCandidates,
     totalScanned: allCandidates.length,
   };
@@ -664,8 +697,8 @@ function scoreSimilarity(
   const titleTokB = new Set(tokenize(b.title));
   const sharedTitleTokens = [...titleTokA].filter((t) => titleTokB.has(t));
 
-  const tagsA = new Set(a.tags.map((t) => t.toLowerCase()).filter((t) => !GENERIC_TAGS.has(t)));
-  const tagsB = new Set(b.tags.map((t) => t.toLowerCase()).filter((t) => !GENERIC_TAGS.has(t)));
+  const tagsA = new Set(a.tags.map((t) => normalizeTag(String(t))).filter((t) => t && !GENERIC_TAGS.has(t)));
+  const tagsB = new Set(b.tags.map((t) => normalizeTag(String(t))).filter((t) => t && !GENERIC_TAGS.has(t)));
   const sharedTags = [...tagsA].filter((t) => tagsB.has(t));
 
   const bodyTokA = new Set(tokenize(`${a.title} ${a.summary} ${a.bodyText.slice(0, 500)}`));
@@ -768,38 +801,130 @@ export function runLocalBrainScan(params: {
   domains: ScanDomainInput[];
   clientNodes: ScanNodeInput[];
   vaultDocs: VaultDocRow[];
+  scanScope?: BrainScanScope;
+  targetSubDomainId?: string;
+  overcrowdedMinNotes?: number;
 }): {
   clusters: BrainScanCluster[];
   connectionMoves: BrainScanConnectionMove[];
+  appliedScope: BrainScanScope;
+  overcrowdedSubDomains: OvercrowdedSubDomainSummary[];
   stats: BrainScanStats;
   candidatesByMain: Map<string, BrainScanNoteCandidate[]>;
   candidatesByParent: Map<string, BrainScanNoteCandidate[]>;
+  eligibleParentDomains: ScanDomainInput[];
   allCandidates: BrainScanNoteCandidate[];
 } {
-  const { mainDomains, candidatesByMain, candidatesByParent, allCandidates, totalScanned } =
-    buildCandidates(params);
+  const rawScope = params.scanScope;
+  const appliedScope: BrainScanScope =
+    rawScope === 'overcrowded-only' ||
+    rawScope === 'deepen-subdomain' ||
+    rawScope === 'all-levels'
+      ? rawScope
+      : 'main-only';
+  const targetSubDomainId =
+    typeof params.targetSubDomainId === 'string' ? params.targetSubDomainId.trim() : '';
+  const rawMinNotes = Number(params.overcrowdedMinNotes);
+  const overcrowdedThreshold = Number.isFinite(rawMinNotes)
+    ? Math.max(3, Math.min(25, Math.round(rawMinNotes)))
+    : DEFAULT_OVERCROWDED_MIN_NOTES;
+
+  const {
+    mainDomains,
+    candidatesByMain,
+    candidatesByParent,
+    directNoteCountByDomain,
+    allCandidates,
+    totalScanned,
+  } = buildCandidates(params);
   const index = buildGraphStructuralIndex(params.domains, params.clientNodes);
   const domainById = new Map(params.domains.map((d) => [d.id, d]));
-  const existingSubTitles = new Set(
-    params.domains
-      .filter((d) => d.parentDomainId || d.isSubDomain)
-      .map((d) => `${d.parentDomainId || ''}::${d.name.toLowerCase()}`)
+
+  const overcrowdedSubDomains: OvercrowdedSubDomainSummary[] = [];
+  for (const d of params.domains) {
+    const depth = getDomainDepth(d.id, domainById);
+    if (depth < 1 || depth >= MAX_SUBDOMAIN_DEPTH) continue;
+    const noteCount = directNoteCountByDomain.get(d.id) ?? 0;
+    if (noteCount >= overcrowdedThreshold) {
+      overcrowdedSubDomains.push({
+        domainId: d.id,
+        name: d.name,
+        depth,
+        parentPathLabel: getDomainPathLabel(d.id, domainById),
+        noteCount,
+        scanLocked: Boolean(d.scanLocked),
+      });
+    }
+  }
+  overcrowdedSubDomains.sort(
+    (a, b) => b.noteCount - a.noteCount || a.depth - b.depth || a.name.localeCompare(b.name)
   );
+
+  let skippedLockedDomains = 0;
+  let skippedSubDomains = 0;
+  let skippedAlreadyOrganizedNotes = 0;
+
+  const eligibleParentDomains: ScanDomainInput[] = [];
+  if (appliedScope === 'deepen-subdomain') {
+    const targetDom = targetSubDomainId ? domainById.get(targetSubDomainId) : undefined;
+    if (targetDom) {
+      const targetDepth = getDomainDepth(targetDom.id, domainById);
+      if (targetDom.scanLocked) {
+        skippedLockedDomains += 1;
+      } else if (targetDepth < MAX_SUBDOMAIN_DEPTH) {
+        eligibleParentDomains.push(targetDom);
+      }
+    }
+  } else {
+    for (const d of params.domains) {
+      const depth = getDomainDepth(d.id, domainById);
+      if (depth >= MAX_SUBDOMAIN_DEPTH) continue;
+      if (d.scanLocked) {
+        skippedLockedDomains += 1;
+        continue;
+      }
+      if (appliedScope === 'main-only') {
+        if (depth > 0) {
+          skippedSubDomains += 1;
+          continue;
+        }
+        eligibleParentDomains.push(d);
+      } else if (appliedScope === 'overcrowded-only') {
+        const directCount = directNoteCountByDomain.get(d.id) ?? 0;
+        if (depth === 0 || directCount >= overcrowdedThreshold) {
+          eligibleParentDomains.push(d);
+        } else {
+          skippedSubDomains += 1;
+        }
+      } else {
+        eligibleParentDomains.push(d);
+      }
+    }
+  }
 
   const clusters: BrainScanCluster[] = [];
+  const connectionMoves: BrainScanConnectionMove[] = [];
   const clusteredNoteIds = new Set<string>();
 
-  const eligibleParentDomains = params.domains.filter(
-    (d) => getDomainDepth(d.id, domainById) < MAX_SUBDOMAIN_DEPTH
-  );
-
   for (const parentDomain of eligibleParentDomains) {
-    const notes = candidatesByParent.get(parentDomain.id) ?? [];
-    if (notes.length < 2) continue;
-
+    const rawNotes = candidatesByParent.get(parentDomain.id) ?? [];
     const parentDepth = getDomainDepth(parentDomain.id, domainById);
     const childDepth = parentDepth + 1;
     if (childDepth > MAX_SUBDOMAIN_DEPTH) continue;
+
+    // On routine/main-level scans, skip notes already marked as organized inside their current domain
+    const notes =
+      parentDepth === 0 && appliedScope !== 'all-levels' && appliedScope !== 'deepen-subdomain'
+        ? rawNotes.filter((n) => {
+            if (n.organizedByScanAt && n.organizedDomainId === n.currentDomainId) {
+              skippedAlreadyOrganizedNotes += 1;
+              return false;
+            }
+            return true;
+          })
+        : rawNotes;
+
+    if (notes.length < 2) continue;
 
     // Build adjacency list for similar notes within this domain/sub-domain
     const adj = new Map<number, Array<{ neighbor: number; reason: string }>>();
@@ -840,9 +965,31 @@ export function runLocalBrainScan(params: {
       if (componentIdx.length < 2) continue;
 
       const groupNotes = componentIdx.map((idx) => notes[idx]);
-      let subDomainTitle = derivePrimaryClusterTitle(groupNotes, parentDomain.name);
-      if (existingSubTitles.has(`${parentDomain.id}::${subDomainTitle.toLowerCase()}`)) {
-        subDomainTitle = toTitleCase(subDomainTitle);
+      const subDomainTitle = derivePrimaryClusterTitle(groupNotes, parentDomain.name);
+
+      // Anti-duplicate guard: if a child sub-domain with this name already exists, route into it instead of spawning a duplicate
+      const existingChild = params.domains.find(
+        (d) =>
+          d.parentDomainId === parentDomain.id &&
+          d.name.trim().toLowerCase() === subDomainTitle.trim().toLowerCase()
+      );
+      if (existingChild) {
+        if (!existingChild.scanLocked) {
+          for (const n of groupNotes) {
+            clusteredNoteIds.add(n.nodeId);
+            const routeMove = buildConnectionMoveRecommendation({
+              candidate: n,
+              targetDomain: existingChild,
+              domains: params.domains,
+              index,
+              rationale: `Matches existing Sub-Domain "${existingChild.name}"; routing directly there prevents duplicate sub-domains.`,
+            });
+            if (routeMove) {
+              connectionMoves.push(routeMove);
+            }
+          }
+        }
+        continue;
       }
 
       const subSlug = slugifyId(subDomainTitle);
@@ -898,108 +1045,121 @@ export function runLocalBrainScan(params: {
     }
   }
 
-  // Evaluate Domain fit & unnecessary structural links across notes
-  const connectionMoves: BrainScanConnectionMove[] = [];
+  // Evaluate Domain fit & unnecessary structural links across notes (skipped in targeted deepen mode so deepen stays focused)
+  if (appliedScope !== 'deepen-subdomain') {
+    for (const candidate of allCandidates) {
+      if (clusteredNoteIds.has(candidate.nodeId)) continue;
 
-  for (const candidate of allCandidates) {
-    if (clusteredNoteIds.has(candidate.nodeId)) continue;
+      const currentDom = domainById.get(candidate.currentDomainId);
+      if (currentDom?.scanLocked) continue;
 
-    const currentDom = domainById.get(candidate.currentDomainId);
-    const currentScore = currentDom ? scoreNoteAgainstDomain(candidate, currentDom, index) : 0;
+      const isCurrentSubDomain = Boolean(
+        currentDom && getDomainDepth(currentDom.id, domainById) > 0
+      );
+      const isAlreadyOrganizedHere = Boolean(
+        candidate.organizedByScanAt &&
+          candidate.organizedDomainId === candidate.currentDomainId &&
+          appliedScope !== 'all-levels'
+      );
 
-    let bestDom: ScanDomainInput | null = null;
-    let bestScore = currentScore;
+      if (!isCurrentSubDomain && !isAlreadyOrganizedHere) {
+        const currentScore = currentDom ? scoreNoteAgainstDomain(candidate, currentDom, index) : 0;
 
-    for (const dom of params.domains) {
-      if (dom.id === candidate.currentDomainId) continue;
-      const s = scoreNoteAgainstDomain(candidate, dom, index);
-      if (s > bestScore) {
-        bestScore = s;
-        bestDom = dom;
+        let bestDom: ScanDomainInput | null = null;
+        let bestScore = currentScore;
+
+        for (const dom of params.domains) {
+          if (dom.id === candidate.currentDomainId || dom.scanLocked) continue;
+          const s = scoreNoteAgainstDomain(candidate, dom, index);
+          if (s > bestScore) {
+            bestScore = s;
+            bestDom = dom;
+          }
+        }
+
+        const isInboxOrUnassigned =
+          !currentDom || candidate.currentDomainId === 'ideas' || candidate.currentDomainId === 'inbox';
+        const strongCrossDomainFit = Boolean(
+          bestDom &&
+            ((isInboxOrUnassigned && bestScore >= 1.4 && bestScore > currentScore + 0.7) ||
+              (currentScore === 0 && bestScore >= 2.1) ||
+              (bestScore >= 2.6 && bestScore >= currentScore + 1.8))
+        );
+
+        if (strongCrossDomainFit && bestDom) {
+          const move = buildConnectionMoveRecommendation({
+            candidate,
+            targetDomain: bestDom,
+            domains: params.domains,
+            index,
+            rationale: `Content & tags align strongly with "${bestDom.name}"; moving connections from "${currentDom?.name || candidate.currentDomainId}" removes unnecessary links.`,
+          });
+          if (move) {
+            connectionMoves.push(move);
+            continue;
+          }
+        }
+      }
+
+      // If staying in current domain, check for unnecessary connections ('you', mismatched domain hub, parent hub when in sub-domain)
+      if (currentDom) {
+        const move = buildConnectionMoveRecommendation({
+          candidate,
+          targetDomain: currentDom,
+          domains: params.domains,
+          index,
+          rationale: `Note belongs under "${currentDom.name}"; pruning unnecessary hub/core links keeps only its "${currentDom.name}" connection.`,
+        });
+        if (move && move.removeLinkIds.length > 0) {
+          connectionMoves.push(move);
+        }
       }
     }
 
-    const isInboxOrUnassigned =
-      !currentDom || candidate.currentDomainId === 'ideas' || candidate.currentDomainId === 'inbox';
-    const strongCrossDomainFit = Boolean(
-      bestDom &&
-        ((isInboxOrUnassigned && bestScore >= 1.4 && bestScore > currentScore + 0.7) ||
-          (currentScore === 0 && bestScore >= 2.1) ||
-          (bestScore >= 2.6 && bestScore >= currentScore + 1.8))
-    );
+    // Also check Sub-Domain hubs (L1..L5) for unnecessary direct links to 'you', ancestor hubs, or unrelated hubs
+    for (const n of params.clientNodes) {
+      if (n.kind !== 'hub') continue;
+      const dom = domainById.get(n.domainId);
+      if (!dom?.parentDomainId || dom.scanLocked) continue;
+      const parentDom = domainById.get(dom.parentDomainId);
+      const parentHub = parentDom ? index.hubByDomainId.get(parentDom.id) : undefined;
+      if (!parentDom || !parentHub) continue;
 
-    if (strongCrossDomainFit && bestDom) {
-      const move = buildConnectionMoveRecommendation({
-        candidate,
-        targetDomain: bestDom,
-        domains: params.domains,
-        index,
-        rationale: `Content & tags align strongly with "${bestDom.name}"; moving connections from "${currentDom?.name || candidate.currentDomainId}" removes unnecessary links.`,
-      });
-      if (move) {
-        connectionMoves.push(move);
-        continue;
+      const directChildHubIds = new Set(
+        params.domains
+          .filter((d) => d.parentDomainId === dom.id)
+          .map((d) => index.hubByDomainId.get(d.id)?.id ?? `hub-${d.id}`)
+      );
+
+      const touching = collectTouchingStructuralLinks(n.id, n.links ?? [], index);
+      const unnecessary = touching.filter(
+        (id) => id !== n.id && id !== parentHub.id && !directChildHubIds.has(id)
+      );
+      const parentLinked =
+        (Array.isArray(n.links) && n.links.includes(parentHub.id)) ||
+        (index.hubToNodes.get(parentHub.id)?.has(n.id) ?? false);
+
+      if (unnecessary.length > 0 || !parentLinked) {
+        connectionMoves.push({
+          moveId: `move-hub-${n.id}`,
+          nodeId: n.id,
+          title: n.title,
+          fromDomainId: dom.id,
+          fromDomainName: dom.name,
+          toDomainId: dom.id,
+          toDomainName: dom.name,
+          targetHubId: parentHub.id,
+          targetVaultFolder: resolveVaultFolderForDomain(dom, params.domains),
+          removeLinkIds: unnecessary,
+          removeLinkLabels: unnecessary.map((id) =>
+            formatStructuralNodeLabel(id, index, params.domains)
+          ),
+          addLinkIds: parentLinked ? [] : [parentHub.id],
+          addLinkLabels: parentLinked ? [] : [`${parentDom.name} Hub`],
+          rationale: `Sub-Domain hub should connect upward only through "${parentDom.name}" rather than directly to YOU (Core) or unrelated hubs.`,
+          source: 'graph',
+        });
       }
-    }
-
-    // If staying in current domain, check for unnecessary connections ('you', mismatched domain hub, parent hub when in sub-domain)
-    if (currentDom) {
-      const move = buildConnectionMoveRecommendation({
-        candidate,
-        targetDomain: currentDom,
-        domains: params.domains,
-        index,
-        rationale: `Note belongs under "${currentDom.name}"; pruning unnecessary hub/core links keeps only its "${currentDom.name}" connection.`,
-      });
-      if (move && move.removeLinkIds.length > 0) {
-        connectionMoves.push(move);
-      }
-    }
-  }
-
-  // Also check Sub-Domain hubs (L1..L5) for unnecessary direct links to 'you', ancestor hubs, or unrelated hubs
-  for (const n of params.clientNodes) {
-    if (n.kind !== 'hub') continue;
-    const dom = domainById.get(n.domainId);
-    if (!dom?.parentDomainId) continue;
-    const parentDom = domainById.get(dom.parentDomainId);
-    const parentHub = parentDom ? index.hubByDomainId.get(parentDom.id) : undefined;
-    if (!parentDom || !parentHub) continue;
-
-    const directChildHubIds = new Set(
-      params.domains
-        .filter((d) => d.parentDomainId === dom.id)
-        .map((d) => index.hubByDomainId.get(d.id)?.id ?? `hub-${d.id}`)
-    );
-
-    const touching = collectTouchingStructuralLinks(n.id, n.links ?? [], index);
-    const unnecessary = touching.filter(
-      (id) => id !== n.id && id !== parentHub.id && !directChildHubIds.has(id)
-    );
-    const parentLinked =
-      (Array.isArray(n.links) && n.links.includes(parentHub.id)) ||
-      (index.hubToNodes.get(parentHub.id)?.has(n.id) ?? false);
-
-    if (unnecessary.length > 0 || !parentLinked) {
-      connectionMoves.push({
-        moveId: `move-hub-${n.id}`,
-        nodeId: n.id,
-        title: n.title,
-        fromDomainId: dom.id,
-        fromDomainName: dom.name,
-        toDomainId: dom.id,
-        toDomainName: dom.name,
-        targetHubId: parentHub.id,
-        targetVaultFolder: resolveVaultFolderForDomain(dom, params.domains),
-        removeLinkIds: unnecessary,
-        removeLinkLabels: unnecessary.map((id) =>
-          formatStructuralNodeLabel(id, index, params.domains)
-        ),
-        addLinkIds: parentLinked ? [] : [parentHub.id],
-        addLinkLabels: parentLinked ? [] : [`${parentDom.name} Hub`],
-        rationale: `Sub-Domain hub should connect upward only through "${parentDom.name}" rather than directly to YOU (Core) or unrelated hubs.`,
-        source: 'graph',
-      });
     }
   }
 
@@ -1010,8 +1170,11 @@ export function runLocalBrainScan(params: {
   return {
     clusters,
     connectionMoves,
+    appliedScope,
+    overcrowdedSubDomains,
     candidatesByMain,
     candidatesByParent,
+    eligibleParentDomains,
     allCandidates,
     stats: {
       totalNotesScanned: totalScanned,
@@ -1020,6 +1183,10 @@ export function runLocalBrainScan(params: {
       totalNotesGrouped: clusters.reduce((sum, c) => sum + c.notes.length, 0),
       proposedConnectionMoves: connectionMoves.length,
       unnecessaryConnectionsToClean,
+      skippedLockedDomains,
+      skippedSubDomains,
+      skippedAlreadyOrganizedNotes,
+      overcrowdedThreshold,
     },
   };
 }
