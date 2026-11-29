@@ -294,6 +294,8 @@ export const LiveAiChatWidget: React.FC<LiveAiChatWidgetProps> = ({
     [providers, activeBackendTarget.providerId]
   );
 
+  const [rescanningLocal, setRescanningLocal] = useState(false);
+
   const groupedModels = useMemo(() => {
     const q = modelSearch.trim().toLowerCase();
     return providers
@@ -304,6 +306,8 @@ export const LiveAiChatWidget: React.FC<LiveAiChatWidgetProps> = ({
             !q ||
             m.id.toLowerCase().includes(q) ||
             m.label.toLowerCase().includes(q) ||
+            (m.runtimeName && m.runtimeName.toLowerCase().includes(q)) ||
+            (m.notes && m.notes.toLowerCase().includes(q)) ||
             p.name.toLowerCase().includes(q)
         ),
       }))
@@ -319,10 +323,31 @@ export const LiveAiChatWidget: React.FC<LiveAiChatWidgetProps> = ({
     onSelectBackendEngine(
       model.providerId,
       model.id,
-      model.providerId === 'custom' ? activeBackendTarget.customBaseUrl : undefined
+      model.providerId === 'custom' ? model.baseUrl || activeBackendTarget.customBaseUrl : undefined
     );
     setDropdownOpen(false);
     setErrorBanner(null);
+  };
+
+  const handleRescanLocal = async () => {
+    if (rescanningLocal) return;
+    setRescanningLocal(true);
+    try {
+      const res = await fetch('/api/providers/rescan-local', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({}),
+      });
+      if (!res.ok) return;
+      const data = (await res.json()) as { providers?: ProviderStatusItem[] };
+      if (data.providers) {
+        setProviders(data.providers);
+      }
+    } catch {
+      // Ignore transient offline probe error
+    } finally {
+      setRescanningLocal(false);
+    }
   };
 
   const handleToggleInspectSource = async (proposal: TroubleshootProposalItem) => {
@@ -1136,23 +1161,35 @@ export const LiveAiChatWidget: React.FC<LiveAiChatWidgetProps> = ({
           </button>
 
           {dropdownOpen && (
-            <div className="absolute left-0 top-9 z-50 w-80 max-h-80 flex flex-col rounded-lg border border-cyan-400/50 bg-[#040d1d] shadow-2xl overflow-hidden">
+            <div className="absolute left-0 top-9 z-50 w-96 max-h-80 flex flex-col rounded-lg border border-cyan-400/50 bg-[#040d1d] shadow-2xl overflow-hidden">
               <div className="p-2 border-b border-cyan-500/20 flex items-center gap-2 bg-[#061224]">
                 <Search className="w-3.5 h-3.5 text-cyan-300 shrink-0" />
                 <input
                   type="text"
                   value={modelSearch}
                   onChange={(e) => setModelSearch(e.target.value)}
-                  placeholder="Switch active AI or model..."
+                  placeholder="Switch active AI or local model..."
                   className="w-full bg-transparent text-xs text-white placeholder-slate-400 focus:outline-none"
                   autoFocus
                 />
+                <button
+                  type="button"
+                  onClick={() => void handleRescanLocal()}
+                  disabled={rescanningLocal}
+                  title="Rescan machine for installed & running local models"
+                  className="inline-flex items-center gap-1 px-2 py-1 rounded border border-cyan-500/35 bg-[#040c1a] hover:border-cyan-300 text-[10px] font-medium text-cyan-200 cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-50"
+                >
+                  <RefreshCw className={`w-3 h-3 ${rescanningLocal ? 'animate-spin' : ''}`} />
+                  <span>{rescanningLocal ? 'Scanning...' : 'Rescan'}</span>
+                </button>
               </div>
               <div className="overflow-y-auto p-1.5 space-y-2">
                 {groupedModels.map(({ provider, models }) => (
                   <div key={provider.id} className="space-y-1">
                     <div className="px-2 py-1 flex items-center justify-between text-[10px] font-semibold uppercase tracking-wider text-slate-400 bg-[#07152b] rounded">
-                      <span>{provider.name}</span>
+                      <span>
+                        {provider.id === 'custom' ? 'Local Runtimes & Disk Models' : provider.name}
+                      </span>
                       <span className="font-mono text-[9px]">
                         {provider.verified
                           ? 'Verified'
@@ -1165,10 +1202,14 @@ export const LiveAiChatWidget: React.FC<LiveAiChatWidgetProps> = ({
                       const isSel =
                         activeBackendTarget.canExecuteViaBackend &&
                         m.providerId === activeBackendTarget.providerId &&
-                        m.id === activeBackendTarget.modelId;
+                        m.id === activeBackendTarget.modelId &&
+                        (!m.baseUrl ||
+                          m.providerId !== 'custom' ||
+                          !activeBackendTarget.customBaseUrl ||
+                          m.baseUrl === activeBackendTarget.customBaseUrl);
                       return (
                         <button
-                          key={`${m.providerId}-${m.id}`}
+                          key={`${m.providerId}-${m.baseUrl || 'default'}-${m.id}`}
                           type="button"
                           onClick={() => handleSelectModel(m)}
                           className={`w-full text-left px-2 py-1.5 rounded text-xs flex items-center justify-between gap-2 cursor-pointer ${
@@ -1178,7 +1219,12 @@ export const LiveAiChatWidget: React.FC<LiveAiChatWidgetProps> = ({
                           }`}
                         >
                           <span className="truncate font-mono">{m.label}</span>
-                          {isSel && <Check className="w-3 h-3 text-cyan-300 shrink-0" />}
+                          <span className="flex items-center gap-1.5 shrink-0">
+                            {m.notes && (
+                              <span className="text-[10px] font-mono text-slate-400">{m.notes}</span>
+                            )}
+                            {isSel && <Check className="w-3 h-3 text-cyan-300 shrink-0" />}
+                          </span>
                         </button>
                       );
                     })}

@@ -7,6 +7,7 @@ import {
   Search,
   Send,
   Crosshair,
+  RefreshCw,
   SlidersHorizontal,
   Sparkles,
   Loader2,
@@ -48,6 +49,7 @@ interface TopHeaderProps {
   ) => void;
   onSelectProvider?: (providerId: string) => void;
   onOpenAiRouter?: () => void;
+  onRescanLocalModels?: () => Promise<void> | void;
 }
 
 export const TopHeader: React.FC<TopHeaderProps> = ({
@@ -71,6 +73,7 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
   onSelectBackendEngine,
   onSelectProvider,
   onOpenAiRouter,
+  onRescanLocalModels,
 }) => {
   const [now, setNow] = useState(() => new Date());
   const [editingMotto, setEditingMotto] = useState(false);
@@ -78,6 +81,7 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
   const [dropdownOpen, setDropdownOpen] = useState(false);
   const [aiDropdownOpen, setAiDropdownOpen] = useState(false);
   const [aiFilter, setAiFilter] = useState('');
+  const [rescanningLocal, setRescanningLocal] = useState(false);
   const searchWrapRef = useRef<HTMLDivElement>(null);
   const aiDropdownRef = useRef<HTMLDivElement>(null);
 
@@ -146,10 +150,15 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
       : activeBackendId === 'ollama' || activeBackendId === 'custom'
     : activeProvider?.category === 'local';
 
+  const matchedActiveModel = activeBackendStatus?.models.find(
+    (m) => m.id === activeBackendTarget?.modelId
+  );
   const primaryAiLabel = activeBackendTarget?.canExecuteViaBackend
     ? activeBackendId === 'ollama'
       ? 'Local AI'
-      : activeBackendStatus?.name || activeProvider?.name || activeBackendId
+      : activeBackendId === 'custom'
+        ? matchedActiveModel?.runtimeName || 'Local AI'
+        : activeBackendStatus?.name || activeProvider?.name || activeBackendId
     : activeProvider?.name || 'Local AI';
 
   const secondaryAiLabel = activeBackendTarget?.canExecuteViaBackend
@@ -166,6 +175,8 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
             !q ||
             m.label.toLowerCase().includes(q) ||
             m.id.toLowerCase().includes(q) ||
+            (m.runtimeName && m.runtimeName.toLowerCase().includes(q)) ||
+            (m.notes && m.notes.toLowerCase().includes(q)) ||
             st.name.toLowerCase().includes(q)
         ),
       }))
@@ -183,9 +194,19 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
   }, [aiProviders, aiFilter]);
 
   const handlePickBackendModel = (model: ProviderModelOption) => {
-    onSelectBackendEngine?.(model.providerId, model.id);
+    onSelectBackendEngine?.(model.providerId, model.id, model.baseUrl);
     setAiDropdownOpen(false);
     setAiFilter('');
+  };
+
+  const handleRescanClick = async () => {
+    if (!onRescanLocalModels || rescanningLocal) return;
+    setRescanningLocal(true);
+    try {
+      await onRescanLocalModels();
+    } finally {
+      setRescanningLocal(false);
+    }
   };
 
   return (
@@ -235,17 +256,29 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
           </button>
 
           {aiDropdownOpen && (
-            <div className="absolute left-0 top-12 z-50 w-80 max-h-[26rem] flex flex-col rounded-lg border border-cyan-400/50 bg-[#040d1d] shadow-[0_18px_48px_rgba(0,0,0,0.92)] overflow-hidden">
+            <div className="absolute left-0 top-12 z-50 w-96 max-h-[26rem] flex flex-col rounded-lg border border-cyan-400/50 bg-[#040d1d] shadow-[0_18px_48px_rgba(0,0,0,0.92)] overflow-hidden">
               <div className="p-2 border-b border-cyan-500/20 flex items-center gap-2 bg-[#061224]">
                 <Search className="w-3.5 h-3.5 text-cyan-300 shrink-0" />
                 <input
                   type="text"
                   value={aiFilter}
                   onChange={(e) => setAiFilter(e.target.value)}
-                  placeholder="Filter AI engines or models..."
+                  placeholder="Filter AI engines or local models..."
                   className="w-full bg-transparent text-xs text-white placeholder:text-slate-400 focus:outline-none"
                   autoFocus
                 />
+                {onRescanLocalModels && (
+                  <button
+                    type="button"
+                    onClick={() => void handleRescanClick()}
+                    disabled={rescanningLocal}
+                    title="Rescan machine for installed & running local models"
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded border border-cyan-500/35 bg-[#040c1a] hover:border-cyan-300 text-[10px] font-medium text-cyan-200 cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-50"
+                  >
+                    <RefreshCw className={`w-3 h-3 ${rescanningLocal ? 'animate-spin' : ''}`} />
+                    <span>{rescanningLocal ? 'Scanning...' : 'Rescan'}</span>
+                  </button>
+                )}
               </div>
 
               <div className="overflow-y-auto p-1.5 space-y-2">
@@ -260,7 +293,11 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
                             <Globe className="w-3 h-3 text-amber-300" />
                           )}
                           <span>
-                            {provider.id === 'ollama' ? 'Local AI (Ollama)' : provider.name}
+                            {provider.id === 'ollama'
+                              ? 'Local AI (Ollama)'
+                              : provider.id === 'custom'
+                                ? 'Local Runtimes & Disk Models'
+                                : provider.name}
                           </span>
                         </span>
                         <span className="font-mono text-[9px]">
@@ -277,10 +314,17 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
                         const isSelected =
                           activeBackendTarget?.canExecuteViaBackend &&
                           m.providerId === activeBackendTarget.providerId &&
-                          m.id === activeBackendTarget.modelId;
+                          m.id === activeBackendTarget.modelId &&
+                          (!m.baseUrl ||
+                            m.providerId !== 'custom' ||
+                            !activeBackendTarget.customBaseUrl ||
+                            m.baseUrl === activeBackendTarget.customBaseUrl);
+                        const statusLabel =
+                          m.notes ||
+                          (m.installedOnDisk ? 'Disk' : m.detected ? 'Detected' : 'Default');
                         return (
                           <button
-                            key={`${m.providerId}-${m.id}`}
+                            key={`${m.providerId}-${m.baseUrl || 'default'}-${m.id}`}
                             type="button"
                             onClick={() => handlePickBackendModel(m)}
                             className={`w-full text-left px-2.5 py-1.5 rounded text-xs flex items-center justify-between gap-2 transition-colors cursor-pointer ${
@@ -290,8 +334,16 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
                             }`}
                           >
                             <span className="truncate font-mono">{m.label}</span>
-                            <span className="text-[10px] text-slate-400 shrink-0">
-                              {m.detected ? 'Detected' : 'Default'}
+                            <span
+                              className={`text-[10px] font-mono shrink-0 ${
+                                m.installedOnDisk
+                                  ? 'text-amber-300/90'
+                                  : m.detected
+                                    ? 'text-emerald-300/90'
+                                    : 'text-slate-400'
+                              }`}
+                            >
+                              {statusLabel}
                             </span>
                           </button>
                         );

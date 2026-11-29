@@ -3623,6 +3623,272 @@ describe('Second Brain OS — Local-First Acceptance Suite', () => {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
+
+  test('28. Machine-wide local model auto-discovery detects running local servers, Ollama manifests, GGUF shards, and HF cache while enforcing symlink & metadata SSRF guards', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sb-local-discovery-'));
+    const dataDir = path.join(tmpDir, 'data');
+    const ollamaDir = path.join(tmpDir, 'ollama-models');
+    const ggufDir = path.join(tmpDir, 'gguf-models');
+    const outsideDir = path.join(tmpDir, 'outside-secret');
+    const hfDir = path.join(tmpDir, 'hf-cache');
+
+    fs.mkdirSync(dataDir, { recursive: true });
+    fs.mkdirSync(path.join(ollamaDir, 'manifests', 'registry.ollama.ai', 'library', 'deepseek-r1'), {
+      recursive: true,
+    });
+    fs.mkdirSync(path.join(ollamaDir, 'manifests', 'registry.ollama.ai', 'library', 'llama3.2'), {
+      recursive: true,
+    });
+    fs.mkdirSync(ggufDir, { recursive: true });
+    fs.mkdirSync(outsideDir, { recursive: true });
+    fs.mkdirSync(
+      path.join(hfDir, 'hub', 'models--meta-llama--Llama-3.2-3B-Instruct', 'snapshots', 'rev1'),
+      { recursive: true }
+    );
+
+    // Ollama manifest JSONs
+    fs.writeFileSync(
+      path.join(ollamaDir, 'manifests', 'registry.ollama.ai', 'library', 'deepseek-r1', '7b'),
+      JSON.stringify({
+        config: { size: 1024 },
+        layers: [{ size: 2_500_000_000 }],
+      }),
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(ollamaDir, 'manifests', 'registry.ollama.ai', 'library', 'llama3.2', '3b'),
+      JSON.stringify({
+        config: { size: 512 },
+        layers: [{ size: 1_800_000_000 }],
+      }),
+      'utf8'
+    );
+
+    // GGUF files + multi-part shard + mmproj projector (ignored) + symlink outside root (ignored)
+    fs.writeFileSync(path.join(ggufDir, 'mistral-7b-q4_k_m.gguf'), Buffer.alloc(2048));
+    fs.writeFileSync(path.join(ggufDir, 'mixtral-8x7b-00001-of-00002.gguf'), Buffer.alloc(1024));
+    fs.writeFileSync(path.join(ggufDir, 'mixtral-8x7b-00002-of-00002.gguf'), Buffer.alloc(1024));
+    fs.writeFileSync(path.join(ggufDir, 'mmproj-model-f16.gguf'), Buffer.alloc(512));
+    fs.writeFileSync(path.join(outsideDir, 'escaped-secret.gguf'), Buffer.alloc(512));
+    try {
+      fs.symlinkSync(
+        path.join(outsideDir, 'escaped-secret.gguf'),
+        path.join(ggufDir, 'escaped-secret.gguf')
+      );
+    } catch {
+      // Skip symlink creation if host OS restricts unprivileged symlinks
+    }
+
+    // HuggingFace snapshot entry
+    fs.writeFileSync(
+      path.join(
+        hfDir,
+        'hub',
+        'models--meta-llama--Llama-3.2-3B-Instruct',
+        'snapshots',
+        'rev1',
+        'config.json'
+      ),
+      JSON.stringify({ architectures: ['LlamaForCausalLM'] }),
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(
+        hfDir,
+        'hub',
+        'models--meta-llama--Llama-3.2-3B-Instruct',
+        'snapshots',
+        'rev1',
+        'model.safetensors'
+      ),
+      Buffer.alloc(4096)
+    );
+
+    // Mock local OpenAI-compatible runtime server on ephemeral loopback port
+    let chatHitModel = '';
+    const mockLocalRuntime = http.createServer((req, res) => {
+      if (req.url === '/v1/models' && req.method === 'GET') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            data: [
+              { id: 'qwen2.5-coder-7b-instruct' },
+              { id: 'phi-4-mini' },
+            ],
+          })
+        );
+        return;
+      }
+      if (req.url === '/v1/chat/completions' && req.method === 'POST') {
+        let raw = '';
+        req.on('data', (c) => {
+          raw += c;
+        });
+        req.on('end', () => {
+          try {
+            const parsed = JSON.parse(raw) as { model?: string };
+            chatHitModel = parsed.model || '';
+          } catch {
+            // ignore
+          }
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(
+            JSON.stringify({
+              choices: [
+                {
+                  message: {
+                    content: 'Local discovered model response verified.',
+                  },
+                },
+              ],
+            })
+          );
+        });
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+    await new Promise<void>((resolve) => mockLocalRuntime.listen(0, '127.0.0.1', () => resolve()));
+    const runtimeAddr = mockLocalRuntime.address();
+    assert(runtimeAddr && typeof runtimeAddr !== 'string');
+    const mockRuntimeBaseUrl = `http://127.0.0.1:${runtimeAddr.port}/v1`;
+
+    const prevOllamaModels = process.env.OLLAMA_MODELS;
+    const prevLocalModelsDir = process.env.LOCAL_MODELS_DIR;
+    const prevHfHome = process.env.HF_HOME;
+    const prevOllamaBase = process.env.OLLAMA_BASE_URL;
+
+    process.env.OLLAMA_MODELS = ollamaDir;
+    process.env.LOCAL_MODELS_DIR = ggufDir;
+    process.env.HF_HOME = hfDir;
+    // Point Ollama base URL to an unused loopback port so disk manifest fallback is deterministically exercised
+    process.env.OLLAMA_BASE_URL = 'http://127.0.0.1:19998';
+
+    const services = createSecondBrainApp({
+      dataDir,
+      envFilePath: path.join(tmpDir, '.env'),
+    });
+    const server = services.app.listen(0, '127.0.0.1');
+    await new Promise<void>((resolve) => server.once('listening', resolve));
+    const addr = server.address();
+    assert(addr && typeof addr !== 'string');
+    const baseUrl = `http://127.0.0.1:${addr.port}`;
+
+    try {
+      // 1. Trigger rescan pointing at our mock runtime (plus default loopback + disk scan)
+      const rescanRes = await fetch(`${baseUrl}/api/providers/rescan-local`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ customBaseUrl: mockRuntimeBaseUrl }),
+      });
+      assert.equal(rescanRes.status, 200);
+      const rescanJson = await rescanRes.json();
+
+      assert.ok(rescanJson.localDiscovery, 'Expected localDiscovery summary');
+      assert.ok(rescanJson.localDiscovery.totalDetectedLocalModels >= 6);
+
+      const ollamaProvider = rescanJson.providers.find((p: { id: string }) => p.id === 'ollama');
+      assert.ok(ollamaProvider);
+      assert.ok(
+        ollamaProvider.models.some(
+          (m: { id: string; installedOnDisk?: boolean }) =>
+            m.id === 'deepseek-r1:7b' && m.installedOnDisk === true
+        ),
+        'Expected deepseek-r1:7b disk manifest to be discovered under Ollama'
+      );
+      assert.ok(
+        ollamaProvider.models.some((m: { id: string }) => m.id === 'llama3.2:3b'),
+        'Expected llama3.2:3b disk manifest to be discovered under Ollama'
+      );
+
+      const customProvider = rescanJson.providers.find((p: { id: string }) => p.id === 'custom');
+      assert.ok(customProvider);
+      const liveQwen = customProvider.models.find(
+        (m: { id: string; baseUrl?: string; detected: boolean }) =>
+          m.id === 'qwen2.5-coder-7b-instruct'
+      );
+      assert.ok(liveQwen, 'Expected running mock runtime model qwen2.5-coder-7b-instruct');
+      assert.equal(liveQwen.baseUrl, mockRuntimeBaseUrl);
+      assert.equal(liveQwen.detected, true);
+
+      // GGUF & shard grouping & HuggingFace cache
+      assert.ok(
+        customProvider.models.some(
+          (m: { id: string; installedOnDisk?: boolean }) =>
+            m.id === 'mistral-7b-q4_k_m' && m.installedOnDisk === true
+        ),
+        'Expected standalone GGUF model to be discovered'
+      );
+      const groupedMixtral = customProvider.models.filter(
+        (m: { id: string }) => m.id === 'mixtral-8x7b'
+      );
+      assert.equal(groupedMixtral.length, 1, 'Expected multi-part GGUF shards to be grouped once');
+      assert.equal(groupedMixtral[0].sizeBytes, 2048);
+
+      assert.ok(
+        !customProvider.models.some((m: { id: string }) => m.id.includes('mmproj')),
+        'Vision mmproj file should be excluded from selectable chat models'
+      );
+      assert.ok(
+        !customProvider.models.some((m: { id: string }) => m.id.includes('escaped-secret')),
+        'Symlinked files outside scanned root must be skipped'
+      );
+      assert.ok(
+        customProvider.models.some(
+          (m: { id: string; installedOnDisk?: boolean }) =>
+            m.id === 'meta-llama/Llama-3.2-3B-Instruct' && m.installedOnDisk === true
+        ),
+        'Expected HuggingFace cache model to be discovered'
+      );
+
+      // 2. Reject cloud metadata SSRF endpoint URLs
+      const ssrfRes = await fetch(`${baseUrl}/api/providers/custom-config`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ baseUrl: 'http://169.254.169.254/latest/meta-data' }),
+      });
+      assert.equal(ssrfRes.status, 400);
+
+      const ssrfRescan = await fetch(`${baseUrl}/api/providers/rescan-local`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ customBaseUrl: 'http://169.254.169.254/v1' }),
+      });
+      assert.equal(ssrfRescan.status, 400);
+
+      // 3. Chat directly routes to the discovered model's baseUrl
+      const chatRes = await fetch(`${baseUrl}/api/chat/send`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          providerId: 'custom',
+          modelId: liveQwen.id,
+          customBaseUrl: liveQwen.baseUrl,
+          question: 'Ping discovered model',
+          isAskMyNotes: false,
+        }),
+      });
+      assert.equal(chatRes.status, 200);
+      const chatJson = await chatRes.json();
+      assert.equal(chatHitModel, 'qwen2.5-coder-7b-instruct');
+      assert.match(chatJson.answer, /Local discovered model response verified/);
+    } finally {
+      if (prevOllamaModels !== undefined) process.env.OLLAMA_MODELS = prevOllamaModels;
+      else delete process.env.OLLAMA_MODELS;
+      if (prevLocalModelsDir !== undefined) process.env.LOCAL_MODELS_DIR = prevLocalModelsDir;
+      else delete process.env.LOCAL_MODELS_DIR;
+      if (prevHfHome !== undefined) process.env.HF_HOME = prevHfHome;
+      else delete process.env.HF_HOME;
+      if (prevOllamaBase !== undefined) process.env.OLLAMA_BASE_URL = prevOllamaBase;
+      else delete process.env.OLLAMA_BASE_URL;
+
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      await new Promise<void>((resolve) => mockLocalRuntime.close(() => resolve()));
+      services.db.db.close();
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
 });
 
 

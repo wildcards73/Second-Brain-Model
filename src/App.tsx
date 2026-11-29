@@ -27,6 +27,7 @@ import {
   ConnectedFolder,
   GeminiQueryResult,
   LifeDomain,
+  LocalDiscoverySummary,
   MapViewMode,
   NodeSnapshot,
   ProviderStatusItem,
@@ -164,6 +165,7 @@ export default function App() {
   const [recentVaultDocs, setRecentVaultDocs] = useState<VaultDocSummary[]>([]);
   const [openVaultPath, setOpenVaultPath] = useState<string | null>(null);
   const [backendStatuses, setBackendStatuses] = useState<ProviderStatusItem[]>([]);
+  const [localDiscovery, setLocalDiscovery] = useState<LocalDiscoverySummary | null>(null);
   const [preferredModelsByProvider, setPreferredModelsByProvider] = useState<
     Partial<Record<BackendProviderId, string>>
   >({});
@@ -172,15 +174,16 @@ export default function App() {
   const [liveChatOpen, setLiveChatOpen] = useState(false);
   const [liveChatMode, setLiveChatMode] = useState<LiveChatWidgetMode>('chat');
 
-  const loadBackendProviders = useCallback(async () => {
-    try {
-      const res = await fetch('/api/providers/status');
-      if (!res.ok) return;
-      const data = (await res.json()) as {
-        providers: ProviderStatusItem[];
-        customConfig?: { baseUrl: string; modelId: string };
-      };
+  const applyProviderStatusPayload = useCallback(
+    (data: {
+      providers: ProviderStatusItem[];
+      localDiscovery?: LocalDiscoverySummary;
+      customConfig?: { baseUrl: string; modelId: string };
+    }) => {
       setBackendStatuses(data.providers);
+      if (data.localDiscovery) {
+        setLocalDiscovery(data.localDiscovery);
+      }
       setPreferredModelsByProvider((prev) => {
         const next: Partial<Record<BackendProviderId, string>> = { ...prev };
         for (const p of data.providers) {
@@ -195,15 +198,48 @@ export default function App() {
       });
       if (data.customConfig?.baseUrl) {
         setBrain((prev) =>
-          prev.activeCustomBaseUrl === data.customConfig?.baseUrl
+          prev.activeCustomBaseUrl
             ? prev
             : { ...prev, activeCustomBaseUrl: data.customConfig?.baseUrl }
         );
       }
+    },
+    []
+  );
+
+  const loadBackendProviders = useCallback(async () => {
+    try {
+      const res = await fetch('/api/providers/status');
+      if (!res.ok) return;
+      const data = (await res.json()) as {
+        providers: ProviderStatusItem[];
+        localDiscovery?: LocalDiscoverySummary;
+        customConfig?: { baseUrl: string; modelId: string };
+      };
+      applyProviderStatusPayload(data);
     } catch {
       // Ignore transient offline probe error
     }
-  }, []);
+  }, [applyProviderStatusPayload]);
+
+  const rescanLocalModels = useCallback(async () => {
+    try {
+      const res = await fetch('/api/providers/rescan-local', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({}),
+      });
+      if (!res.ok) return;
+      const data = (await res.json()) as {
+        providers: ProviderStatusItem[];
+        localDiscovery?: LocalDiscoverySummary;
+        customConfig?: { baseUrl: string; modelId: string };
+      };
+      applyProviderStatusPayload(data);
+    } catch {
+      // Ignore transient offline probe error
+    }
+  }, [applyProviderStatusPayload]);
 
   useEffect(() => {
     void loadBackendProviders();
@@ -1892,30 +1928,29 @@ export default function App() {
 
   const activeBackendTarget: SelectedBackendTarget = React.useMemo(() => {
     if (brain.activeBackendProviderId) {
-      const routerBackendId = resolveBackendIdFromRouterProvider(activeProvider);
-      if (
-        !activeProvider ||
-        routerBackendId === brain.activeBackendProviderId ||
-        (brain.activeBackendProviderId === 'custom' &&
-          !mapBackendToRouterProviderId('custom', aiProviders))
-      ) {
-        const st = backendStatuses.find((s) => s.id === brain.activeBackendProviderId);
-        const modelId =
-          brain.activeBackendModelId ||
-          preferredModelsByProvider[brain.activeBackendProviderId] ||
-          st?.models[0]?.id ||
-          'qwen3:4b';
-        return {
-          providerId: brain.activeBackendProviderId,
-          modelId,
-          customBaseUrl:
-            brain.activeBackendProviderId === 'custom'
-              ? brain.activeCustomBaseUrl || st?.baseUrl
-              : undefined,
-          displayName: `${st?.name || activeProvider?.name || brain.activeBackendProviderId} · ${modelId}`,
-          canExecuteViaBackend: true,
-        };
-      }
+      const st = backendStatuses.find((s) => s.id === brain.activeBackendProviderId);
+      const modelId =
+        brain.activeBackendModelId ||
+        preferredModelsByProvider[brain.activeBackendProviderId] ||
+        st?.models[0]?.id ||
+        'qwen3:4b';
+      const matchedModel = st?.models.find((m) => m.id === modelId);
+      const resolvedUrl =
+        brain.activeBackendProviderId === 'custom'
+          ? brain.activeCustomBaseUrl || matchedModel?.baseUrl || st?.baseUrl
+          : undefined;
+      const engineName =
+        brain.activeBackendProviderId === 'custom' && matchedModel?.runtimeName
+          ? matchedModel.runtimeName
+          : st?.name || activeProvider?.name || brain.activeBackendProviderId;
+
+      return {
+        providerId: brain.activeBackendProviderId,
+        modelId,
+        customBaseUrl: resolvedUrl,
+        displayName: `${engineName} · ${modelId}`,
+        canExecuteViaBackend: true,
+      };
     }
 
     return resolveRouterProviderToBackend(
@@ -1926,7 +1961,6 @@ export default function App() {
     );
   }, [
     activeProvider,
-    aiProviders,
     backendStatuses,
     brain.activeBackendModelId,
     brain.activeBackendProviderId,
@@ -2436,6 +2470,7 @@ export default function App() {
         onSelectBackendEngine={handleSelectBackendEngine}
         onSelectProvider={handleSelectProvider}
         onOpenAiRouter={() => setCenterTab('ai-router')}
+        onRescanLocalModels={rescanLocalModels}
       />
 
       {/* Workspace Mode Tabs: My Brain (Blank-Startable) vs Simulation (Testing Sandbox) */}
@@ -2686,6 +2721,8 @@ export default function App() {
                   providers={aiProviders}
                   activeProviderId={activeProviderId}
                   activeBackendTarget={activeBackendTarget}
+                  backendStatuses={backendStatuses}
+                  localDiscovery={localDiscovery}
                   domains={brain.domains}
                   nodes={brain.nodes}
                   profile={brain.profile}
@@ -2694,6 +2731,7 @@ export default function App() {
                   onOpenVaultNote={handleOpenVaultNoteFromUi}
                   onSelectBackendEngine={handleSelectBackendEngine}
                   onRefreshBackendProviders={() => void loadBackendProviders()}
+                  onRescanLocalModels={rescanLocalModels}
                   onOpenLiveTroubleshoot={() => {
                     setLiveChatMode('troubleshoot');
                     setLiveChatOpen(true);

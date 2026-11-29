@@ -195,6 +195,8 @@ export const AskChatView: React.FC<AskChatViewProps> = ({
     return () => clearInterval(id);
   }, [retryCountdown]);
 
+  const [rescanningLocal, setRescanningLocal] = useState(false);
+
   const loadProviders = useCallback(async () => {
     try {
       const res = await fetch('/api/providers/status');
@@ -204,7 +206,9 @@ export const AskChatView: React.FC<AskChatViewProps> = ({
         customConfig?: { baseUrl: string; modelId: string };
       };
       setProviders(data.providers);
-      if (data.customConfig?.baseUrl) setCustomBaseUrl(data.customConfig.baseUrl);
+      if (data.customConfig?.baseUrl) {
+        setCustomBaseUrl((prev) => (prev ? prev : data.customConfig!.baseUrl));
+      }
 
       // Prefer reachable local Ollama or configured provider without silently switching if user picked one
       setSelectedModelId((currentModel) => {
@@ -218,6 +222,27 @@ export const AskChatView: React.FC<AskChatViewProps> = ({
       // Ignore offline probe error
     }
   }, [selectedProviderId]);
+
+  const handleRescanLocal = useCallback(async () => {
+    if (rescanningLocal) return;
+    setRescanningLocal(true);
+    try {
+      const res = await fetch('/api/providers/rescan-local', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({}),
+      });
+      if (!res.ok) return;
+      const data = (await res.json()) as {
+        providers: ProviderStatusItem[];
+      };
+      setProviders(data.providers);
+    } catch {
+      // Ignore offline probe error
+    } finally {
+      setRescanningLocal(false);
+    }
+  }, [rescanningLocal]);
 
   const loadUsage = useCallback(async (pid: BackendProviderId, mid: string) => {
     try {
@@ -262,6 +287,8 @@ export const AskChatView: React.FC<AskChatViewProps> = ({
             !q ||
             m.id.toLowerCase().includes(q) ||
             m.label.toLowerCase().includes(q) ||
+            (m.runtimeName && m.runtimeName.toLowerCase().includes(q)) ||
+            (m.notes && m.notes.toLowerCase().includes(q)) ||
             p.name.toLowerCase().includes(q)
         ),
       }))
@@ -269,15 +296,15 @@ export const AskChatView: React.FC<AskChatViewProps> = ({
   }, [providers, modelSearch]);
 
   const handleSelectModel = (model: ProviderModelOption) => {
+    const nextUrl = model.providerId === 'custom' ? model.baseUrl || customBaseUrl : undefined;
+    if (model.providerId === 'custom' && model.baseUrl) {
+      setCustomBaseUrl(model.baseUrl);
+    }
     setSelectedProviderId(model.providerId);
     setSelectedModelId(model.id);
     setDropdownOpen(false);
     setErrorBanner(null);
-    onSelectBackendEngine?.(
-      model.providerId,
-      model.id,
-      model.providerId === 'custom' ? customBaseUrl : undefined
-    );
+    onSelectBackendEngine?.(model.providerId, model.id, nextUrl);
   };
 
   const handleSaveCustomEndpoint = async () => {
@@ -522,10 +549,20 @@ export const AskChatView: React.FC<AskChatViewProps> = ({
                       type="text"
                       value={modelSearch}
                       onChange={(e) => setModelSearch(e.target.value)}
-                      placeholder="Filter providers or models..."
+                      placeholder="Filter providers or local models..."
                       className="w-full bg-transparent text-xs text-white placeholder-slate-400 focus:outline-none"
                       autoFocus
                     />
+                    <button
+                      type="button"
+                      onClick={() => void handleRescanLocal()}
+                      disabled={rescanningLocal}
+                      title="Rescan machine for installed & running local models"
+                      className="inline-flex items-center gap-1 px-2 py-1 rounded border border-cyan-500/35 bg-[#040c1a] hover:border-cyan-300 text-[10px] font-medium text-cyan-200 cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-50"
+                    >
+                      <RefreshCw className={`w-3 h-3 ${rescanningLocal ? 'animate-spin' : ''}`} />
+                      <span>{rescanningLocal ? 'Scanning...' : 'Rescan'}</span>
+                    </button>
                   </div>
                   <div className="overflow-y-auto p-1.5 space-y-2">
                     {groupedModels.map(({ provider, models }) => (
@@ -537,7 +574,9 @@ export const AskChatView: React.FC<AskChatViewProps> = ({
                             ) : (
                               <Globe className="w-3 h-3 text-amber-300" />
                             )}
-                            {provider.name}
+                            {provider.id === 'custom'
+                              ? 'Local Runtimes & Disk Models'
+                              : provider.name}
                           </span>
                           <span className="font-mono text-[9px]">
                             {provider.verified
@@ -549,10 +588,14 @@ export const AskChatView: React.FC<AskChatViewProps> = ({
                         </div>
                         {models.map((m) => {
                           const isSelected =
-                            m.providerId === selectedProviderId && m.id === selectedModelId;
+                            m.providerId === selectedProviderId &&
+                            m.id === selectedModelId &&
+                            (!m.baseUrl || m.providerId !== 'custom' || !customBaseUrl || m.baseUrl === customBaseUrl);
+                          const statusLabel =
+                            m.notes || (m.installedOnDisk ? 'Disk' : m.detected ? 'Detected' : 'Manual');
                           return (
                             <button
-                              key={`${m.providerId}-${m.id}`}
+                              key={`${m.providerId}-${m.baseUrl || 'default'}-${m.id}`}
                               type="button"
                               onClick={() => handleSelectModel(m)}
                               className={`w-full text-left px-2.5 py-1.5 rounded text-xs flex items-center justify-between gap-2 transition-colors cursor-pointer ${
@@ -562,8 +605,16 @@ export const AskChatView: React.FC<AskChatViewProps> = ({
                               }`}
                             >
                               <span className="truncate font-mono">{m.label}</span>
-                              <span className="text-[10px] text-slate-400 shrink-0">
-                                {m.detected ? 'Detected' : 'Manual'}
+                              <span
+                                className={`text-[10px] font-mono shrink-0 ${
+                                  m.installedOnDisk
+                                    ? 'text-amber-300/90'
+                                    : m.detected
+                                      ? 'text-emerald-300/90'
+                                      : 'text-slate-400'
+                                }`}
+                              >
+                                {statusLabel}
                               </span>
                             </button>
                           );

@@ -341,6 +341,25 @@ export interface ProviderModelOption {
   providerName: string;
   locality: 'local' | 'remote';
   detected: boolean;
+  recommended?: boolean;
+  notes?: string;
+  baseUrl?: string;
+  runtimeName?: string;
+  installedOnDisk?: boolean;
+  sizeBytes?: number;
+}
+
+export interface LocalDiscoverySummary {
+  runningRuntimes: Array<{
+    name: string;
+    baseUrl: string;
+    modelCount: number;
+    kind: 'ollama' | 'openai-compatible';
+  }>;
+  runningModelsCount: number;
+  diskModelsCount: number;
+  totalDetectedLocalModels: number;
+  scannedLocations: string[];
 }
 
 export interface ProviderStatusItem {
@@ -355,6 +374,8 @@ export interface ProviderStatusItem {
   dashboardUrl?: string;
   statusMessage: string;
   actionHint?: string;
+  nextStep?: string;
+  scannedLocations?: string[];
   models: ProviderModelOption[];
 }
 

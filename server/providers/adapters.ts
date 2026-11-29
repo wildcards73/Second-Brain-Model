@@ -1,5 +1,11 @@
 import { GoogleGenAI } from '@google/genai';
 import { LocalBrainDatabase } from '../db.ts';
+import {
+  discoverAllLocalModels,
+  discoverOllamaDiskModels,
+  formatModelBytes,
+  isSafeEndpointUrl,
+} from './localModelDiscovery.ts';
 
 export type ProviderId = 'ollama' | 'gemini' | 'openai' | 'anthropic' | 'custom';
 
@@ -12,6 +18,10 @@ export interface ProviderModelOption {
   detected: boolean;
   recommended?: boolean;
   notes?: string;
+  baseUrl?: string;
+  runtimeName?: string;
+  installedOnDisk?: boolean;
+  sizeBytes?: number;
 }
 
 export interface ProviderStatus {
@@ -26,6 +36,7 @@ export interface ProviderStatus {
   dashboardUrl?: string;
   baseUrl?: string;
   billingTierLabel: string;
+  scannedLocations?: string[];
   models: ProviderModelOption[];
 }
 
@@ -174,11 +185,31 @@ export class OllamaAdapter implements ProviderAdapter {
 
   async inspectStatus(): Promise<ProviderStatus> {
     const baseUrl = this.getBaseUrl();
+    const diskScan = discoverOllamaDiskModels();
+    const diskModels: ProviderModelOption[] = diskScan.models.map((d) => ({
+      id: d.id,
+      label: d.displayName,
+      providerId: 'ollama',
+      providerName: this.name,
+      locality: 'local',
+      detected: true,
+      installedOnDisk: true,
+      sizeBytes: d.sizeBytes,
+      baseUrl,
+      runtimeName: d.runtimeName,
+      notes: d.notes,
+      recommended: d.id.startsWith('qwen3:4b'),
+    }));
+
     try {
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), 1600);
-      const res = await fetch(`${baseUrl}/api/tags`, { signal: controller.signal });
-      clearTimeout(timer);
+      let res: Response;
+      try {
+        res = await fetch(`${baseUrl}/api/tags`, { signal: controller.signal });
+      } finally {
+        clearTimeout(timer);
+      }
 
       if (!res.ok) {
         return {
@@ -191,34 +222,53 @@ export class OllamaAdapter implements ProviderAdapter {
           baseUrl,
           billingTierLabel: 'Local Hardware (Zero Cost)',
           dashboardUrl: undefined,
-          statusMessage: `Ollama responded with status ${res.status} at ${baseUrl}.`,
-          nextStep: 'Restart Ollama on Windows (`ollama serve`) and verify port 11434.',
-          models: [
-            {
-              id: 'qwen3:4b',
-              label: 'qwen3:4b (Recommended for RTX 5060 8GB)',
-              providerId: 'ollama',
-              providerName: this.name,
-              locality: 'local',
-              detected: false,
-              recommended: true,
-            },
-          ],
+          scannedLocations: diskScan.scannedLocations,
+          statusMessage:
+            diskModels.length > 0
+              ? `Found ${diskModels.length} installed Ollama model${diskModels.length === 1 ? '' : 's'} on disk (Ollama returned HTTP ${res.status}).`
+              : `Ollama responded with status ${res.status} at ${baseUrl}.`,
+          nextStep: 'Restart Ollama (`ollama serve`) and verify port 11434.',
+          models:
+            diskModels.length > 0
+              ? diskModels
+              : [
+                  {
+                    id: 'qwen3:4b',
+                    label: 'qwen3:4b (Recommended for RTX 5060 8GB)',
+                    providerId: 'ollama',
+                    providerName: this.name,
+                    locality: 'local',
+                    detected: false,
+                    recommended: true,
+                    baseUrl,
+                  },
+                ],
         };
       }
 
       const json = (await res.json()) as { models?: Array<{ name: string; size?: number }> };
-      const installed = (json.models ?? []).map((m) => ({
-        id: m.name,
-        label: m.name === 'qwen3:4b' ? `${m.name} (Recommended RTX 5060)` : m.name,
-        providerId: 'ollama' as const,
-        providerName: this.name,
-        locality: 'local' as const,
-        detected: true,
-        recommended: m.name.startsWith('qwen3:4b'),
-      }));
+      const runningModels: ProviderModelOption[] = (json.models ?? []).map((m) => {
+        const sizeLabel = formatModelBytes(m.size);
+        return {
+          id: m.name,
+          label: m.name === 'qwen3:4b' ? `${m.name} (Recommended RTX 5060)` : m.name,
+          providerId: 'ollama' as const,
+          providerName: this.name,
+          locality: 'local' as const,
+          detected: true,
+          recommended: m.name.startsWith('qwen3:4b'),
+          baseUrl,
+          runtimeName: 'Ollama',
+          sizeBytes: m.size,
+          notes: sizeLabel ? `Running · Ollama · ${sizeLabel}` : 'Running · Ollama',
+        };
+      });
 
-      if (installed.length === 0) {
+      const runningIds = new Set(runningModels.map((m) => m.id.toLowerCase()));
+      const extraDiskModels = diskModels.filter((d) => !runningIds.has(d.id.toLowerCase()));
+      const merged = [...runningModels, ...extraDiskModels];
+
+      if (merged.length === 0) {
         return {
           id: 'ollama',
           name: this.name,
@@ -228,6 +278,7 @@ export class OllamaAdapter implements ProviderAdapter {
           reachable: true,
           baseUrl,
           billingTierLabel: 'Local Hardware (Zero Cost)',
+          scannedLocations: diskScan.scannedLocations,
           statusMessage: 'Ollama is running, but no local models are installed yet.',
           nextStep: 'Run `ollama pull qwen3:4b` in Windows Terminal (ideal for 8 GB RTX 5060 VRAM).',
           models: [
@@ -239,6 +290,7 @@ export class OllamaAdapter implements ProviderAdapter {
               locality: 'local',
               detected: false,
               recommended: true,
+              baseUrl,
             },
           ],
         };
@@ -253,8 +305,9 @@ export class OllamaAdapter implements ProviderAdapter {
         reachable: true,
         baseUrl,
         billingTierLabel: 'Local Hardware (Zero Cost)',
-        statusMessage: `Connected to local Ollama (${installed.length} model${installed.length === 1 ? '' : 's'} ready).`,
-        models: installed,
+        scannedLocations: diskScan.scannedLocations,
+        statusMessage: `Connected to local Ollama (${runningModels.length} active${extraDiskModels.length ? `, ${extraDiskModels.length} on disk` : ''}).`,
+        models: merged,
       };
     } catch {
       return {
@@ -266,20 +319,30 @@ export class OllamaAdapter implements ProviderAdapter {
         reachable: false,
         baseUrl,
         billingTierLabel: 'Local Hardware (Zero Cost)',
-        statusMessage: `Ollama is not reachable at ${baseUrl}.`,
+        scannedLocations: diskScan.scannedLocations,
+        statusMessage:
+          diskModels.length > 0
+            ? `Found ${diskModels.length} installed Ollama model${diskModels.length === 1 ? '' : 's'} on disk (Ollama service is stopped).`
+            : `Ollama is not reachable at ${baseUrl}.`,
         nextStep:
-          'On your Windows PC, install Ollama, start it (`ollama serve`), and run `ollama pull qwen3:4b` (fits cleanly in RTX 5060 8 GB VRAM).',
-        models: [
-          {
-            id: 'qwen3:4b',
-            label: 'qwen3:4b (Suggested for RTX 5060 8GB)',
-            providerId: 'ollama',
-            providerName: this.name,
-            locality: 'local',
-            detected: false,
-            recommended: true,
-          },
-        ],
+          diskModels.length > 0
+            ? 'Start Ollama (`ollama serve`) to run your installed local models.'
+            : 'Install Ollama, start it (`ollama serve`), and run `ollama pull qwen3:4b`.',
+        models:
+          diskModels.length > 0
+            ? diskModels
+            : [
+                {
+                  id: 'qwen3:4b',
+                  label: 'qwen3:4b (Suggested for RTX 5060 8GB)',
+                  providerId: 'ollama',
+                  providerName: this.name,
+                  locality: 'local',
+                  detected: false,
+                  recommended: true,
+                  baseUrl,
+                },
+              ],
       };
     }
   }
@@ -789,73 +852,99 @@ export class CustomOpenAiCompatibleAdapter implements ProviderAdapter {
       process.env.CUSTOM_AI_MODEL?.trim() ||
       'local-model';
 
-    let models: ProviderModelOption[] = [
-      {
+    const discovery = await discoverAllLocalModels({
+      customBaseUrl: baseUrl,
+      customApiKey: apiKey,
+    });
+
+    const runningModels: ProviderModelOption[] = [];
+    const activeNormalizedIds = new Set<string>();
+
+    for (const runtime of discovery.runningRuntimes) {
+      const runtimeIsLocal = isLoopbackUrl(runtime.baseUrl);
+      for (const m of runtime.models) {
+        activeNormalizedIds.add(m.id.toLowerCase());
+        runningModels.push({
+          id: m.id,
+          label: m.label,
+          providerId: 'custom',
+          providerName: this.name,
+          locality: runtimeIsLocal ? 'local' : 'remote',
+          detected: true,
+          baseUrl: runtime.baseUrl,
+          runtimeName: runtime.name,
+          notes: m.notes,
+        });
+      }
+    }
+
+    const diskModels: ProviderModelOption[] = [];
+    for (const d of discovery.otherDiskModels) {
+      if (activeNormalizedIds.has(d.id.toLowerCase())) continue;
+      diskModels.push({
+        id: d.id,
+        label: d.displayName,
+        providerId: 'custom',
+        providerName: this.name,
+        locality: 'local',
+        detected: true,
+        installedOnDisk: true,
+        sizeBytes: d.sizeBytes,
+        baseUrl: d.suggestedBaseUrl || baseUrl,
+        runtimeName: d.runtimeName,
+        notes: d.notes,
+      });
+    }
+
+    const combinedModels: ProviderModelOption[] = [...runningModels, ...diskModels];
+    const reachable = discovery.runningRuntimes.length > 0;
+    const verified = reachable;
+    const effectiveBaseUrl = discovery.runningRuntimes[0]?.baseUrl || baseUrl;
+
+    if (combinedModels.length === 0) {
+      combinedModels.push({
         id: defaultModel,
         label: `${defaultModel} (Manual / Configured ID)`,
         providerId: 'custom',
         providerName: this.name,
         locality: local ? 'local' : 'remote',
         detected: false,
-      },
-    ];
-    let reachable = false;
-    let verified = false;
-    let statusMessage = `Endpoint configured: ${baseUrl}`;
+        baseUrl,
+        notes: 'Manual configuration',
+      });
+    }
 
-    try {
-      const parsed = new URL(baseUrl);
-      if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
-        const headers: Record<string, string> = {};
-        if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
-        const res = await fetch(`${baseUrl}/models`, {
-          headers,
-          signal: AbortSignal.timeout(1800),
-        });
-        if (res.ok) {
-          const json = (await res.json()) as { data?: Array<{ id: string }> };
-          if (json.data?.length) {
-            models = json.data.slice(0, 12).map((m) => ({
-              id: m.id,
-              label: m.id,
-              providerId: 'custom',
-              providerName: this.name,
-              locality: local ? 'local' : 'remote',
-              detected: true,
-            }));
-          }
-          reachable = true;
-          verified = true;
-          statusMessage = `Connected to ${baseUrl} (${models.length} model${models.length === 1 ? '' : 's'}).`;
-        } else {
-          statusMessage = `Endpoint returned HTTP ${res.status}; manual model ID entry remains available.`;
-        }
-      }
-    } catch {
-      statusMessage = local
-        ? `No local OpenAI-compatible runtime detected at ${baseUrl}.`
-        : `Could not probe ${baseUrl}; enter a manual model ID if your server disables /models.`;
+    let statusMessage = `No local OpenAI-compatible runtime or GGUF cache detected (${baseUrl}).`;
+    if (runningModels.length > 0 && diskModels.length > 0) {
+      statusMessage = `Auto-detected ${runningModels.length} live model${runningModels.length === 1 ? '' : 's'} (${discovery.runningRuntimes.map((r) => r.name).join(', ')}) + ${diskModels.length} installed on disk.`;
+    } else if (runningModels.length > 0) {
+      statusMessage = `Connected to ${discovery.runningRuntimes.map((r) => r.name).join(', ')} (${runningModels.length} model${runningModels.length === 1 ? '' : 's'} ready).`;
+    } else if (diskModels.length > 0) {
+      statusMessage = `Found ${diskModels.length} installed local model${diskModels.length === 1 ? '' : 's'} on disk (start LM Studio, Jan, or llama-server to run).`;
     }
 
     return {
       id: 'custom',
       name: this.name,
-      locality: local ? 'local' : 'remote',
-      credentialsConfigured: local || Boolean(apiKey),
+      locality: isLoopbackUrl(effectiveBaseUrl) ? 'local' : 'remote',
+      credentialsConfigured: isLoopbackUrl(effectiveBaseUrl) || Boolean(apiKey),
       verified,
       reachable,
-      baseUrl,
-      billingTierLabel: local ? 'Local Runtime' : 'Custom Endpoint (.env key if required)',
+      baseUrl: effectiveBaseUrl,
+      billingTierLabel: isLoopbackUrl(effectiveBaseUrl)
+        ? 'Local Runtime & Disk Models'
+        : 'Custom Endpoint (.env key if required)',
       statusMessage,
-      models,
+      scannedLocations: discovery.scannedLocations,
+      models: combinedModels,
     };
   }
 
   async execute(input: AdapterExecuteInput): Promise<AdapterExecuteOutput> {
     const baseUrl = this.resolveBaseUrl(input.customBaseUrl);
-    const parsed = new URL(baseUrl);
-    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-      throw new Error('Custom OpenAI-compatible base URL must use http or https.');
+    const urlCheck = isSafeEndpointUrl(baseUrl);
+    if (!urlCheck.ok) {
+      throw new Error(urlCheck.reason || 'Custom OpenAI-compatible base URL must use http or https.');
     }
 
     const local = isLoopbackUrl(baseUrl);
@@ -986,6 +1075,53 @@ export class ProviderRegistry {
     return Promise.all(
       ordered.map((id) => this.adapters.get(id)!.inspectStatus(id === 'custom' ? customBaseUrl : undefined))
     );
+  }
+
+  summarizeLocalDiscovery(statuses: ProviderStatus[]) {
+    const localStatuses = statuses.filter((s) => s.id === 'ollama' || s.id === 'custom');
+    const runtimeMap = new Map<
+      string,
+      { name: string; baseUrl: string; modelCount: number; kind: 'ollama' | 'openai-compatible' }
+    >();
+    let runningModelsCount = 0;
+    let diskModelsCount = 0;
+    const scannedLocations = new Set<string>();
+
+    for (const st of localStatuses) {
+      for (const loc of st.scannedLocations ?? []) {
+        scannedLocations.add(loc);
+      }
+      for (const m of st.models) {
+        if (!m.detected) continue;
+        if (m.installedOnDisk) {
+          diskModelsCount++;
+          continue;
+        }
+        runningModelsCount++;
+        const rName = m.runtimeName || (st.id === 'ollama' ? 'Ollama' : 'Local Server');
+        const rUrl = m.baseUrl || st.baseUrl || '';
+        const key = `${rName}::${rUrl}`;
+        const existing = runtimeMap.get(key);
+        if (existing) {
+          existing.modelCount++;
+        } else {
+          runtimeMap.set(key, {
+            name: rName,
+            baseUrl: rUrl,
+            modelCount: 1,
+            kind: st.id === 'ollama' ? 'ollama' : 'openai-compatible',
+          });
+        }
+      }
+    }
+
+    return {
+      runningRuntimes: Array.from(runtimeMap.values()),
+      runningModelsCount,
+      diskModelsCount,
+      totalDetectedLocalModels: runningModelsCount + diskModelsCount,
+      scannedLocations: Array.from(scannedLocations),
+    };
   }
 
   async executeStructuredJsonTask<T = Record<string, unknown>>(
@@ -1331,14 +1467,9 @@ export class ProviderRegistry {
       process.env.CUSTOM_AI_BASE_URL?.trim() ||
       'http://127.0.0.1:1234/v1'
     ).replace(/\/+$/, '');
-    let parsedUrl: URL;
-    try {
-      parsedUrl = new URL(baseUrl);
-    } catch {
-      throw makeStatusError(`Invalid custom endpoint URL: "${baseUrl}"`, 400);
-    }
-    if (parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') {
-      throw makeStatusError('Custom OpenAI-compatible base URL must use http or https.', 400);
+    const urlCheck = isSafeEndpointUrl(baseUrl);
+    if (!urlCheck.ok) {
+      throw makeStatusError(urlCheck.reason || `Invalid custom endpoint URL: "${baseUrl}"`, 400);
     }
     const local = isLoopbackUrl(baseUrl);
     const apiKey = process.env.CUSTOM_AI_API_KEY?.trim();

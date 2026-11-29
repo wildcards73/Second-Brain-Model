@@ -38,6 +38,8 @@ import {
   CenterTab,
   ContextSource,
   LifeDomain,
+  LocalDiscoverySummary,
+  ProviderStatusItem,
   UserProfile,
 } from '../types/brain';
 import type { SelectedBackendTarget } from '../utils/aiProviderSync';
@@ -56,6 +58,8 @@ interface CenterSubViewsProps {
   providers: AiProvider[];
   activeProviderId: string;
   activeBackendTarget: SelectedBackendTarget;
+  backendStatuses?: ProviderStatusItem[];
+  localDiscovery?: LocalDiscoverySummary | null;
   domains: LifeDomain[];
   nodes: BrainNode[];
   profile: UserProfile;
@@ -68,6 +72,7 @@ interface CenterSubViewsProps {
     customBaseUrl?: string
   ) => void;
   onRefreshBackendProviders?: () => void;
+  onRescanLocalModels?: () => Promise<void> | void;
   onOpenLiveTroubleshoot?: () => void;
   onSelectNode: (nodeId: string) => void;
   onToggleObjective: (id: string) => void;
@@ -110,6 +115,8 @@ export const CenterSubViews: React.FC<CenterSubViewsProps> = ({
   providers,
   activeProviderId,
   activeBackendTarget,
+  backendStatuses = [],
+  localDiscovery = null,
   domains,
   nodes,
   profile,
@@ -118,6 +125,7 @@ export const CenterSubViews: React.FC<CenterSubViewsProps> = ({
   onOpenVaultNote,
   onSelectBackendEngine,
   onRefreshBackendProviders,
+  onRescanLocalModels,
   onOpenLiveTroubleshoot,
   onSelectNode,
   onToggleObjective,
@@ -1088,15 +1096,19 @@ export const CenterSubViews: React.FC<CenterSubViewsProps> = ({
         providers={providers}
         activeProviderId={activeProviderId}
         activeBackendTarget={activeBackendTarget}
+        backendStatuses={backendStatuses}
+        localDiscovery={localDiscovery}
         nodes={nodes}
         domains={domains}
         objectives={objectives}
         profile={profile}
         onSelectProvider={onSelectProvider}
+        onSelectBackendEngine={onSelectBackendEngine}
         onAddProvider={onAddProvider}
         onRemoveProvider={onRemoveProvider}
         onRunProviderQuery={onRunProviderQuery}
         onRefreshBackendProviders={onRefreshBackendProviders}
+        onRescanLocalModels={onRescanLocalModels}
       />
     );
   }

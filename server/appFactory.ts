@@ -13,6 +13,7 @@ import {
   type RetrievedPassage,
   type StructuredInlinePart,
 } from './providers/adapters.ts';
+import { isSafeEndpointUrl } from './providers/localModelDiscovery.ts';
 import { type CrawlScopeConfig, WebCrawlerService } from './crawler.ts';
 import { buildTimestampUrl, YouTubeResearchService } from './youtube.ts';
 import { PluginManager } from './plugins.ts';
@@ -2627,10 +2628,41 @@ export function createSecondBrainApp(
   // MULTI-PROVIDER ADAPTERS, CHAT, CLOUD PRE-SEND REVIEW & USAGE PANEL
   // ============================================================================
   app.get('/api/providers/status', async (req, res) => {
-    const customBaseUrl = typeof req.query.customBaseUrl === 'string' ? req.query.customBaseUrl : undefined;
-    const statuses = await providers.listAllStatuses(customBaseUrl);
+    const rawCustomUrl =
+      typeof req.query.customBaseUrl === 'string' && req.query.customBaseUrl.trim()
+        ? req.query.customBaseUrl.trim()
+        : undefined;
+    const checked = rawCustomUrl ? isSafeEndpointUrl(rawCustomUrl) : null;
+    if (checked && !checked.ok) {
+      res.status(400).json({ error: checked.reason || 'Invalid customBaseUrl.' });
+      return;
+    }
+    const statuses = await providers.listAllStatuses(checked?.normalized);
     res.json({
       providers: statuses,
+      localDiscovery: providers.summarizeLocalDiscovery(statuses),
+      customConfig: {
+        baseUrl: db.getConfig('customAiBaseUrl') || process.env.CUSTOM_AI_BASE_URL || 'http://127.0.0.1:1234/v1',
+        modelId: db.getConfig('customAiModel') || process.env.CUSTOM_AI_MODEL || 'local-model',
+      },
+    });
+  });
+
+  app.post('/api/providers/rescan-local', async (req, res) => {
+    const rawCustomUrl =
+      typeof req.body?.customBaseUrl === 'string' && req.body.customBaseUrl.trim()
+        ? req.body.customBaseUrl.trim()
+        : undefined;
+    const checked = rawCustomUrl ? isSafeEndpointUrl(rawCustomUrl) : null;
+    if (checked && !checked.ok) {
+      res.status(400).json({ error: checked.reason || 'Invalid customBaseUrl.' });
+      return;
+    }
+    const statuses = await providers.listAllStatuses(checked?.normalized);
+    res.json({
+      ok: true,
+      providers: statuses,
+      localDiscovery: providers.summarizeLocalDiscovery(statuses),
       customConfig: {
         baseUrl: db.getConfig('customAiBaseUrl') || process.env.CUSTOM_AI_BASE_URL || 'http://127.0.0.1:1234/v1',
         modelId: db.getConfig('customAiModel') || process.env.CUSTOM_AI_MODEL || 'local-model',
@@ -2641,17 +2673,12 @@ export function createSecondBrainApp(
   app.post('/api/providers/custom-config', (req, res) => {
     const { baseUrl, modelId } = req.body ?? {};
     if (typeof baseUrl === 'string' && baseUrl.trim()) {
-      try {
-        const parsed = new URL(baseUrl.trim());
-        if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-          res.status(400).json({ error: 'Custom endpoint URL must use http or https.' });
-          return;
-        }
-        db.setConfig('customAiBaseUrl', baseUrl.trim());
-      } catch {
-        res.status(400).json({ error: 'Invalid Custom endpoint URL.' });
+      const check = isSafeEndpointUrl(baseUrl.trim());
+      if (!check.ok || !check.normalized) {
+        res.status(400).json({ error: check.reason || 'Invalid Custom endpoint URL.' });
         return;
       }
+      db.setConfig('customAiBaseUrl', check.normalized);
     }
     if (typeof modelId === 'string' && modelId.trim()) {
       db.setConfig('customAiModel', modelId.trim());
