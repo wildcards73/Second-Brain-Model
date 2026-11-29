@@ -32,6 +32,7 @@ interface BrainScanModalProps {
   nodes: BrainNode[];
   activeBackendTarget: SelectedBackendTarget;
   onClose: () => void;
+  onBackToTags?: () => void;
   onApplyClusters: (
     clusters: BrainScanCluster[],
     createFilingRules: boolean,
@@ -52,6 +53,7 @@ export const BrainScanModal: React.FC<BrainScanModalProps> = ({
   nodes,
   activeBackendTarget,
   onClose,
+  onBackToTags,
   onApplyClusters,
   onToggleDomainScanLock,
 }) => {
@@ -275,7 +277,7 @@ export const BrainScanModal: React.FC<BrainScanModalProps> = ({
           </div>
           <div>
             <h3 className="text-base font-semibold text-white">
-              Brain Scan · Sub-Domains &amp; Clean Domain Connections
+              Brain Scan · 2. Life Domain Placement &amp; Moves
             </h3>
             <p className="text-xs text-slate-400 mt-0.5">
               Default scan groups Main Domain notes into Depth 1 Sub-Domains and skips existing
@@ -294,6 +296,7 @@ export const BrainScanModal: React.FC<BrainScanModalProps> = ({
       </div>
 
       {/* Scan Scope Selector Bar */}
+      {onBackToTags && <button type="button" onClick={onBackToTags} disabled={scanning || applying} className="text-xs text-cyan-200 hover:text-white">← 1. Tag suggestions</button>}
       <div className="flex flex-wrap items-center justify-between gap-2 p-2 rounded-lg border border-cyan-500/20 bg-[#040d1d]">
         <div className="flex flex-wrap items-center gap-1.5">
           <span className="text-[10px] font-mono uppercase tracking-wider text-slate-400 mr-1">

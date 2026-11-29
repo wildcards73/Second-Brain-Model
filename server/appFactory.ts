@@ -307,6 +307,29 @@ export function createSecondBrainApp(
     });
   });
 
+  // Keep workspace snapshots on this machine so browser storage is not the
+  // only copy of graph state. Vault files remain managed separately.
+  app.get('/api/brain/workspaces', (_req, res) => {
+    const read = (mode: string) => {
+      const raw = db.getConfig(`brainWorkspace:${mode}`);
+      if (!raw) return null;
+      try { return JSON.parse(raw); } catch { return null; }
+    };
+    res.json({ 'my-brain': read('my-brain'), simulation: read('simulation') });
+  });
+
+  app.put('/api/brain/workspaces/:mode', (req, res) => {
+    const mode = req.params.mode;
+    const state = req.body?.state;
+    if (!['my-brain', 'simulation'].includes(mode) || !state ||
+        !Array.isArray(state.nodes) || !state.profile) {
+      res.status(400).json({ error: 'Invalid workspace snapshot.' });
+      return;
+    }
+    db.setConfig(`brainWorkspace:${mode}`, JSON.stringify(state));
+    res.json({ ok: true });
+  });
+
   app.post('/api/brain/query', async (req, res) => {
     try {
       const body = (req.body ?? {}) as Record<string, unknown>;

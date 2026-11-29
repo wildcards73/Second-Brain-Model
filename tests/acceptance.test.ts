@@ -79,6 +79,23 @@ describe('Second Brain OS — Local-First Acceptance Suite', () => {
     fs.rmSync(restoreVaultDir, { recursive: true, force: true });
   });
 
+  test('workspace snapshots persist independently and reject invalid saves', async () => {
+    const state = { profile: { missionTitle: 'Saved brain' }, nodes: [{ id: 'one' }] };
+    const put = await fetch(`${baseUrl}/api/brain/workspaces/my-brain`, {
+      method: 'PUT', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ state }),
+    });
+    assert.equal(put.status, 200);
+    const invalid = await fetch(`${baseUrl}/api/brain/workspaces/my-brain`, {
+      method: 'PUT', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ state: {} }),
+    });
+    assert.equal(invalid.status, 400);
+    const result = await (await fetch(`${baseUrl}/api/brain/workspaces`)).json();
+    assert.deepEqual(result['my-brain'], state);
+    assert.equal(result.simulation, null);
+  });
+
   test('1. Starter vault creation + existing folder preservation + non-text files', async () => {
     // Seed an existing folder with Markdown + binary asset (e.g. .blend)
     fs.mkdirSync(path.join(customVaultDir, 'Projects', 'GameMind'), { recursive: true });

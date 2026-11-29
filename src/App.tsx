@@ -144,6 +144,10 @@ function getCurrentTimeLabel(): string {
 export default function App() {
   const [workspaceMode, setWorkspaceMode] = useState<WorkspaceMode>(loadInitialWorkspaceMode);
   const [brain, setBrain] = useState<BrainState>(() => loadBrainForMode(loadInitialWorkspaceMode()));
+  const [workspaceRestored, setWorkspaceRestored] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const serverSnapshots = useRef<Partial<Record<WorkspaceMode, BrainState>>>({});
+  const saveQueue = useRef<Promise<void>>(Promise.resolve());
   const [confirmingBlankStart, setConfirmingBlankStart] = useState(false);
   const [isSwitchingWorkspace, setIsSwitchingWorkspace] = useState(false);
   const initialVaultSyncedRef = useRef(false);
@@ -323,7 +327,39 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    let cancelled = false;
+    const restore = async () => {
+      try {
+        const response = await fetch('/api/brain/workspaces');
+        if (!response.ok) throw new Error('Unable to load saved workspaces');
+        const snapshots = await response.json() as Partial<Record<WorkspaceMode, BrainState | null>>;
+        for (const mode of ['my-brain', 'simulation'] as const) {
+          const snapshot = snapshots[mode];
+          if (snapshot && Array.isArray(snapshot.nodes) && snapshot.profile) {
+            serverSnapshots.current[mode] = snapshot;
+          }
+        }
+        if (cancelled) return;
+        const mode = loadInitialWorkspaceMode();
+        let localExists = false;
+        try {
+          const raw = localStorage.getItem(getStorageKeyForMode(mode));
+          const saved = raw ? JSON.parse(raw) : null;
+          localExists = Boolean(saved && Array.isArray(saved.nodes) && saved.profile);
+        } catch { /* use server copy */ }
+        if (!localExists && serverSnapshots.current[mode]) setBrain(serverSnapshots.current[mode]!);
+        setWorkspaceRestored(true);
+      } catch {
+        if (!cancelled) setSaveError('Could not connect to local workspace storage. Check that the Second Brain server is running, then reload.');
+      }
+    };
+    void restore();
+    return () => { cancelled = true; };
+  }, []);
+
+  useEffect(() => {
     if (initialVaultSyncedRef.current) return;
+    if (!workspaceRestored) return;
     initialVaultSyncedRef.current = true;
     const initWorkspaceVault = async () => {
       try {
@@ -338,7 +374,7 @@ export default function App() {
       await syncVaultToMap();
     };
     void initWorkspaceVault();
-  }, [syncVaultToMap, workspaceMode]);
+  }, [syncVaultToMap, workspaceMode, workspaceRestored]);
 
   useEffect(() => {
     const onGlobalKey = (e: KeyboardEvent) => {
@@ -356,13 +392,25 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    if (!workspaceRestored) return;
     try {
       localStorage.setItem(getStorageKeyForMode(workspaceMode), JSON.stringify(brain));
       localStorage.setItem(WORKSPACE_MODE_KEY, workspaceMode);
     } catch {
-      // Ignore storage quota errors
+      // The server copy is still saved when browser storage is unavailable.
     }
-  }, [brain, workspaceMode]);
+    serverSnapshots.current[workspaceMode] = brain;
+    const snapshot = brain;
+    const mode = workspaceMode;
+    saveQueue.current = saveQueue.current.catch(() => {}).then(async () => {
+        const response = await fetch(`/api/brain/workspaces/${mode}`, {
+          method: 'PUT', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ state: snapshot }),
+        });
+        if (!response.ok) throw new Error('Save failed');
+        setSaveError(null);
+    }).catch(() => setSaveError('Could not save the brain to the local server. Check the server connection.'));
+  }, [brain, workspaceMode, workspaceRestored]);
 
   const handleSwitchWorkspaceMode = useCallback(
     async (nextMode: WorkspaceMode) => {
@@ -377,7 +425,9 @@ export default function App() {
         // ignore
       }
 
-      const loadedTarget = loadBrainForMode(nextMode);
+      let hasLocalTarget = false;
+      try { hasLocalTarget = Boolean(localStorage.getItem(getStorageKeyForMode(nextMode))); } catch { /* use server copy */ }
+      const loadedTarget = hasLocalTarget ? loadBrainForMode(nextMode) : (serverSnapshots.current[nextMode] ?? loadBrainForMode(nextMode));
       const nextState: BrainState = {
         ...loadedTarget,
         aiProviders: brain.aiProviders?.length ? brain.aiProviders : loadedTarget.aiProviders,
@@ -777,10 +827,14 @@ export default function App() {
     });
   };
 
-  const handleMoveNode = (nodeId: string, x: number, y: number) => {
+  const handleMoveNodes = (positions: Array<{ id: string; x: number; y: number }>) => {
+    const byId = new Map(positions.map((position) => [position.id, position]));
     setBrain((prev) => ({
       ...prev,
-      nodes: prev.nodes.map((n) => (n.id === nodeId ? { ...n, x, y } : n)),
+      nodes: prev.nodes.map((n) => {
+        const position = byId.get(n.id);
+        return position ? { ...n, x: position.x, y: position.y } : n;
+      }),
     }));
   };
 
@@ -2080,7 +2134,7 @@ export default function App() {
     options?: { provider?: AiProvider; domainScopeId?: string }
   ) => {
     const targetProvider = options?.provider ?? activeProvider;
-    const explicitTarget = options?.provider
+    const explicitTarget = options?.provider && options.provider.id !== activeProviderId
       ? resolveRouterProviderToBackend(
           options.provider,
           backendStatuses,
@@ -2432,8 +2486,13 @@ export default function App() {
     setCenterTab('vault-search');
   };
 
+  if (!workspaceRestored) {
+    return <div className="min-h-screen bg-[#030812] text-slate-100 p-8">{saveError ?? 'Restoring your brain…'}</div>;
+  }
+
   return (
     <div className="min-h-screen flex flex-col bg-[#030812] text-slate-100 overflow-x-hidden">
+      {saveError && <div role="alert" className="bg-rose-950 text-rose-100 px-4 py-2 text-sm">{saveError}</div>}
       {/* Top Command Header */}
       <TopHeader
         motto={brain.profile.headerMotto}
@@ -2691,7 +2750,7 @@ export default function App() {
                   searchQuery={searchQuery}
                   selectedNodeId={selectedNodeId}
                   onSelectNode={(id) => setSelectedNodeId(id)}
-                  onMoveNode={handleMoveNode}
+                  onMoveNodes={handleMoveNodes}
                   onQuickCreateInDomain={(domainId) =>
                     setActiveModal({
                       type: 'capture',

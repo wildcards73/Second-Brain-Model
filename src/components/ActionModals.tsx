@@ -57,6 +57,7 @@ export type ActiveModalType =
   | { type: 'import-file' }
   | { type: 'connect-folder' }
   | { type: 'brain-scan' }
+  | { type: 'brain-scan-placement' }
   | { type: 'auto-tag' }
   | { type: 'daily-review' }
   | { type: 'add-upcoming' }
@@ -264,9 +265,9 @@ export const ActionModals: React.FC<ActionModalsProps> = ({
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-sm">
       <div
         className={`w-full ${
-          modal.type === 'connect-folder' || modal.type === 'auto-tag'
+          modal.type === 'connect-folder' || modal.type === 'auto-tag' || modal.type === 'brain-scan'
             ? 'max-w-3xl'
-            : modal.type === 'brain-scan'
+            : modal.type === 'brain-scan-placement'
               ? 'max-w-2xl'
               : 'max-w-xl'
         } hud-panel hud-panel-glow p-5 max-h-[90vh] overflow-y-auto`}
@@ -775,7 +776,7 @@ export const ActionModals: React.FC<ActionModalsProps> = ({
         )}
 
         {/* BRAIN SCAN AUTO-ORGANIZE SUB-DOMAINS */}
-        {modal.type === 'brain-scan' && (
+        {modal.type === 'brain-scan-placement' && (
           <BrainScanModal
             domains={domains}
             nodes={nodes}
@@ -788,13 +789,14 @@ export const ActionModals: React.FC<ActionModalsProps> = ({
               }
             }
             onClose={onClose}
+            onBackToTags={() => onSwitchModal({ type: 'brain-scan' })}
             onApplyClusters={onApplyBrainScan}
             onToggleDomainScanLock={onToggleDomainScanLock}
           />
         )}
 
         {/* AUTO-TAG & CONNECTION SCAN */}
-        {modal.type === 'auto-tag' && (
+        {(modal.type === 'auto-tag' || modal.type === 'brain-scan') && (
           <AutoTagModal
             domains={domains}
             nodes={nodes}
@@ -807,6 +809,7 @@ export const ActionModals: React.FC<ActionModalsProps> = ({
               }
             }
             onClose={onClose}
+            onContinueToPlacement={modal.type === 'brain-scan' ? () => onSwitchModal({ type: 'brain-scan-placement' }) : undefined}
             onApplyAutoTag={async (tagUpdates, linkUpdates) => {
               if (onApplyAutoTag) {
                 await onApplyAutoTag(tagUpdates, linkUpdates);
@@ -1063,7 +1066,12 @@ export const ActionModals: React.FC<ActionModalsProps> = ({
               <strong>Prompt:</strong> {modal.prompt}
             </div>
 
-            {activeProvider && activeProvider.launchUrl && (
+            {activeBackendTarget && (
+              <div className="text-[11px] bg-[#040d1d] px-3 py-2 rounded-lg border border-cyan-500/20 text-slate-300">
+                Selected model: <strong className="text-white">{activeBackendTarget.displayName}</strong>
+              </div>
+            )}
+            {activeProvider && activeProvider.launchUrl && !activeBackendTarget?.canExecuteViaBackend && (
               <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] bg-[#040d1d] px-3 py-2 rounded-lg border border-cyan-500/20">
                 <span className="text-slate-300">
                   Target Engine: <strong className="text-white">{activeProvider.name}</strong> ({activeProvider.vendor})

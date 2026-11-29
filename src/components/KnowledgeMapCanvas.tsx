@@ -29,7 +29,7 @@ interface KnowledgeMapCanvasProps {
   searchQuery: string;
   selectedNodeId: string | null;
   onSelectNode: (nodeId: string) => void;
-  onMoveNode: (nodeId: string, x: number, y: number) => void;
+  onMoveNodes: (positions: Array<{ id: string; x: number; y: number }>) => void;
   onQuickCreateInDomain: (domainId: string) => void;
   workspaceMode?: WorkspaceMode;
   onAddFirstNote?: () => void;
@@ -47,7 +47,7 @@ export const KnowledgeMapCanvas: React.FC<KnowledgeMapCanvasProps> = ({
   searchQuery,
   selectedNodeId,
   onSelectNode,
-  onMoveNode,
+  onMoveNodes,
   onQuickCreateInDomain,
   workspaceMode,
   onAddFirstNote,
@@ -88,6 +88,7 @@ export const KnowledgeMapCanvas: React.FC<KnowledgeMapCanvasProps> = ({
     startClientY: number;
     origX: number;
     origY: number;
+    group?: Array<{ id: string; x: number; y: number }>;
     moved: boolean;
   } | null>(null);
 
@@ -505,6 +506,15 @@ export const KnowledgeMapCanvas: React.FC<KnowledgeMapCanvasProps> = ({
   ) => {
     e.stopPropagation();
     motionRef.current.dragging = true;
+    // Move direct, same-domain neighbors, but never pull the core or another hub
+    // through a semantic link. A domain hub carries its own connected notes.
+    const group = nodes.filter((other) =>
+      other.id === node.id || (
+        node.kind !== 'core' && other.kind !== 'core' && other.kind !== 'hub' &&
+        other.domainId === node.domainId &&
+        (node.links.includes(other.id) || other.links.includes(node.id))
+      )
+    ).map(({ id, x, y }) => ({ id, x, y }));
     dragState.current = {
       type: 'node',
       nodeId: node.id,
@@ -512,6 +522,7 @@ export const KnowledgeMapCanvas: React.FC<KnowledgeMapCanvasProps> = ({
       startClientY: e.clientY,
       origX: node.x,
       origY: node.y,
+      group,
       moved: false,
     };
     svgRef.current?.setPointerCapture(e.pointerId);
@@ -542,11 +553,11 @@ export const KnowledgeMapCanvas: React.FC<KnowledgeMapCanvasProps> = ({
       const baseDx = rdx * cosA + rdy * sinA;
       const baseDy = -rdx * sinA + rdy * cosA;
 
-      onMoveNode(
-        ds.nodeId,
-        Math.round(ds.origX + baseDx),
-        Math.round(ds.origY + baseDy)
-      );
+      onMoveNodes((ds.group ?? [{ id: ds.nodeId, x: ds.origX, y: ds.origY }]).map((item) => ({
+        id: item.id,
+        x: Math.round(item.x + baseDx),
+        y: Math.round(item.y + baseDy),
+      })));
     }
   };
 

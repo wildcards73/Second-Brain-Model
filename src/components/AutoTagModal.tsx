@@ -39,6 +39,7 @@ interface AutoTagModalProps {
   nodes: BrainNode[];
   activeBackendTarget: SelectedBackendTarget;
   onClose: () => void;
+  onContinueToPlacement?: () => void;
   onApplyAutoTag: (
     tagUpdates: AutoTagUpdateItem[],
     linkUpdates: AutoTagLinkApplyItem[]
@@ -56,6 +57,7 @@ export const AutoTagModal: React.FC<AutoTagModalProps> = ({
   nodes,
   activeBackendTarget,
   onClose,
+  onContinueToPlacement,
   onApplyAutoTag,
 }) => {
   const [scope, setScope] = useState<'sparse-only' | 'all'>('sparse-only');
@@ -113,6 +115,7 @@ export const AutoTagModal: React.FC<AutoTagModalProps> = ({
               vaultRelativePath: n.vaultRelativePath,
             })),
             scope: effectiveScope,
+            maxTagsPerNode: 5,
             minSharedTagsForLink: effectiveMinShared,
             useSelectedAi,
             providerId: activeBackendTarget.providerId,
@@ -176,7 +179,7 @@ export const AutoTagModal: React.FC<AutoTagModalProps> = ({
   }, []);
 
   const tagProposals = scanResult?.tagProposals ?? [];
-  const linkProposals = scanResult?.linkProposals ?? [];
+  const linkProposals = onContinueToPlacement ? [] : (scanResult?.linkProposals ?? []);
   const taxonomy = scanResult?.taxonomy ?? [];
 
   const approvedTagUpdates = useMemo<AutoTagUpdateItem[]>(() => {
@@ -187,7 +190,7 @@ export const AutoTagModal: React.FC<AutoTagModalProps> = ({
       const editedTags = rawInput
         .split(',')
         .map((t) => normalizeTag(t))
-        .filter(Boolean);
+        .filter(Boolean).slice(0, 5);
       const merged = Array.from(new Set([...p.existingTags, ...editedTags]));
       if (merged.length > 0) {
         out.push({
@@ -221,7 +224,8 @@ export const AutoTagModal: React.FC<AutoTagModalProps> = ({
     setError(null);
     try {
       await onApplyAutoTag(approvedTagUpdates, approvedLinkUpdates);
-      onClose();
+      if (onContinueToPlacement) onContinueToPlacement();
+      else onClose();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to apply auto-tag updates.');
     } finally {
@@ -239,11 +243,11 @@ export const AutoTagModal: React.FC<AutoTagModalProps> = ({
               className="text-base font-bold tracking-wider text-white"
               style={{ fontFamily: 'var(--font-display)' }}
             >
-              AUTO-TAG &amp; CONNECTION SCAN
+              {onContinueToPlacement ? 'BRAIN SCAN · 1. TAG SUGGESTIONS' : 'AUTO-TAG & CONNECTION SCAN'}
             </h3>
           </div>
           <p className="text-[11px] text-slate-400 mt-1">
-            Unify tag variants against your graph taxonomy, tag sparse notes locally or via AI, and wire unlinked notes sharing canonical concepts.
+            {onContinueToPlacement ? 'Review up to five suggested tags per note, then use the saved tags to recommend Life Domain placement.' : 'Unify tag variants against your graph taxonomy, tag sparse notes locally or via AI, and wire unlinked notes sharing canonical concepts.'}
           </p>
         </div>
         <button
@@ -286,7 +290,7 @@ export const AutoTagModal: React.FC<AutoTagModalProps> = ({
             </button>
           </div>
 
-          <div className="inline-flex rounded border border-cyan-500/30 bg-[#030916] p-0.5">
+          {!onContinueToPlacement && <div className="inline-flex rounded border border-cyan-500/30 bg-[#030916] p-0.5">
             <button
               type="button"
               disabled={scanning}
@@ -313,7 +317,7 @@ export const AutoTagModal: React.FC<AutoTagModalProps> = ({
             >
               2+ Shared Tags
             </button>
-          </div>
+          </div>}
         </div>
 
         <div className="flex items-center gap-2">
@@ -406,18 +410,18 @@ export const AutoTagModal: React.FC<AutoTagModalProps> = ({
                   {scanResult.stats.totalTagsProposed}
                 </div>
               </div>
-              <div className="rounded-lg border border-cyan-500/20 bg-[#040c1a] px-3 py-2">
+              {!onContinueToPlacement && <div className="rounded-lg border border-cyan-500/20 bg-[#040c1a] px-3 py-2">
                 <div className="text-[10px] uppercase tracking-wider text-slate-400">Tag Connections</div>
                 <div className="text-sm font-bold text-emerald-300 tabular-nums">
                   {scanResult.stats.totalLinksProposed}
                 </div>
-              </div>
-              <div className="rounded-lg border border-cyan-500/20 bg-[#040c1a] px-3 py-2">
+              </div>}
+              {!onContinueToPlacement && <div className="rounded-lg border border-cyan-500/20 bg-[#040c1a] px-3 py-2">
                 <div className="text-[10px] uppercase tracking-wider text-slate-400">Cross-Domain</div>
                 <div className="text-sm font-bold text-purple-300 tabular-nums">
                   {scanResult.stats.crossDomainLinksProposed}
                 </div>
-              </div>
+              </div>}
             </div>
           )}
 
@@ -533,7 +537,7 @@ export const AutoTagModal: React.FC<AutoTagModalProps> = ({
           </div>
 
           {/* Section 2: Discovered Tag Connections */}
-          <div className="space-y-2">
+          {!onContinueToPlacement && <div className="space-y-2">
             <div className="flex items-center justify-between">
               <h4 className="text-xs font-semibold uppercase tracking-wider text-emerald-300">
                 Discovered Tag Connections ({linkProposals.length})
@@ -607,12 +611,13 @@ export const AutoTagModal: React.FC<AutoTagModalProps> = ({
                 })}
               </div>
             )}
-          </div>
+          </div>}
         </>
       )}
 
       {/* Footer */}
       <div className="flex items-center justify-end gap-2 border-t border-cyan-500/20 pt-3">
+        {onContinueToPlacement && <button type="button" onClick={onContinueToPlacement} disabled={scanning || applying} className="px-3 py-2 text-xs text-cyan-200 border border-cyan-500/30 rounded-lg">Continue without applying tags</button>}
         <button
           type="button"
           onClick={onClose}
@@ -632,8 +637,7 @@ export const AutoTagModal: React.FC<AutoTagModalProps> = ({
         >
           {applying ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Check className="w-3.5 h-3.5" />}
           <span>
-            Apply {approvedTagUpdates.length} Tag Update{approvedTagUpdates.length === 1 ? '' : 's'} &amp;{' '}
-            {approvedLinkUpdates.length} Connection{approvedLinkUpdates.length === 1 ? '' : 's'}
+            Apply {approvedTagUpdates.length} Tag Update{approvedTagUpdates.length === 1 ? '' : 's'}{onContinueToPlacement ? ' and continue' : ` & ${approvedLinkUpdates.length} Connections`}
           </span>
         </button>
       </div>

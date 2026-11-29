@@ -281,6 +281,20 @@ export const NodeInspectorModal: React.FC<NodeInspectorModalProps> = ({
     node?.customColor,
   ]);
 
+  const parsedCurrentTags = tagsText.split(',').map((t) => t.trim()).filter(Boolean);
+  const liveTagMatchedLinks = React.useMemo(() => {
+    if (!node) return [];
+    const combinedTags = Array.from(new Set([
+      ...parsedCurrentTags.map((t) => normalizeTag(t) || t),
+      ...suggestedTags.map((t) => normalizeTag(t) || t),
+    ])).filter(Boolean);
+    if (combinedTags.length === 0) return [];
+    return findTagConnectionsForSingleNode({
+      id: node.id, title: title.trim() || node.title, domainId, kind: node.kind,
+      summary: summary.trim(), content: content.trim(), tags: combinedTags, links: node.links,
+    }, allNodes, domains, 5);
+  }, [node, title, domainId, summary, content, tagsText, suggestedTags, allNodes, domains]);
+
   if (!node) return null;
 
   const handleSuggestConnections = async () => {
@@ -497,37 +511,6 @@ export const NodeInspectorModal: React.FC<NodeInspectorModalProps> = ({
       setGeneratingSummary(false);
     }
   };
-
-  const parsedCurrentTags = tagsText
-    .split(',')
-    .map((t) => t.trim())
-    .filter(Boolean);
-
-  const liveTagMatchedLinks = React.useMemo(() => {
-    if (!node) return [];
-    const combinedTags = Array.from(
-      new Set([
-        ...parsedCurrentTags.map((t) => normalizeTag(t) || t),
-        ...suggestedTags.map((t) => normalizeTag(t) || t),
-      ])
-    ).filter(Boolean);
-    if (combinedTags.length === 0) return [];
-    return findTagConnectionsForSingleNode(
-      {
-        id: node.id,
-        title: title.trim() || node.title,
-        domainId,
-        kind: node.kind,
-        summary: summary.trim(),
-        content: content.trim(),
-        tags: combinedTags,
-        links: node.links,
-      },
-      allNodes,
-      domains,
-      5
-    );
-  }, [node, title, domainId, summary, content, parsedCurrentTags, suggestedTags, allNodes, domains]);
 
   const displayedTagMatchedLinks = tagMatchedLinks.length > 0 ? tagMatchedLinks : liveTagMatchedLinks;
 
