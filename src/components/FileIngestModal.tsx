@@ -11,6 +11,7 @@ import {
   Plus,
   Archive,
   RefreshCw,
+  FolderPlus,
 } from 'lucide-react';
 import {
   BrainNode,
@@ -28,7 +29,16 @@ import {
   getConvertedMimeType,
   saveStoredFileCopy,
 } from '../utils/fileStorage';
-import { flattenDomainTree } from '../utils/domainHierarchy';
+import {
+  canCreateChildSubDomain,
+  flattenDomainTree,
+  getDomainPathLabel,
+  MAX_SUBDOMAIN_DEPTH,
+} from '../utils/domainHierarchy';
+import {
+  scanFilesForDomainSuggestions,
+  type SuggestedNewDomain,
+} from '../utils/domainSuggestion';
 
 export interface StagedIngestFile {
   id: string;
@@ -41,6 +51,7 @@ export interface StagedIngestFile {
   content: string;
   title: string;
   domainId: string;
+  suggestedNewDomain?: SuggestedNewDomain;
   summary: string;
   tags: string[];
   connectToIds: string[];
@@ -69,6 +80,12 @@ interface FileIngestModalProps {
   activeBackendTarget?: SelectedBackendTarget;
   onClose: () => void;
   onSwitchToConnectFolder?: () => void;
+  onAddDomain?: (
+    name: string,
+    color: string,
+    description: string,
+    parentDomainId?: string
+  ) => LifeDomain | null;
   onCommitNodes: (items: IngestCommitItem[]) => void;
 }
 
@@ -130,6 +147,7 @@ export const FileIngestModal: React.FC<FileIngestModalProps> = ({
   activeBackendTarget,
   onClose,
   onSwitchToConnectFolder,
+  onAddDomain,
   onCommitNodes,
 }) => {
   const [stagedFiles, setStagedFiles] = useState<StagedIngestFile[]>([]);
@@ -143,9 +161,14 @@ export const FileIngestModal: React.FC<FileIngestModalProps> = ({
   const [showPasteBox, setShowPasteBox] = useState(false);
   const [pasteName, setPasteName] = useState('');
   const [pasteContent, setPasteContent] = useState('');
+  const [showNewDomainForm, setShowNewDomainForm] = useState(false);
+  const [customDomName, setCustomDomName] = useState('');
+  const [customDomDesc, setCustomDomDesc] = useState('');
+  const [customDomColor, setCustomDomColor] = useState('#38bdf8');
+  const [customDomParentId, setCustomDomParentId] = useState('');
 
   const defaultDomainId =
-    domains.find((d) => d.id === 'learning')?.id ?? domains[0]?.id ?? 'learning';
+    domains.find((d) => d.id === 'learning')?.id ?? domains[0]?.id ?? '';
 
   const readFilesIntoStage = async (fileList: FileList | File[]) => {
     setError(null);
@@ -198,7 +221,29 @@ export const FileIngestModal: React.FC<FileIngestModalProps> = ({
     }
 
     if (loaded.length > 0) {
-      setStagedFiles((prev) => [...prev, ...loaded]);
+      const localScan = scanFilesForDomainSuggestions(
+        loaded.map((item) => ({
+          id: item.id,
+          fileName: item.fileName,
+          formatLabel: item.formatLabel,
+          contentPreview: item.encoding === 'text' ? item.content : item.summary,
+          tags: item.tags,
+        })),
+        domains
+      );
+
+      const enriched = loaded.map((item) => {
+        const decision = localScan.perFile.get(item.id);
+        if (!decision) return item;
+        return {
+          ...item,
+          domainId: decision.matchedDomainId ?? '',
+          suggestedNewDomain: decision.suggestedNewDomain,
+          rationale: decision.rationale,
+        };
+      });
+
+      setStagedFiles((prev) => [...prev, ...enriched]);
     }
   };
 
@@ -263,6 +308,7 @@ export const FileIngestModal: React.FC<FileIngestModalProps> = ({
               id: d.id,
               name: d.name,
               description: d.description,
+              ...(d.parentDomainId ? { parentDomainId: d.parentDomainId } : {}),
             })),
             existingNodes: nodes
               .filter((n) => n.kind !== 'core')
@@ -287,6 +333,7 @@ export const FileIngestModal: React.FC<FileIngestModalProps> = ({
             fileId: string;
             title: string;
             domainId: string;
+            suggestedNewDomain?: SuggestedNewDomain;
             summary: string;
             tags: string[];
             connectToIds: string[];
@@ -307,7 +354,8 @@ export const FileIngestModal: React.FC<FileIngestModalProps> = ({
             return {
               ...f,
               title: match.title || f.title,
-              domainId: match.domainId || f.domainId,
+              domainId: match.suggestedNewDomain && !match.domainId ? '' : match.domainId || f.domainId,
+              suggestedNewDomain: match.suggestedNewDomain,
               summary: match.summary || f.summary,
               content: match.convertedContent || f.content,
               tags: match.tags?.length ? match.tags : f.tags,
@@ -337,11 +385,26 @@ export const FileIngestModal: React.FC<FileIngestModalProps> = ({
     const resolvedFmt = inferDefaultResolvedFormat(cleanName, defaultTargetFormat);
     const cleanTitle = cleanName.replace(/\.[^.]+$/, '');
     const snippetText = pasteContent.trim();
+    const newId = `ingest-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+
+    const localScan = scanFilesForDomainSuggestions(
+      [
+        {
+          id: newId,
+          fileName: cleanName,
+          formatLabel: '.MD',
+          contentPreview: snippetText,
+          tags: ['ingested'],
+        },
+      ],
+      domains
+    );
+    const decision = localScan.perFile.get(newId);
 
     setStagedFiles((prev) => [
       ...prev,
       {
-        id: `ingest-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        id: newId,
         fileName: cleanName,
         mimeType: 'text/markdown',
         formatLabel: '.MD',
@@ -350,7 +413,9 @@ export const FileIngestModal: React.FC<FileIngestModalProps> = ({
         data: snippetText,
         content: snippetText.slice(0, 12000),
         title: cleanTitle,
-        domainId: defaultDomainId,
+        domainId: decision ? decision.matchedDomainId ?? '' : defaultDomainId,
+        suggestedNewDomain: decision?.suggestedNewDomain,
+        rationale: decision?.rationale,
         summary: snippetText.slice(0, 140),
         tags: ['ingested'],
         connectToIds: [],
@@ -365,6 +430,62 @@ export const FileIngestModal: React.FC<FileIngestModalProps> = ({
     setShowPasteBox(false);
   };
 
+  const handleCreateAndAssignSuggestedDomain = (suggestion: SuggestedNewDomain, onlyFileId?: string) => {
+    if (!onAddDomain) return;
+    const created = onAddDomain(
+      suggestion.name,
+      suggestion.color,
+      suggestion.description,
+      suggestion.parentDomainId
+    );
+    if (!created) return;
+
+    setStagedFiles((prev) =>
+      prev.map((item) => {
+        const matchesTarget = onlyFileId
+          ? item.id === onlyFileId
+          : item.suggestedNewDomain?.tempKey === suggestion.tempKey;
+        if (!matchesTarget) return item;
+        return {
+          ...item,
+          domainId: created.id,
+          suggestedNewDomain: undefined,
+          rationale: `Assigned to newly created domain "${created.name}".`,
+        };
+      })
+    );
+  };
+
+  const handleCreateCustomDomain = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!onAddDomain || !customDomName.trim()) return;
+    if (customDomParentId && !canCreateChildSubDomain(customDomParentId, domains)) return;
+    const created = onAddDomain(
+      customDomName.trim(),
+      customDomColor,
+      customDomDesc.trim(),
+      customDomParentId || undefined
+    );
+    if (!created) return;
+
+    setStagedFiles((prev) =>
+      prev.map((item) =>
+        !item.domainId || item.suggestedNewDomain
+          ? {
+              ...item,
+              domainId: created.id,
+              suggestedNewDomain: undefined,
+              rationale: `Assigned to newly created domain "${created.name}".`,
+            }
+          : item
+      )
+    );
+    setCustomDomName('');
+    setCustomDomDesc('');
+    setCustomDomParentId('');
+    setShowNewDomainForm(false);
+  };
+
   const handleCommitAll = async () => {
     if (stagedFiles.length === 0 || isCommitting) return;
     setIsCommitting(true);
@@ -373,8 +494,45 @@ export const FileIngestModal: React.FC<FileIngestModalProps> = ({
     try {
       const committedItems: IngestCommitItem[] = [];
       const createdAt = new Date().toLocaleString();
+      const autoCreatedByTempKey = new Map<string, string>();
 
       for (const f of stagedFiles) {
+        let resolvedDomainId = f.domainId;
+        const domainExists = Boolean(resolvedDomainId && domains.some((d) => d.id === resolvedDomainId));
+
+        if (!domainExists && f.suggestedNewDomain && onAddDomain) {
+          const cachedId = autoCreatedByTempKey.get(f.suggestedNewDomain.tempKey);
+          if (cachedId) {
+            resolvedDomainId = cachedId;
+          } else {
+            const created = onAddDomain(
+              f.suggestedNewDomain.name,
+              f.suggestedNewDomain.color,
+              f.suggestedNewDomain.description,
+              f.suggestedNewDomain.parentDomainId
+            );
+            if (created) {
+              autoCreatedByTempKey.set(f.suggestedNewDomain.tempKey, created.id);
+              resolvedDomainId = created.id;
+            }
+          }
+        }
+
+        if (!resolvedDomainId) {
+          if (defaultDomainId) {
+            resolvedDomainId = defaultDomainId;
+          } else if (onAddDomain) {
+            const fallbackCreated = onAddDomain(
+              'General Knowledge',
+              '#38bdf8',
+              'Primary knowledge domain for ingested files.'
+            );
+            resolvedDomainId = fallbackCreated?.id ?? 'general';
+          } else {
+            resolvedDomainId = 'general';
+          }
+        }
+
         const copyId = `copy-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
         const finalConvertedContent = f.sorted
           ? f.content
@@ -399,7 +557,7 @@ export const FileIngestModal: React.FC<FileIngestModalProps> = ({
 
         committedItems.push({
           title: f.title.trim() || f.fileName,
-          domainId: f.domainId,
+          domainId: resolvedDomainId,
           summary: f.summary.trim() || `Ingested copy from ${f.fileName}`,
           content: finalConvertedContent,
           tags: Array.from(
@@ -598,173 +756,429 @@ export const FileIngestModal: React.FC<FileIngestModalProps> = ({
       )}
 
       {/* Staged & Sorted Queue */}
-      {stagedFiles.length > 0 && (
-        <div className="space-y-2.5">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="text-xs font-semibold text-cyan-200">
-              Ingestion Queue ({stagedFiles.length}{' '}
-              {stagedFiles.length === 1 ? 'file' : 'files'})
-            </span>
-            <button
-              type="button"
-              onClick={() => void handleAutoSort()}
-              disabled={isSorting}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-cyan-400/55 bg-cyan-500/20 hover:bg-cyan-500/35 text-xs font-semibold text-white disabled:opacity-55 cursor-pointer"
-            >
-              {isSorting ? (
-                <Loader2 className="w-3.5 h-3.5 animate-spin" />
-              ) : (
-                <Sparkles className="w-3.5 h-3.5 text-cyan-300" />
-              )}
-              <span>
-                {isSorting
-                  ? sortProgress || 'Reading & Converting...'
-                  : 'Read, Convert & Auto-Sort with AI'}
+      {stagedFiles.length > 0 && (() => {
+        const suggestedGroupsMap = new Map<string, { suggestion: SuggestedNewDomain; count: number }>();
+        const matchedCountByDomain = new Map<string, number>();
+
+        for (const f of stagedFiles) {
+          if (f.suggestedNewDomain && !f.domainId) {
+            const existing = suggestedGroupsMap.get(f.suggestedNewDomain.tempKey);
+            if (existing) {
+              existing.count += 1;
+            } else {
+              suggestedGroupsMap.set(f.suggestedNewDomain.tempKey, {
+                suggestion: f.suggestedNewDomain,
+                count: 1,
+              });
+            }
+          } else if (f.domainId) {
+            matchedCountByDomain.set(
+              f.domainId,
+              (matchedCountByDomain.get(f.domainId) ?? 0) + 1
+            );
+          }
+        }
+
+        const suggestedGroups = Array.from(suggestedGroupsMap.values());
+        let topMatchedDomainId: string | null = null;
+        let topMatchedCount = 0;
+        for (const [domId, count] of matchedCountByDomain.entries()) {
+          if (count > topMatchedCount) {
+            topMatchedCount = count;
+            topMatchedDomainId = domId;
+          }
+        }
+        const topMatchedDomain = topMatchedDomainId
+          ? domains.find((d) => d.id === topMatchedDomainId)
+          : undefined;
+
+        return (
+          <div className="space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-xs font-semibold text-cyan-200">
+                Ingestion Queue ({stagedFiles.length}{' '}
+                {stagedFiles.length === 1 ? 'file' : 'files'})
               </span>
-            </button>
-          </div>
-
-          <ul className="space-y-2 max-h-64 overflow-y-auto pr-1">
-            {stagedFiles.map((file) => {
-              const domain = domains.find((d) => d.id === file.domainId);
-              const linkedTitles = file.connectToIds
-                .map((id) => nodes.find((n) => n.id === id)?.title)
-                .filter(Boolean);
-
-              return (
-                <li
-                  key={file.id}
-                  className="rounded-lg border border-cyan-500/25 bg-[#051022]/90 p-3 space-y-2"
+              <div className="flex items-center gap-2">
+                {onAddDomain && (
+                  <button
+                    type="button"
+                    onClick={() => setShowNewDomainForm((v) => !v)}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-cyan-500/35 bg-[#071832] hover:border-cyan-300 text-[11px] font-medium text-cyan-200 cursor-pointer whitespace-nowrap shrink-0"
+                  >
+                    <FolderPlus className="w-3.5 h-3.5" />
+                    <span>New Domain</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => void handleAutoSort()}
+                  disabled={isSorting}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-cyan-400/55 bg-cyan-500/20 hover:bg-cyan-500/35 text-xs font-semibold text-white disabled:opacity-55 cursor-pointer whitespace-nowrap shrink-0"
                 >
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="flex items-center gap-2 min-w-0 flex-1">
-                      <FileText className="w-3.5 h-3.5 text-cyan-300 shrink-0" />
-                      <input
-                        type="text"
-                        value={file.title}
-                        onChange={(e) =>
-                          setStagedFiles((prev) =>
-                            prev.map((item) =>
-                              item.id === file.id
-                                ? { ...item, title: e.target.value }
-                                : item
-                            )
-                          )
-                        }
-                        className="flex-1 min-w-0 bg-transparent text-xs font-semibold text-white border-b border-transparent focus:border-cyan-400 focus:outline-none"
-                      />
-                    </div>
+                  {isSorting ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Sparkles className="w-3.5 h-3.5 text-cyan-300" />
+                  )}
+                  <span>
+                    {isSorting
+                      ? sortProgress || 'Reading & Converting...'
+                      : 'Read, Convert & Auto-Sort with AI'}
+                  </span>
+                </button>
+              </div>
+            </div>
 
-                    <div className="flex items-center gap-2 shrink-0">
-                      {file.sorted ? (
-                        <span className="inline-flex items-center gap-1 text-[10px] text-emerald-300 font-medium">
-                          <CheckCircle2 className="w-3 h-3" />
-                          <span>Converted (.{FORMAT_EXT[file.convertedFormat]})</span>
-                        </span>
-                      ) : (
-                        file.encoding !== 'text' && (
-                          <span className="inline-flex items-center gap-1 text-[10px] text-amber-300 font-medium">
-                            <RefreshCw className="w-3 h-3" />
-                            <span>Needs AI Convert</span>
-                          </span>
-                        )
-                      )}
+            {/* Domain Scan Suggestion Banner */}
+            {(suggestedGroups.length > 0 || topMatchedDomain) && (
+              <div className="rounded-lg border border-cyan-400/35 bg-[#06152b] p-3 space-y-2">
+                {topMatchedDomain && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span
+                        className="w-2.5 h-2.5 rounded-full shrink-0"
+                        style={{ backgroundColor: topMatchedDomain.color }}
+                      />
+                      <span className="text-cyan-100 font-medium truncate">
+                        Suggested Life Domain:{' '}
+                        <strong className="text-white">
+                          {getDomainPathLabel(topMatchedDomain.id, domains)}
+                        </strong>
+                      </span>
+                      <span className="text-[11px] text-slate-400 tabular-nums whitespace-nowrap">
+                        ({topMatchedCount}/{stagedFiles.length} matched)
+                      </span>
+                    </div>
+                    {stagedFiles.length > 1 && topMatchedCount < stagedFiles.length && (
                       <button
                         type="button"
                         onClick={() =>
                           setStagedFiles((prev) =>
-                            prev.filter((item) => item.id !== file.id)
+                            prev.map((item) => ({
+                              ...item,
+                              domainId: topMatchedDomain.id,
+                              suggestedNewDomain: undefined,
+                            }))
                           )
                         }
-                        title="Remove file"
-                        className="text-slate-400 hover:text-rose-300 cursor-pointer"
+                        className="px-2 py-1 rounded border border-cyan-400/40 bg-cyan-500/15 hover:bg-cyan-500/30 text-[11px] font-medium text-cyan-100 cursor-pointer whitespace-nowrap shrink-0"
                       >
-                        <Trash2 className="w-3.5 h-3.5" />
+                        Apply to All
                       </button>
-                    </div>
+                    )}
                   </div>
+                )}
 
-                  <div className="flex flex-wrap items-center gap-2">
-                    <div className="inline-flex items-center gap-1.5">
-                      <span
-                        className="w-2 h-2 rounded-full shrink-0"
-                        style={{ backgroundColor: domain?.color ?? '#38bdf8' }}
-                      />
+                {suggestedGroups.map(({ suggestion, count }) => {
+                  const parentLabel = suggestion.parentDomainId
+                    ? getDomainPathLabel(suggestion.parentDomainId, domains)
+                    : null;
+                  return (
+                    <div
+                      key={suggestion.tempKey}
+                      className="rounded-md border border-emerald-400/35 bg-emerald-500/10 px-2.5 py-2 space-y-1.5"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2 min-w-0 flex-1">
+                          <span
+                            className="w-2.5 h-2.5 rounded-full shrink-0"
+                            style={{ backgroundColor: suggestion.color }}
+                          />
+                          <span className="text-[11px] text-emerald-200 font-medium whitespace-nowrap">
+                            {parentLabel ? 'Suggested Sub-Domain:' : 'Suggested New Domain:'}
+                          </span>
+                          <input
+                            type="text"
+                            value={suggestion.name}
+                            onChange={(e) => {
+                              const nextName = e.target.value;
+                              setStagedFiles((prev) =>
+                                prev.map((item) =>
+                                  item.suggestedNewDomain?.tempKey === suggestion.tempKey
+                                    ? {
+                                        ...item,
+                                        suggestedNewDomain: {
+                                          ...item.suggestedNewDomain,
+                                          name: nextName,
+                                        },
+                                      }
+                                    : item
+                                )
+                              );
+                            }}
+                            aria-label="Suggested domain name"
+                            className="min-w-[120px] flex-1 max-w-[210px] rounded border border-emerald-400/40 bg-[#040d1d] px-2 py-0.5 text-xs font-semibold text-white focus:outline-none focus:border-emerald-300"
+                          />
+                          <span className="text-[10px] text-slate-300 tabular-nums whitespace-nowrap">
+                            ({count} {count === 1 ? 'file' : 'files'})
+                          </span>
+                        </div>
+
+                        {onAddDomain && (
+                          <button
+                            type="button"
+                            onClick={() => handleCreateAndAssignSuggestedDomain(suggestion)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-emerald-400/60 bg-emerald-500/25 hover:bg-emerald-500/40 text-[11px] font-semibold text-white cursor-pointer whitespace-nowrap shrink-0"
+                          >
+                            <FolderPlus className="w-3 h-3" />
+                            <span>Create &amp; Assign</span>
+                          </button>
+                        )}
+                      </div>
+                      <div className="text-[10px] text-slate-300 leading-snug">
+                        {parentLabel && <span className="text-emerald-300">Under {parentLabel} · </span>}
+                        {suggestion.reason}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
+            {/* Inline Custom Domain Creator */}
+            {showNewDomainForm && onAddDomain && (
+              <form
+                onSubmit={handleCreateCustomDomain}
+                className="rounded-lg border border-cyan-400/40 bg-[#051022] p-3 space-y-2"
+              >
+                <div className="flex items-center justify-between text-xs font-semibold text-cyan-200">
+                  <span>Create Life Domain or Sub-Domain (up to L{MAX_SUBDOMAIN_DEPTH})</span>
+                  <button
+                    type="button"
+                    onClick={() => setShowNewDomainForm(false)}
+                    className="text-slate-400 hover:text-white cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  <input
+                    type="text"
+                    required
+                    value={customDomName}
+                    onChange={(e) => setCustomDomName(e.target.value)}
+                    placeholder="Domain name..."
+                    className="flex-1 min-w-[140px] rounded border border-cyan-500/30 bg-[#040d1d] px-2.5 py-1.5 text-xs text-white focus:outline-none focus:border-cyan-300"
+                  />
+                  <select
+                    value={customDomParentId}
+                    onChange={(e) => {
+                      const pid = e.target.value;
+                      setCustomDomParentId(pid);
+                      const p = domains.find((d) => d.id === pid);
+                      if (p) setCustomDomColor(p.color);
+                    }}
+                    className="rounded border border-cyan-500/30 bg-[#040d1d] px-2 py-1.5 text-xs text-white focus:outline-none focus:border-cyan-300"
+                  >
+                    <option value="">Main Domain (Top Level)</option>
+                    {flattenDomainTree(domains).map(({ domain: d, depth, indentLabel }) => {
+                      const atMax = depth >= MAX_SUBDOMAIN_DEPTH;
+                      return (
+                        <option key={d.id} value={d.id} disabled={atMax}>
+                          {indentLabel}{atMax ? ' — Max L5' : ''}
+                        </option>
+                      );
+                    })}
+                  </select>
+                  <input
+                    type="color"
+                    value={customDomColor}
+                    onChange={(e) => setCustomDomColor(e.target.value)}
+                    className="w-9 h-7 rounded border border-cyan-500/30 bg-[#040d1d] cursor-pointer"
+                  />
+                </div>
+                <div className="flex gap-2">
+                  <input
+                    type="text"
+                    value={customDomDesc}
+                    onChange={(e) => setCustomDomDesc(e.target.value)}
+                    placeholder="Focus description (optional)..."
+                    className="flex-1 rounded border border-cyan-500/30 bg-[#040d1d] px-2.5 py-1.5 text-xs text-white focus:outline-none focus:border-cyan-300"
+                  />
+                  <button
+                    type="submit"
+                    className="px-3 py-1.5 rounded border border-cyan-400/50 bg-cyan-500/25 hover:bg-cyan-500/40 text-xs font-semibold text-white cursor-pointer whitespace-nowrap shrink-0"
+                  >
+                    Create &amp; Use
+                  </button>
+                </div>
+              </form>
+            )}
+
+            <ul className="space-y-2 max-h-64 overflow-y-auto pr-1">
+              {stagedFiles.map((file) => {
+                const domain = domains.find((d) => d.id === file.domainId);
+                const linkedTitles = file.connectToIds
+                  .map((id) => nodes.find((n) => n.id === id)?.title)
+                  .filter(Boolean);
+
+                return (
+                  <li
+                    key={file.id}
+                    className="rounded-lg border border-cyan-500/25 bg-[#051022]/90 p-3 space-y-2"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="flex items-center gap-2 min-w-0 flex-1">
+                        <FileText className="w-3.5 h-3.5 text-cyan-300 shrink-0" />
+                        <input
+                          type="text"
+                          value={file.title}
+                          onChange={(e) =>
+                            setStagedFiles((prev) =>
+                              prev.map((item) =>
+                                item.id === file.id
+                                  ? { ...item, title: e.target.value }
+                                  : item
+                              )
+                            )
+                          }
+                          className="flex-1 min-w-0 bg-transparent text-xs font-semibold text-white border-b border-transparent focus:border-cyan-400 focus:outline-none"
+                        />
+                      </div>
+
+                      <div className="flex items-center gap-2 shrink-0">
+                        {file.sorted ? (
+                          <span className="inline-flex items-center gap-1 text-[10px] text-emerald-300 font-medium">
+                            <CheckCircle2 className="w-3 h-3" />
+                            <span>Converted (.{FORMAT_EXT[file.convertedFormat]})</span>
+                          </span>
+                        ) : (
+                          file.encoding !== 'text' && (
+                            <span className="inline-flex items-center gap-1 text-[10px] text-amber-300 font-medium">
+                              <RefreshCw className="w-3 h-3" />
+                              <span>Needs AI Convert</span>
+                            </span>
+                          )
+                        )}
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setStagedFiles((prev) =>
+                              prev.filter((item) => item.id !== file.id)
+                            )
+                          }
+                          title="Remove file"
+                          className="text-slate-400 hover:text-rose-300 cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      <div className="inline-flex items-center gap-1.5">
+                        <span
+                          className="w-2 h-2 rounded-full shrink-0"
+                          style={{
+                            backgroundColor:
+                              domain?.color ?? file.suggestedNewDomain?.color ?? '#38bdf8',
+                          }}
+                        />
+                        <select
+                          value={file.domainId}
+                          onChange={(e) =>
+                            setStagedFiles((prev) =>
+                              prev.map((item) =>
+                                item.id === file.id
+                                  ? {
+                                      ...item,
+                                      domainId: e.target.value,
+                                      suggestedNewDomain: e.target.value
+                                        ? undefined
+                                        : item.suggestedNewDomain,
+                                    }
+                                  : item
+                              )
+                            )
+                          }
+                          className="rounded border border-cyan-500/30 bg-[#040d1d] px-2 py-0.5 text-[11px] text-slate-100 focus:outline-none focus:border-cyan-300"
+                        >
+                          {file.suggestedNewDomain && !file.domainId && (
+                            <option value="">
+                              New Domain: {file.suggestedNewDomain.name}
+                            </option>
+                          )}
+                          {domains.length === 0 && !file.suggestedNewDomain && (
+                            <option value="">General Knowledge (auto-create)</option>
+                          )}
+                          {flattenDomainTree(domains).map(({ domain: d, indentLabel }) => (
+                            <option key={d.id} value={d.id}>
+                              {indentLabel}
+                            </option>
+                          ))}
+                        </select>
+                        {file.suggestedNewDomain && !file.domainId && onAddDomain && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              handleCreateAndAssignSuggestedDomain(
+                                file.suggestedNewDomain!,
+                                file.id
+                              )
+                            }
+                            className="px-1.5 py-0.5 rounded border border-emerald-400/50 bg-emerald-500/20 hover:bg-emerald-500/35 text-[10px] font-medium text-emerald-100 cursor-pointer whitespace-nowrap shrink-0"
+                          >
+                            + Create
+                          </button>
+                        )}
+                      </div>
+
                       <select
-                        value={file.domainId}
-                        onChange={(e) =>
+                        value={file.targetFormat}
+                        onChange={(e) => {
+                          const nextFmt = e.target.value as TargetCopyFormat;
+                          const resolved = inferDefaultResolvedFormat(
+                            file.fileName,
+                            nextFmt
+                          );
                           setStagedFiles((prev) =>
                             prev.map((item) =>
                               item.id === file.id
-                                ? { ...item, domainId: e.target.value }
+                                ? {
+                                    ...item,
+                                    targetFormat: nextFmt,
+                                    convertedFormat: resolved,
+                                    convertedFileName: `${item.fileName.replace(/\.[^.]+$/, '')}.${FORMAT_EXT[resolved]}`,
+                                  }
                                 : item
                             )
-                          )
-                        }
-                        className="rounded border border-cyan-500/30 bg-[#040d1d] px-2 py-0.5 text-[11px] text-slate-100 focus:outline-none focus:border-cyan-300"
+                          );
+                        }}
+                        title="Target converted copy format"
+                        className="rounded border border-cyan-500/30 bg-[#040d1d] px-2 py-0.5 text-[11px] text-cyan-200 focus:outline-none focus:border-cyan-300"
                       >
-                        {flattenDomainTree(domains).map(({ domain: d, indentLabel }) => (
-                          <option key={d.id} value={d.id}>
-                            {indentLabel}
-                          </option>
-                        ))}
+                        <option value="auto">Copy: Auto</option>
+                        <option value="markdown">Copy: .md</option>
+                        <option value="json">Copy: .json</option>
+                        <option value="text">Copy: .txt</option>
+                        <option value="csv">Copy: .csv</option>
                       </select>
+
+                      <span className="text-[10px] font-mono text-slate-400">
+                        {file.fileName} ({file.formatLabel} · {formatBytes(file.size)})
+                      </span>
                     </div>
 
-                    <select
-                      value={file.targetFormat}
-                      onChange={(e) => {
-                        const nextFmt = e.target.value as TargetCopyFormat;
-                        const resolved = inferDefaultResolvedFormat(
-                          file.fileName,
-                          nextFmt
-                        );
-                        setStagedFiles((prev) =>
-                          prev.map((item) =>
-                            item.id === file.id
-                              ? {
-                                  ...item,
-                                  targetFormat: nextFmt,
-                                  convertedFormat: resolved,
-                                  convertedFileName: `${item.fileName.replace(/\.[^.]+$/, '')}.${FORMAT_EXT[resolved]}`,
-                                }
-                              : item
-                          )
-                        );
-                      }}
-                      title="Target converted copy format"
-                      className="rounded border border-cyan-500/30 bg-[#040d1d] px-2 py-0.5 text-[11px] text-cyan-200 focus:outline-none focus:border-cyan-300"
-                    >
-                      <option value="auto">Copy: Auto</option>
-                      <option value="markdown">Copy: .md</option>
-                      <option value="json">Copy: .json</option>
-                      <option value="text">Copy: .txt</option>
-                      <option value="csv">Copy: .csv</option>
-                    </select>
+                    <p className="text-[11px] text-slate-300/90 leading-snug">
+                      {file.summary}
+                    </p>
 
-                    <span className="text-[10px] font-mono text-slate-400">
-                      {file.fileName} ({file.formatLabel} · {formatBytes(file.size)})
-                    </span>
-                  </div>
-
-                  <p className="text-[11px] text-slate-300/90 leading-snug">
-                    {file.summary}
-                  </p>
-
-                  {(file.rationale || linkedTitles.length > 0) && (
-                    <div className="text-[10px] text-cyan-200/80 border-t border-cyan-500/15 pt-1.5 space-y-0.5">
-                      {file.rationale && <div>Why: {file.rationale}</div>}
-                      {linkedTitles.length > 0 && (
-                        <div>Auto-links: {linkedTitles.join(' · ')}</div>
-                      )}
-                    </div>
-                  )}
-                </li>
-              );
-            })}
-          </ul>
-        </div>
-      )}
+                    {(file.rationale || linkedTitles.length > 0) && (
+                      <div className="text-[10px] text-cyan-200/80 border-t border-cyan-500/15 pt-1.5 space-y-0.5">
+                        {file.rationale && <div>Why: {file.rationale}</div>}
+                        {linkedTitles.length > 0 && (
+                          <div>Auto-links: {linkedTitles.join(' · ')}</div>
+                        )}
+                      </div>
+                    )}
+                  </li>
+                );
+              })}
+            </ul>
+          </div>
+        );
+      })()}
 
       <div className="flex items-center justify-end gap-2 pt-2 border-t border-cyan-500/20">
         <button

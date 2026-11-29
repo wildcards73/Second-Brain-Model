@@ -77,6 +77,17 @@ export function resolveVaultPath(vaultRoot: string, relativePath: string): strin
   if (resolved !== normalizedRoot && !resolved.startsWith(normalizedRoot + path.sep)) {
     throw new Error(`Path escapes configured vault boundary: ${relativePath}`);
   }
+  let current = normalizedRoot;
+  for (const part of path.relative(normalizedRoot, resolved).split(path.sep).filter(Boolean)) {
+    current = path.join(current, part);
+    try {
+      if (fs.lstatSync(current).isSymbolicLink()) {
+        throw new Error(`Vault path contains a symbolic link or junction: ${relativePath}`);
+      }
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+    }
+  }
   return resolved;
 }
 

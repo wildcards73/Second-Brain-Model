@@ -50,6 +50,17 @@ import {
   pickFolderWithOsDialog,
 } from './folderPicker.ts';
 import { GitUpdaterService } from './gitUpdater.ts';
+import type { LifeDomain } from '../src/types/brain.ts';
+import {
+  getDomainDepth as getArrayDomainDepth,
+  getDomainPathLabel as getArrayDomainPathLabel,
+} from '../src/utils/domainHierarchy.ts';
+import {
+  sanitizeSuggestedNewDomain,
+  scanFilesForDomainSuggestions,
+  type BatchSuggestedDomainGroup,
+  type SuggestedNewDomain,
+} from '../src/utils/domainSuggestion.ts';
 
 function resolveBrainTaskProvider(body: Record<string, unknown> | undefined): {
   providerId: ProviderId;
@@ -92,6 +103,32 @@ export function createSecondBrainApp(
   } = {}
 ): ServerServices {
   const app = express();
+  app.use('/api', (req, res, next) => {
+    const host = req.headers.host;
+    const origin = req.headers.origin;
+    if (!host || /[\s,/@\\]/.test(host)) return res.status(403).json({ error: 'Invalid request host.' });
+    try {
+      const hostname = new URL(`http://${host}`).hostname.toLowerCase();
+      const configured = process.env.SECOND_BRAIN_HOST?.trim().toLowerCase();
+      if (!['localhost', '127.0.0.1', '[::1]'].includes(hostname) && hostname !== configured) {
+        return res.status(403).json({ error: 'Unrecognized request host.' });
+      }
+    } catch {
+      return res.status(403).json({ error: 'Invalid request host.' });
+    }
+    if (origin) {
+      try {
+        const parsed = new URL(origin);
+        if (parsed.host.toLowerCase() !== host.toLowerCase() || !['http:', 'https:'].includes(parsed.protocol)) {
+          return res.status(403).json({ error: 'Cross-origin requests are not permitted.' });
+        }
+      } catch {
+        return res.status(403).json({ error: 'Invalid request origin.' });
+      }
+    }
+    if (req.headers['sec-fetch-site'] === 'cross-site') return res.status(403).json({ error: 'Cross-site requests are not permitted.' });
+    next();
+  });
   app.use(express.json({ limit: '25mb' }));
   app.use((_req, _res, next) => {
     reloadLocalEnvIfChanged(options.envFilePath);
@@ -113,7 +150,7 @@ export function createSecondBrainApp(
 
   const assertSameOrigin = (req: express.Request, res: express.Response): boolean => {
     const origin = req.headers.origin;
-    const expectedHost = String(req.headers['x-forwarded-host'] || req.headers.host || '')
+    const expectedHost = String(req.headers.host || '')
       .split(',')[0]
       .trim();
     if (origin && expectedHost) {
@@ -714,14 +751,30 @@ export function createSecondBrainApp(
       }
 
       const target = resolveBrainTaskProvider(body);
-      const domainList = Array.isArray(domains) ? domains : [];
-      const validDomainIds = new Set(domainList.map((d: { id?: string }) => String(d.id ?? '')));
-      const fallbackDomainId = (domainList[0] as { id?: string } | undefined)?.id ?? 'learning';
+      const rawDomainList = Array.isArray(domains) ? domains : [];
+      const typedDomains: LifeDomain[] = rawDomainList.map((d: Record<string, unknown>) => ({
+        id: String(d.id ?? ''),
+        name: String(d.name ?? d.id ?? ''),
+        color: String(d.color ?? '#38bdf8'),
+        glowColor: String(d.glowColor ?? 'rgba(56, 189, 248, 0.5)'),
+        description: String(d.description ?? ''),
+        baseCount: Number(d.baseCount ?? 0),
+        ...(typeof d.parentDomainId === 'string' && d.parentDomainId
+          ? { parentDomainId: d.parentDomainId, isSubDomain: true }
+          : {}),
+      })).filter((d) => d.id.length > 0);
+
+      const validDomainIds = new Set(typedDomains.map((d) => d.id));
+      const fallbackDomainId = typedDomains[0]?.id ?? '';
       const nodeList = Array.isArray(existingNodes) ? existingNodes : [];
       const validNodeIds = new Set(nodeList.map((n: { id?: string }) => String(n.id ?? '')));
 
-      const domainsContext = domainList
-        .map((d: { id?: string; name?: string; description?: string }) => `- id="${d.id}" | name="${d.name}" | description="${d.description ?? ''}"`)
+      const domainsContext = typedDomains
+        .map((d) => {
+          const depth = getArrayDomainDepth(d.id, typedDomains);
+          const pathLabel = getArrayDomainPathLabel(d.id, typedDomains);
+          return `- id="${d.id}" | path="${pathLabel}" | depth=L${depth} (${depth >= MAX_SUBDOMAIN_DEPTH ? 'max depth' : 'can host sub-domain'}) | description="${d.description ?? ''}"`;
+        })
         .join('\n');
       const nodesContext = nodeList
         .slice(0, 60)
@@ -731,6 +784,17 @@ export function createSecondBrainApp(
       const batchInputs = files.slice(0, 8) as IncomingFilePayload[];
       const extractedFiles = await Promise.all(
         batchInputs.map((f, idx) => extractUniversalFileContent(f, idx))
+      );
+
+      const localScan = scanFilesForDomainSuggestions(
+        extractedFiles.map((ef) => ({
+          id: ef.id,
+          fileName: ef.fileName,
+          relativePath: ef.relativePath,
+          formatLabel: ef.formatLabel,
+          contentPreview: ef.textSummary,
+        })),
+        typedDomains
       );
 
       const targetFormatMap = new Map<string, string>();
@@ -753,8 +817,9 @@ export function createSecondBrainApp(
 
       const prompt = [
         'Analyze, classify, and CONVERT each ingested file into a clean knowledge copy in the requested targetFormat.',
-        'Available Domains:',
-        domainsContext || '(none)',
+        'For each file: assign the best matching existing domainId (including nested sub-domains). If Available Domains is empty OR none of the existing domains fit well (or a dedicated sub-domain under a depth < 5 parent is needed), set domainId="__NEW__" and include suggestedNewDomain.',
+        'Available Domains (Hierarchy L0=Main, up to L5 Sub-Domains):',
+        domainsContext || '(none — suggest creating appropriate new Life Domain(s) via suggestedNewDomain)',
         '',
         'Existing Knowledge Nodes:',
         nodesContext || '(none)',
@@ -777,10 +842,10 @@ export function createSecondBrainApp(
         modelId: target.modelId,
         customBaseUrl: target.customBaseUrl,
         systemInstruction:
-          'You are the Second Brain OS Universal Ingestion & Format Conversion Engine. Return JSON: {"sortedFiles": [{"fileId": string, "title": string, "domainId": string, "summary": string, "tags": string[], "connectToIds": string[], "rationale": string, "convertedFormat": "markdown"|"json"|"text"|"csv", "convertedFileName": string, "convertedContent": string}]}.',
+          'You are the Second Brain OS Universal Ingestion & Format Conversion Engine. Classify each file into the best matching existing Life Domain or propose creating a new Life Domain / Sub-Domain (up to L5) when existing domains do not fit or none exist. Return JSON: {"sortedFiles": [{"fileId": string, "title": string, "domainId": string, "suggestedNewDomain"?: {"name": string, "description": string, "parentDomainId"?: string, "color"?: string, "reason": string}, "summary": string, "tags": string[], "connectToIds": string[], "rationale": string, "convertedFormat": "markdown"|"json"|"text"|"csv", "convertedFileName": string, "convertedContent": string}]}.',
         userPrompt: prompt,
         inlineParts,
-        maxTokens: 2800,
+        maxTokens: 3000,
         geminiResponseSchema: {
           type: Type.OBJECT,
           properties: {
@@ -792,6 +857,16 @@ export function createSecondBrainApp(
                   fileId: { type: Type.STRING },
                   title: { type: Type.STRING },
                   domainId: { type: Type.STRING },
+                  suggestedNewDomain: {
+                    type: Type.OBJECT,
+                    properties: {
+                      name: { type: Type.STRING },
+                      description: { type: Type.STRING },
+                      parentDomainId: { type: Type.STRING },
+                      color: { type: Type.STRING },
+                      reason: { type: Type.STRING },
+                    },
+                  },
                   summary: { type: Type.STRING },
                   tags: { type: Type.ARRAY, items: { type: Type.STRING } },
                   connectToIds: { type: Type.ARRAY, items: { type: Type.STRING } },
@@ -812,6 +887,8 @@ export function createSecondBrainApp(
       });
 
       const extByFormat: Record<string, string> = { markdown: 'md', json: 'json', csv: 'csv', text: 'txt' };
+      const suggestedDomainGroups = new Map<string, BatchSuggestedDomainGroup>();
+
       const sanitized = (exec.data.sortedFiles ?? []).map((item) => {
         const fid = String(item.fileId ?? '');
         const requestedFmt = targetFormatMap.get(fid) ?? 'auto';
@@ -826,10 +903,52 @@ export function createSecondBrainApp(
         const baseName = (sourceMeta?.fileName ?? String(item.title ?? 'ingested')).replace(/\.[^.]+$/, '');
         const fallbackFileName = `${baseName}.${extByFormat[resolvedFmt] ?? 'md'}`;
 
+        const rawDomainId = String(item.domainId ?? '').trim();
+        const sanitizedNew = sanitizeSuggestedNewDomain(item.suggestedNewDomain, typedDomains);
+        const localDecision = localScan.perFile.get(fid);
+
+        let resolvedDomainId = '';
+        let suggestedNewDomain: SuggestedNewDomain | undefined;
+
+        if (sanitizedNew.existingDomainId) {
+          resolvedDomainId = sanitizedNew.existingDomainId;
+        } else if (
+          sanitizedNew.suggestedNewDomain &&
+          (rawDomainId === '__NEW__' ||
+            !validDomainIds.has(rawDomainId) ||
+            typedDomains.length === 0 ||
+            sanitizedNew.suggestedNewDomain.parentDomainId === rawDomainId)
+        ) {
+          resolvedDomainId = validDomainIds.has(rawDomainId) ? rawDomainId : '';
+          suggestedNewDomain = sanitizedNew.suggestedNewDomain;
+        } else if (validDomainIds.has(rawDomainId)) {
+          resolvedDomainId = rawDomainId;
+        } else if (localDecision?.matchedDomainId) {
+          resolvedDomainId = localDecision.matchedDomainId;
+        } else if (localDecision?.suggestedNewDomain) {
+          resolvedDomainId = '';
+          suggestedNewDomain = localDecision.suggestedNewDomain;
+        } else {
+          resolvedDomainId = fallbackDomainId;
+        }
+
+        if (suggestedNewDomain) {
+          const existingGroup = suggestedDomainGroups.get(suggestedNewDomain.tempKey);
+          if (existingGroup) {
+            existingGroup.fileIds.push(fid);
+          } else {
+            suggestedDomainGroups.set(suggestedNewDomain.tempKey, {
+              ...suggestedNewDomain,
+              fileIds: [fid],
+            });
+          }
+        }
+
         return {
           fileId: fid,
           title: String(item.title ?? 'Untitled Note').trim(),
-          domainId: validDomainIds.has(String(item.domainId)) ? String(item.domainId) : fallbackDomainId,
+          domainId: resolvedDomainId,
+          ...(suggestedNewDomain ? { suggestedNewDomain } : {}),
           summary: String(item.summary ?? '').trim(),
           tags: Array.isArray(item.tags)
             ? item.tags.map((t) => String(t).trim().toLowerCase().replace(/^#/, '')).filter(Boolean).slice(0, 6)
@@ -837,7 +956,7 @@ export function createSecondBrainApp(
           connectToIds: Array.isArray(item.connectToIds)
             ? item.connectToIds.map(String).filter((id) => validNodeIds.has(id)).slice(0, 4)
             : [],
-          rationale: String(item.rationale ?? '').trim(),
+          rationale: String(item.rationale ?? '').trim() || suggestedNewDomain?.reason || '',
           convertedFormat: resolvedFmt,
           convertedFileName: String(item.convertedFileName || fallbackFileName).trim(),
           convertedContent:
@@ -847,6 +966,7 @@ export function createSecondBrainApp(
 
       res.json({
         sortedFiles: sanitized,
+        suggestedNewDomains: Array.from(suggestedDomainGroups.values()),
         usedProvider: {
           providerId: exec.providerId,
           providerName: exec.providerName,
@@ -872,9 +992,21 @@ export function createSecondBrainApp(
       }
 
       const target = resolveBrainTaskProvider(body);
-      const domainList = Array.isArray(domains) ? domains : [];
-      const validDomainIds = new Set(domainList.map((d: { id?: string }) => String(d.id ?? '')));
-      const fallbackDomainId = (domainList[0] as { id?: string } | undefined)?.id ?? 'learning';
+      const rawDomainList = Array.isArray(domains) ? domains : [];
+      const typedDomains: LifeDomain[] = rawDomainList.map((d: Record<string, unknown>) => ({
+        id: String(d.id ?? ''),
+        name: String(d.name ?? d.id ?? ''),
+        color: String(d.color ?? '#38bdf8'),
+        glowColor: String(d.glowColor ?? 'rgba(56, 189, 248, 0.5)'),
+        description: String(d.description ?? ''),
+        baseCount: Number(d.baseCount ?? 0),
+        ...(typeof d.parentDomainId === 'string' && d.parentDomainId
+          ? { parentDomainId: d.parentDomainId, isSubDomain: true }
+          : {}),
+      })).filter((d) => d.id.length > 0);
+
+      const validDomainIds = new Set(typedDomains.map((d) => d.id));
+      const fallbackDomainId = typedDomains[0]?.id ?? '';
       const nodeList = Array.isArray(existingNodes) ? existingNodes : [];
       const validNodeIds = new Set(nodeList.map((n: { id?: string }) => String(n.id ?? '')));
 
@@ -884,8 +1016,27 @@ export function createSecondBrainApp(
       );
       const validFileIds = new Set(extractedFiles.map((f) => f.id));
 
-      const domainsContext = domainList
-        .map((d: { id?: string; name?: string; description?: string }) => `- id="${d.id}" | name="${d.name}" | description="${d.description ?? ''}"`)
+      const cleanFolderName = String(folderName ?? 'Connected Folder').trim() || 'Connected Folder';
+      const cleanCriteria = String(requiredInfoCriteria ?? '').trim();
+
+      const localScan = scanFilesForDomainSuggestions(
+        extractedFiles.map((ef) => ({
+          id: ef.id,
+          fileName: ef.fileName,
+          relativePath: ef.relativePath,
+          formatLabel: ef.formatLabel,
+          contentPreview: ef.textSummary,
+        })),
+        typedDomains,
+        { folderName: cleanFolderName }
+      );
+
+      const domainsContext = typedDomains
+        .map((d) => {
+          const depth = getArrayDomainDepth(d.id, typedDomains);
+          const pathLabel = getArrayDomainPathLabel(d.id, typedDomains);
+          return `- id="${d.id}" | path="${pathLabel}" | depth=L${depth} (${depth >= MAX_SUBDOMAIN_DEPTH ? 'max depth' : 'can host sub-domain'}) | description="${d.description ?? ''}"`;
+        })
         .join('\n');
       const nodesContext = nodeList
         .slice(0, 60)
@@ -895,13 +1046,12 @@ export function createSecondBrainApp(
         .map((f) => `FILE id="${f.id}" path="${f.relativePath}" name="${f.fileName}" format="${f.formatLabel}" mime="${f.mimeType}" size=${f.size}\nEXTRACTED CONTENT:\n${f.textSummary.slice(0, 5000)}\n---`)
         .join('\n\n');
 
-      const cleanFolderName = String(folderName ?? 'Connected Folder').trim() || 'Connected Folder';
-      const cleanCriteria = String(requiredInfoCriteria ?? '').trim();
-
       const prompt = [
         `Connect and index files from the pre-existing folder "${cleanFolderName}" as lightweight file-location references.`,
+        'Recommend the best matching Life Domain (including nested sub-domains) for the folder and each file. If Available Domains is empty OR existing domains do not fit well (or a new sub-domain under a depth < 5 parent fits better), set recommendedDomainId / domainId to "__NEW__" and provide suggestedNewDomain.',
         cleanCriteria ? `Required Information Criteria: "${cleanCriteria}".` : '',
-        'Available Domains:', domainsContext || '(none)',
+        'Available Domains (Hierarchy L0=Main, up to L5 Sub-Domains):',
+        domainsContext || '(none — suggest creating appropriate new Life Domain(s) via suggestedNewDomain)',
         'Existing Knowledge Nodes:', nodesContext || '(none)',
         'Connected Folder Files Batch:', filesContext,
       ].join('\n');
@@ -921,10 +1071,10 @@ export function createSecondBrainApp(
         modelId: target.modelId,
         customBaseUrl: target.customBaseUrl,
         systemInstruction:
-          'You are the Second Brain OS Folder Reference & Intelligence Engine. Return JSON: {"folderOverview": {"detectedTheme": string, "summary": string, "recommendedDomainId": string}, "analyzedFiles": [{"fileId": string, "title": string, "domainId": string, "summary": string, "detectedFormat": string, "tags": string[], "analysisReady": boolean, "infoAssessment": string, "connectToIds": string[], "relatedFileIds": string[], "priority": "high"|"medium"|"low", "rationale": string}]}.',
+          'You are the Second Brain OS Folder Reference & Intelligence Engine. Recommend an existing Life Domain or suggest creating a new Life Domain / Sub-Domain (up to L5) when existing domains do not fit or none exist. Return JSON: {"folderOverview": {"detectedTheme": string, "summary": string, "recommendedDomainId": string, "suggestedNewDomain"?: {"name": string, "description": string, "parentDomainId"?: string, "color"?: string, "reason": string}}, "analyzedFiles": [{"fileId": string, "title": string, "domainId": string, "suggestedNewDomain"?: {"name": string, "description": string, "parentDomainId"?: string, "color"?: string, "reason": string}, "summary": string, "detectedFormat": string, "tags": string[], "analysisReady": boolean, "infoAssessment": string, "connectToIds": string[], "relatedFileIds": string[], "priority": "high"|"medium"|"low", "rationale": string}]}.',
         userPrompt: prompt,
         inlineParts,
-        maxTokens: 2800,
+        maxTokens: 3000,
         geminiResponseSchema: {
           type: Type.OBJECT,
           properties: {
@@ -934,6 +1084,16 @@ export function createSecondBrainApp(
                 detectedTheme: { type: Type.STRING },
                 summary: { type: Type.STRING },
                 recommendedDomainId: { type: Type.STRING },
+                suggestedNewDomain: {
+                  type: Type.OBJECT,
+                  properties: {
+                    name: { type: Type.STRING },
+                    description: { type: Type.STRING },
+                    parentDomainId: { type: Type.STRING },
+                    color: { type: Type.STRING },
+                    reason: { type: Type.STRING },
+                  },
+                },
               },
               required: ['detectedTheme', 'summary', 'recommendedDomainId'],
             },
@@ -945,6 +1105,16 @@ export function createSecondBrainApp(
                   fileId: { type: Type.STRING },
                   title: { type: Type.STRING },
                   domainId: { type: Type.STRING },
+                  suggestedNewDomain: {
+                    type: Type.OBJECT,
+                    properties: {
+                      name: { type: Type.STRING },
+                      description: { type: Type.STRING },
+                      parentDomainId: { type: Type.STRING },
+                      color: { type: Type.STRING },
+                      reason: { type: Type.STRING },
+                    },
+                  },
                   summary: { type: Type.STRING },
                   detectedFormat: { type: Type.STRING },
                   tags: { type: Type.ARRAY, items: { type: Type.STRING } },
@@ -967,13 +1137,48 @@ export function createSecondBrainApp(
       });
 
       const overview = exec.data.folderOverview ?? {};
+      const rawRecDomainId = String(overview.recommendedDomainId ?? '').trim();
+      const sanitizedOverviewNew = sanitizeSuggestedNewDomain(overview.suggestedNewDomain, typedDomains);
+
+      let resolvedOverviewDomainId = '';
+      let overviewSuggestedNew: SuggestedNewDomain | undefined;
+
+      if (sanitizedOverviewNew.existingDomainId) {
+        resolvedOverviewDomainId = sanitizedOverviewNew.existingDomainId;
+      } else if (
+        sanitizedOverviewNew.suggestedNewDomain &&
+        (rawRecDomainId === '__NEW__' ||
+          !validDomainIds.has(rawRecDomainId) ||
+          typedDomains.length === 0 ||
+          sanitizedOverviewNew.suggestedNewDomain.parentDomainId === rawRecDomainId)
+      ) {
+        resolvedOverviewDomainId = validDomainIds.has(rawRecDomainId) ? rawRecDomainId : '';
+        overviewSuggestedNew = sanitizedOverviewNew.suggestedNewDomain;
+      } else if (validDomainIds.has(rawRecDomainId)) {
+        resolvedOverviewDomainId = rawRecDomainId;
+      } else if (localScan.recommendedExistingDomainId) {
+        resolvedOverviewDomainId = localScan.recommendedExistingDomainId;
+      } else if (localScan.suggestedNewDomains[0]) {
+        resolvedOverviewDomainId = '';
+        overviewSuggestedNew = localScan.suggestedNewDomains[0];
+      } else {
+        resolvedOverviewDomainId = fallbackDomainId;
+      }
+
       const sanitizedOverview = {
         detectedTheme: String(overview.detectedTheme ?? 'Folder Knowledge Cluster').trim(),
         summary: String(overview.summary ?? '').trim(),
-        recommendedDomainId: validDomainIds.has(String(overview.recommendedDomainId ?? ''))
-          ? String(overview.recommendedDomainId)
-          : fallbackDomainId,
+        recommendedDomainId: resolvedOverviewDomainId,
+        ...(overviewSuggestedNew ? { suggestedNewDomain: overviewSuggestedNew } : {}),
       };
+
+      const suggestedDomainGroups = new Map<string, BatchSuggestedDomainGroup>();
+      if (overviewSuggestedNew) {
+        suggestedDomainGroups.set(overviewSuggestedNew.tempKey, {
+          ...overviewSuggestedNew,
+          fileIds: [],
+        });
+      }
 
       const sanitizedFiles = (exec.data.analyzedFiles ?? []).map((item) => {
         const selfId = String(item.fileId ?? '');
@@ -990,10 +1195,55 @@ export function createSecondBrainApp(
           new Set([...baseTags.slice(0, 5), analysisReady ? 'analysis-ready' : 'needs-info', locationTag])
         );
 
+        const rawItemDomainId = String(item.domainId ?? '').trim();
+        const sanitizedItemNew = sanitizeSuggestedNewDomain(item.suggestedNewDomain, typedDomains);
+        const localDecision = localScan.perFile.get(selfId);
+
+        let resolvedItemDomainId = '';
+        let itemSuggestedNew: SuggestedNewDomain | undefined;
+
+        if (sanitizedItemNew.existingDomainId) {
+          resolvedItemDomainId = sanitizedItemNew.existingDomainId;
+        } else if (
+          sanitizedItemNew.suggestedNewDomain &&
+          (rawItemDomainId === '__NEW__' ||
+            !validDomainIds.has(rawItemDomainId) ||
+            typedDomains.length === 0 ||
+            sanitizedItemNew.suggestedNewDomain.parentDomainId === rawItemDomainId)
+        ) {
+          resolvedItemDomainId = validDomainIds.has(rawItemDomainId) ? rawItemDomainId : '';
+          itemSuggestedNew = sanitizedItemNew.suggestedNewDomain;
+        } else if (validDomainIds.has(rawItemDomainId)) {
+          resolvedItemDomainId = rawItemDomainId;
+        } else if (overviewSuggestedNew && !resolvedOverviewDomainId) {
+          resolvedItemDomainId = '';
+          itemSuggestedNew = overviewSuggestedNew;
+        } else if (localDecision?.matchedDomainId) {
+          resolvedItemDomainId = localDecision.matchedDomainId;
+        } else if (localDecision?.suggestedNewDomain) {
+          resolvedItemDomainId = '';
+          itemSuggestedNew = localDecision.suggestedNewDomain;
+        } else {
+          resolvedItemDomainId = resolvedOverviewDomainId || fallbackDomainId;
+        }
+
+        if (itemSuggestedNew) {
+          const existingGroup = suggestedDomainGroups.get(itemSuggestedNew.tempKey);
+          if (existingGroup) {
+            existingGroup.fileIds.push(selfId);
+          } else {
+            suggestedDomainGroups.set(itemSuggestedNew.tempKey, {
+              ...itemSuggestedNew,
+              fileIds: [selfId],
+            });
+          }
+        }
+
         return {
           fileId: selfId,
           title: String(item.title ?? 'Untitled File Reference').trim(),
-          domainId: validDomainIds.has(String(item.domainId)) ? String(item.domainId) : fallbackDomainId,
+          domainId: resolvedItemDomainId,
+          ...(itemSuggestedNew ? { suggestedNewDomain: itemSuggestedNew } : {}),
           summary: String(item.summary ?? '').trim(),
           detectedFormat: String(item.detectedFormat || sourceMeta?.formatLabel || 'File').trim(),
           tags: mergedTags,
@@ -1007,13 +1257,14 @@ export function createSecondBrainApp(
             ? item.relatedFileIds.map(String).filter((id) => id !== selfId && validFileIds.has(id)).slice(0, 3)
             : [],
           priority,
-          rationale: String(item.rationale ?? '').trim(),
+          rationale: String(item.rationale ?? '').trim() || itemSuggestedNew?.reason || '',
         };
       });
 
       res.json({
         folderOverview: sanitizedOverview,
         analyzedFiles: sanitizedFiles,
+        suggestedNewDomains: Array.from(suggestedDomainGroups.values()),
         usedProvider: {
           providerId: exec.providerId,
           providerName: exec.providerName,

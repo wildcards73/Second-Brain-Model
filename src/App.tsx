@@ -37,7 +37,6 @@ import {
 } from './types/brain';
 import { TopHeader } from './components/TopHeader';
 import { LeftSidebar } from './components/LeftSidebar';
-import { RightSidebar } from './components/RightSidebar';
 import { KnowledgeMapCanvas } from './components/KnowledgeMapCanvas';
 import { CenterSubViews } from './components/CenterSubViews';
 import { BottomCenterStrip } from './components/BottomCenterStrip';
@@ -70,6 +69,10 @@ import {
   getDomainDepth,
   toggleNodeLinkWithSubDomainCleanup,
 } from './utils/domainHierarchy';
+import {
+  generateUniqueDomainId,
+  slugifyDomainName,
+} from './utils/domainSuggestion';
 
 const LEGACY_STORAGE_KEY = 'second-brain-os-v1';
 const WORKSPACE_MODE_KEY = 'second-brain-os-workspace-mode-v1';
@@ -133,6 +136,8 @@ export default function App() {
   const [confirmingBlankStart, setConfirmingBlankStart] = useState(false);
   const [isSwitchingWorkspace, setIsSwitchingWorkspace] = useState(false);
   const initialVaultSyncedRef = useRef(false);
+  const latestDomainsRef = useRef<LifeDomain[]>(brain.domains);
+  latestDomainsRef.current = brain.domains;
   const [centerTab, setCenterTab] = useState<CenterTab>('knowledge-map');
   const [mapViewMode, setMapViewMode] = useState<MapViewMode>('graph');
   const [isCenterExpanded, setIsCenterExpanded] = useState(false);
@@ -1322,6 +1327,131 @@ export default function App() {
     setSelectedNodeId(newId);
   };
 
+  const handleAddDomain = (
+    name: string,
+    color: string,
+    description: string,
+    parentDomainId?: string
+  ): LifeDomain | null => {
+    const cleanName = name.trim();
+    const slug = slugifyDomainName(cleanName);
+    if (!slug) return null;
+
+    const currentSnapshot = latestDomainsRef.current;
+    const parentDom = parentDomainId
+      ? currentSnapshot.find((d) => d.id === parentDomainId)
+      : undefined;
+    if (parentDomainId && !parentDom) return null;
+    if (parentDom && !canCreateChildSubDomain(parentDom.id, currentSnapshot)) {
+      return null;
+    }
+
+    if (!parentDom) {
+      const existingTop = currentSnapshot.find((d) => d.id === slug);
+      if (existingTop) {
+        return existingTop;
+      }
+    }
+
+    const id = generateUniqueDomainId(cleanName, currentSnapshot, parentDom?.id);
+    const childDepth = parentDom ? getDomainDepth(parentDom.id, currentSnapshot) + 1 : 0;
+    const resolvedColor = /^#[0-9a-fA-F]{6}$/.test(color) ? color : '#38bdf8';
+
+    const createdDomain: LifeDomain = {
+      id,
+      name: cleanName,
+      color: resolvedColor,
+      glowColor: `${resolvedColor}88`,
+      description:
+        description.trim() ||
+        (parentDom ? `Sub-domain (L${childDepth}) under ${parentDom.name}` : 'Custom life domain'),
+      baseCount: 0,
+      ...(parentDom ? { parentDomainId: parentDom.id, isSubDomain: true } : {}),
+    };
+
+    latestDomainsRef.current = [...currentSnapshot, createdDomain];
+
+    setBrain((prev) => {
+      if (prev.domains.some((d) => d.id === createdDomain.id)) {
+        return prev;
+      }
+
+      const prevParentDom = parentDomainId
+        ? prev.domains.find((d) => d.id === parentDomainId)
+        : undefined;
+      if (parentDomainId && !prevParentDom) return prev;
+      if (prevParentDom && !canCreateChildSubDomain(prevParentDom.id, prev.domains)) {
+        return prev;
+      }
+
+      const prevChildDepth = prevParentDom
+        ? getDomainDepth(prevParentDom.id, prev.domains) + 1
+        : 0;
+      const parentHub = prevParentDom
+        ? prev.nodes.find((n) => n.kind === 'hub' && n.domainId === prevParentDom.id)
+        : undefined;
+      const siblingCount = prev.domains.filter(
+        (d) => (d.parentDomainId || undefined) === prevParentDom?.id
+      ).length;
+      const existingMainHubs = prev.nodes.filter(
+        (n) => n.kind === 'hub' && !n.isSubDomainHub
+      ).length;
+
+      const angle = parentHub
+        ? Math.atan2(parentHub.y, parentHub.x) +
+          (siblingCount % 2 === 0 ? 1 : -1) * (0.35 + Math.floor(siblingCount / 2) * 0.25)
+        : (existingMainHubs * 2.39996) % (Math.PI * 2);
+      const rx = parentHub ? Math.max(68, 108 - (prevChildDepth - 1) * 9) : 195;
+      const ry = parentHub ? Math.max(54, 88 - (prevChildDepth - 1) * 7) : 145;
+      const hx = parentHub
+        ? Math.round(Math.max(-390, Math.min(390, parentHub.x + Math.cos(angle) * rx)))
+        : Math.round(Math.cos(angle) * rx);
+      const hy = parentHub
+        ? Math.round(Math.max(-270, Math.min(270, parentHub.y + Math.sin(angle) * ry)))
+        : Math.round(Math.sin(angle) * ry);
+
+      const hubId = `hub-${createdDomain.id}`;
+      const parentLinkId = parentHub ? parentHub.id : 'you';
+      const hubNode: BrainNode = {
+        id: hubId,
+        title: createdDomain.name,
+        domainId: createdDomain.id,
+        kind: 'hub',
+        isSubDomainHub: Boolean(prevParentDom),
+        summary: createdDomain.description,
+        content: '',
+        tags: prevParentDom ? ['sub-domain', prevParentDom.id] : ['hub', createdDomain.id],
+        x: hx,
+        y: hy,
+        links: [parentLinkId],
+        updatedAt: 'Today',
+        importance: prevParentDom ? Math.max(4, 9 - prevChildDepth) : 9,
+        status: 'evergreen',
+      };
+
+      const nextDomains = [...prev.domains, createdDomain];
+      const hasHub = prev.nodes.some((n) => n.id === hubId);
+      const rawNodes = hasHub
+        ? prev.nodes
+        : [
+            ...prev.nodes.map((n) =>
+              n.id === parentLinkId
+                ? { ...n, links: Array.from(new Set([...n.links, hubId])) }
+                : n
+            ),
+            hubNode,
+          ];
+      const cleanedNodes = enforceCleanSubDomainLinksForNodes(rawNodes, nextDomains, [hubId]);
+      return {
+        ...prev,
+        domains: nextDomains,
+        nodes: cleanedNodes,
+      };
+    });
+
+    return createdDomain;
+  };
+
   const handleBatchCreateNodes = (items: IngestCommitItem[]) => {
     if (items.length === 0) return;
     const timestamp = Date.now();
@@ -1607,7 +1737,7 @@ export default function App() {
     brain.aiProviders && brain.aiProviders.length > 0
       ? brain.aiProviders
       : DEFAULT_AI_PROVIDERS;
-  const activeProviderId = brain.activeProviderId || aiProviders[0]?.id || 'gemini';
+  const activeProviderId = brain.activeProviderId || aiProviders[0]?.id || 'local-agents';
   const activeProvider =
     aiProviders.find((p) => p.id === activeProviderId) ?? aiProviders[0];
 
@@ -1742,7 +1872,7 @@ export default function App() {
       const nextList = current.filter((p) => p.id !== providerId);
       const nextActive =
         prev.activeProviderId === providerId
-          ? nextList[0]?.id ?? 'gemini'
+          ? nextList[0]?.id ?? 'local-agents'
           : prev.activeProviderId;
       const nextProv = nextList.find((p) => p.id === nextActive);
       const resolved = resolveRouterProviderToBackend(
@@ -2024,6 +2154,8 @@ export default function App() {
     { id: 'projects', label: 'PROJECTS' },
     { id: 'goals', label: 'GOALS' },
     { id: 'agents', label: 'AGENTS' },
+    { id: 'context-engine', label: 'CONTEXT ENGINE' },
+    { id: 'insights', label: 'INSIGHTS' },
     { id: 'ai-router', label: 'AI ROUTER' },
     { id: 'analytics', label: 'ANALYTICS' },
   ];
@@ -2065,6 +2197,11 @@ export default function App() {
           setSelectedNodeId(nodeId);
         }}
         activeProvider={activeProvider}
+        aiProviders={aiProviders}
+        backendStatuses={backendStatuses}
+        activeBackendTarget={activeBackendTarget}
+        onSelectBackendEngine={handleSelectBackendEngine}
+        onSelectProvider={handleSelectProvider}
         onOpenAiRouter={() => setCenterTab('ai-router')}
       />
 
@@ -2358,6 +2495,21 @@ export default function App() {
                   onRunProviderQuery={(prompt, provider, domainScopeId) =>
                     handleRunAIQuery(prompt, undefined, { provider, domainScopeId })
                   }
+                  contextSources={brain.contextSources}
+                  insights={brain.insights}
+                  connectedFoldersCount={(brain.connectedFolders ?? []).length}
+                  onOpenConnectFolder={() => setActiveModal({ type: 'connect-folder' })}
+                  onToggleContextSource={(id) =>
+                    setBrain((prev) => ({
+                      ...prev,
+                      contextSources: prev.contextSources.map((s) =>
+                        s.id === id ? { ...s, enabled: !s.enabled } : s
+                      ),
+                    }))
+                  }
+                  onSyncAllSources={handleSyncAllSources}
+                  isSyncingSources={isSyncingSources}
+                  onSelectInsight={handleSelectInsight}
                 />
               )}
             </div>
@@ -2382,33 +2534,6 @@ export default function App() {
             />
           )}
         </div>
-
-        {!isCenterExpanded && (
-          <RightSidebar
-            agents={brain.agents}
-            contextSources={brain.contextSources}
-            insights={brain.insights}
-            connectedFoldersCount={(brain.connectedFolders ?? []).length}
-            onOpenConnectFolder={() => setActiveModal({ type: 'connect-folder' })}
-            onSelectAgent={(agent) =>
-              setActiveModal({ type: 'assign-objective', agent })
-            }
-            onAssignObjective={() => setActiveModal({ type: 'assign-objective' })}
-            onManageAgents={() => setCenterTab('agents')}
-            onToggleContextSource={(id) =>
-              setBrain((prev) => ({
-                ...prev,
-                contextSources: prev.contextSources.map((s) =>
-                  s.id === id ? { ...s, enabled: !s.enabled } : s
-                ),
-              }))
-            }
-            onSyncAllSources={handleSyncAllSources}
-            isSyncingSources={isSyncingSources}
-            onSelectInsight={handleSelectInsight}
-            focusMode={focusMode}
-          />
-        )}
       </main>
 
       {/* Node Inspector Drawer */}
@@ -2462,106 +2587,7 @@ export default function App() {
             void handleBlankStart(true);
           }
         }}
-        onAddDomain={(name, color, description, parentDomainId) => {
-          const slug = name
-            .toLowerCase()
-            .replace(/[^a-z0-9]+/g, '-')
-            .replace(/(^-|-$)/g, '');
-          if (!slug) return;
-          setBrain((prev) => {
-            const parentDom = parentDomainId
-              ? prev.domains.find((d) => d.id === parentDomainId)
-              : undefined;
-            if (parentDomainId && !parentDom) return prev;
-            if (parentDom && !canCreateChildSubDomain(parentDom.id, prev.domains)) {
-              return prev;
-            }
-
-            let id = parentDom
-              ? `${parentDom.id.startsWith('sub-') ? parentDom.id : `sub-${parentDom.id}`}-${slug}`.slice(0, 72)
-              : slug;
-            if (prev.domains.some((d) => d.id === id)) {
-              if (!parentDom) return prev;
-              let suffix = 2;
-              while (prev.domains.some((d) => d.id === `${id}-${suffix}`)) {
-                suffix += 1;
-              }
-              id = `${id}-${suffix}`;
-            }
-
-            const childDepth = parentDom ? getDomainDepth(parentDom.id, prev.domains) + 1 : 0;
-            const parentHub = parentDom
-              ? prev.nodes.find((n) => n.kind === 'hub' && n.domainId === parentDom.id)
-              : undefined;
-            const siblingCount = prev.domains.filter(
-              (d) => (d.parentDomainId || undefined) === parentDom?.id
-            ).length;
-            const existingMainHubs = prev.nodes.filter(
-              (n) => n.kind === 'hub' && !n.isSubDomainHub
-            ).length;
-
-            const angle = parentHub
-              ? Math.atan2(parentHub.y, parentHub.x) +
-                (siblingCount % 2 === 0 ? 1 : -1) * (0.35 + Math.floor(siblingCount / 2) * 0.25)
-              : (existingMainHubs * 2.39996) % (Math.PI * 2);
-            const rx = parentHub ? Math.max(68, 108 - (childDepth - 1) * 9) : 195;
-            const ry = parentHub ? Math.max(54, 88 - (childDepth - 1) * 7) : 145;
-            const hx = parentHub
-              ? Math.round(Math.max(-390, Math.min(390, parentHub.x + Math.cos(angle) * rx)))
-              : Math.round(Math.cos(angle) * rx);
-            const hy = parentHub
-              ? Math.round(Math.max(-270, Math.min(270, parentHub.y + Math.sin(angle) * ry)))
-              : Math.round(Math.sin(angle) * ry);
-
-            const hubId = `hub-${id}`;
-            const parentLinkId = parentHub ? parentHub.id : 'you';
-            const newDomain: LifeDomain = {
-              id,
-              name,
-              color,
-              glowColor: `${color}88`,
-              description:
-                description ||
-                (parentDom ? `Sub-domain (L${childDepth}) under ${parentDom.name}` : 'Custom life domain'),
-              baseCount: 0,
-              ...(parentDom ? { parentDomainId: parentDom.id, isSubDomain: true } : {}),
-            };
-            const hubNode: BrainNode = {
-              id: hubId,
-              title: name,
-              domainId: id,
-              kind: 'hub',
-              isSubDomainHub: Boolean(parentDom),
-              summary: newDomain.description,
-              content: '',
-              tags: parentDom ? ['sub-domain', parentDom.id] : ['hub', id],
-              x: hx,
-              y: hy,
-              links: [parentLinkId],
-              updatedAt: 'Today',
-              importance: parentDom ? Math.max(4, 9 - childDepth) : 9,
-              status: 'evergreen',
-            };
-            const nextDomains = [...prev.domains, newDomain];
-            const hasHub = prev.nodes.some((n) => n.id === hubId);
-            const rawNodes = hasHub
-              ? prev.nodes
-              : [
-                  ...prev.nodes.map((n) =>
-                    n.id === parentLinkId
-                      ? { ...n, links: Array.from(new Set([...n.links, hubId])) }
-                      : n
-                  ),
-                  hubNode,
-                ];
-            const cleanedNodes = enforceCleanSubDomainLinksForNodes(rawNodes, nextDomains, [hubId]);
-            return {
-              ...prev,
-              domains: nextDomains,
-              nodes: cleanedNodes,
-            };
-          });
-        }}
+        onAddDomain={handleAddDomain}
         onAddUpcomingItem={(time, title, domainId) => {
           setBrain((prev) => ({
             ...prev,

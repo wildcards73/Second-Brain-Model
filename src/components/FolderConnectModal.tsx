@@ -16,6 +16,7 @@ import {
   MapPin,
   ShieldCheck,
   AlertTriangle,
+  FolderPlus,
 } from 'lucide-react';
 import { BrainNode, ConnectedFolder, LifeDomain } from '../types/brain';
 import type { SelectedBackendTarget } from '../utils/aiProviderSync';
@@ -31,7 +32,16 @@ import {
   scanFromFileList,
 } from '../utils/folderScanner';
 import { cacheSessionFile } from '../utils/universalFileReader';
-import { flattenDomainTree } from '../utils/domainHierarchy';
+import {
+  canCreateChildSubDomain,
+  flattenDomainTree,
+  getDomainPathLabel,
+  MAX_SUBDOMAIN_DEPTH,
+} from '../utils/domainHierarchy';
+import {
+  scanFilesForDomainSuggestions,
+  type SuggestedNewDomain,
+} from '../utils/domainSuggestion';
 
 export interface AnalyzedFolderItem extends ScannedFolderFile {
   selected: boolean;
@@ -39,6 +49,7 @@ export interface AnalyzedFolderItem extends ScannedFolderFile {
   analyzed: boolean;
   title: string;
   domainId: string;
+  suggestedNewDomain?: SuggestedNewDomain;
   summary: string;
   detectedFormat: string;
   tags: string[];
@@ -55,6 +66,8 @@ export interface FolderOverviewSummary {
   detectedTheme: string;
   summary: string;
   recommendedDomainId: string;
+  suggestedNewDomain?: SuggestedNewDomain;
+  isLocalPreliminary?: boolean;
 }
 
 export interface FolderCommitPayload {
@@ -94,6 +107,12 @@ interface FolderConnectModalProps {
   onClose: () => void;
   onSwitchToFileIngest: () => void;
   onRemoveConnectedFolder: (folderId: string) => void;
+  onAddDomain?: (
+    name: string,
+    color: string,
+    description: string,
+    parentDomainId?: string
+  ) => LifeDomain | null;
   onCommitFolderNodes: (payload: FolderCommitPayload) => void;
 }
 
@@ -111,6 +130,7 @@ export const FolderConnectModal: React.FC<FolderConnectModalProps> = ({
   onClose,
   onSwitchToFileIngest,
   onRemoveConnectedFolder,
+  onAddDomain,
   onCommitFolderNodes,
 }) => {
   const folderInputRef = useRef<HTMLInputElement | null>(null);
@@ -133,9 +153,14 @@ export const FolderConnectModal: React.FC<FolderConnectModalProps> = ({
   const [isAnalyzing, setIsAnalyzing] = useState(false);
   const [analysisProgress, setAnalysisProgress] = useState('');
   const [error, setError] = useState<string | null>(null);
+  const [showNewDomainForm, setShowNewDomainForm] = useState(false);
+  const [customDomName, setCustomDomName] = useState('');
+  const [customDomDesc, setCustomDomDesc] = useState('');
+  const [customDomColor, setCustomDomColor] = useState('#38bdf8');
+  const [customDomParentId, setCustomDomParentId] = useState('');
 
   const defaultDomainId =
-    domains.find((d) => d.id === 'learning')?.id ?? domains[0]?.id ?? 'learning';
+    domains.find((d) => d.id === 'learning')?.id ?? domains[0]?.id ?? '';
 
   const applyScanResult = (
     result: FolderScanResult,
@@ -162,6 +187,18 @@ export const FolderConnectModal: React.FC<FolderConnectModalProps> = ({
         .map((n) => n.sourcePath as string),
     ]);
 
+    const localScan = scanFilesForDomainSuggestions(
+      result.files.map((file) => ({
+        id: file.id,
+        fileName: file.fileName,
+        relativePath: file.relativePath,
+        formatLabel: file.formatLabel,
+        contentPreview: file.encoding === 'text' ? file.data : '',
+      })),
+      domains,
+      { folderName: result.folderName }
+    );
+
     const staged: AnalyzedFolderItem[] = result.files.map((file) => {
       if (file.rawFile) {
         cacheSessionFile(folderId, file.relativePath, file.rawFile);
@@ -176,6 +213,7 @@ export const FolderConnectModal: React.FC<FolderConnectModalProps> = ({
           ? subParts[0].toLowerCase().replace(/[^a-z0-9-]+/g, '-')
           : '';
       const hasSubstantiveData = file.size > 0 && file.encoding !== 'metadata-only';
+      const decision = localScan.perFile.get(file.id);
 
       return {
         ...file,
@@ -183,7 +221,9 @@ export const FolderConnectModal: React.FC<FolderConnectModalProps> = ({
         alreadyAdded,
         analyzed: false,
         title: cleanTitle || file.fileName,
-        domainId: defaultDomainId,
+        domainId: decision ? decision.matchedDomainId ?? '' : defaultDomainId,
+        suggestedNewDomain: decision?.suggestedNewDomain,
+        rationale: decision?.rationale,
         summary: `Connected reference at ${result.folderName}/${file.relativePath} (${file.formatLabel}, ${formatBytes(file.size)})`,
         detectedFormat: file.formatLabel,
         tags: [
@@ -203,6 +243,29 @@ export const FolderConnectModal: React.FC<FolderConnectModalProps> = ({
       };
     });
 
+    const primarySuggestion =
+      !localScan.recommendedExistingDomainId && localScan.suggestedNewDomains[0]
+        ? localScan.suggestedNewDomains[0]
+        : localScan.suggestedNewDomains.length > 0 &&
+            localScan.suggestedNewDomains[0].fileIds.length >= Math.ceil(result.files.length / 2)
+          ? localScan.suggestedNewDomains[0]
+          : undefined;
+
+    const preliminaryOverview: FolderOverviewSummary | null =
+      staged.length > 0
+        ? {
+            detectedTheme: primarySuggestion
+              ? `${result.folderName} · Suggested New Domain`
+              : `${result.folderName} · Local Domain Scan`,
+            summary:
+              localScan.recommendedReason ||
+              `Scanned ${staged.length} files in "${result.folderName}". Run Read, Summarize & Tag for full AI synthesis.`,
+            recommendedDomainId: localScan.recommendedExistingDomainId ?? '',
+            ...(primarySuggestion ? { suggestedNewDomain: primarySuggestion } : {}),
+            isLocalPreliminary: true,
+          }
+        : null;
+
     setActiveFolderId(folderId);
     setActiveFolderName(result.folderName);
     setHasLiveHandle(liveHandleFlag || Boolean(matchedFolder?.hasLiveHandle));
@@ -210,7 +273,7 @@ export const FolderConnectModal: React.FC<FolderConnectModalProps> = ({
       totalSeen: result.totalSeen,
       skippedCount: result.skippedCount,
     });
-    setFolderOverview(null);
+    setFolderOverview(preliminaryOverview);
     setItems(staged);
 
     if (staged.length === 0) {
@@ -413,6 +476,7 @@ export const FolderConnectModal: React.FC<FolderConnectModalProps> = ({
               id: d.id,
               name: d.name,
               description: d.description,
+              ...(d.parentDomainId ? { parentDomainId: d.parentDomainId } : {}),
             })),
             existingNodes: nodes
               .filter((n) => n.kind !== 'core')
@@ -432,7 +496,10 @@ export const FolderConnectModal: React.FC<FolderConnectModalProps> = ({
         }
 
         if (batchIdx === 0 && data.folderOverview) {
-          latestOverview = data.folderOverview as FolderOverviewSummary;
+          latestOverview = {
+            ...(data.folderOverview as FolderOverviewSummary),
+            isLocalPreliminary: false,
+          };
           setFolderOverview(latestOverview);
         }
 
@@ -442,6 +509,7 @@ export const FolderConnectModal: React.FC<FolderConnectModalProps> = ({
             fileId: string;
             title: string;
             domainId: string;
+            suggestedNewDomain?: SuggestedNewDomain;
             summary: string;
             detectedFormat: string;
             tags: string[];
@@ -466,7 +534,11 @@ export const FolderConnectModal: React.FC<FolderConnectModalProps> = ({
               ...item,
               analyzed: true,
               title: match.title || item.title,
-              domainId: match.domainId || item.domainId,
+              domainId:
+                match.suggestedNewDomain && !match.domainId
+                  ? ''
+                  : match.domainId || item.domainId,
+              suggestedNewDomain: match.suggestedNewDomain,
               summary: match.summary || item.summary,
               detectedFormat: match.detectedFormat || item.detectedFormat,
               tags: match.tags?.length ? match.tags : item.tags,
@@ -489,6 +561,87 @@ export const FolderConnectModal: React.FC<FolderConnectModalProps> = ({
       setIsAnalyzing(false);
       setAnalysisProgress('');
     }
+  };
+
+  const handleCreateAndApplySuggestedDomain = (
+    suggestion: SuggestedNewDomain,
+    options?: { onlyFileId?: string; applyToAllMissing?: boolean }
+  ) => {
+    if (!onAddDomain) return;
+    const created = onAddDomain(
+      suggestion.name,
+      suggestion.color,
+      suggestion.description,
+      suggestion.parentDomainId
+    );
+    if (!created) return;
+
+    setFolderOverview((prev) => {
+      if (!prev) return prev;
+      if (prev.suggestedNewDomain?.tempKey === suggestion.tempKey || options?.applyToAllMissing) {
+        return {
+          ...prev,
+          recommendedDomainId: created.id,
+          suggestedNewDomain: undefined,
+        };
+      }
+      return prev;
+    });
+
+    setItems((prev) =>
+      prev.map((item) => {
+        const shouldAssign = options?.onlyFileId
+          ? item.id === options.onlyFileId
+          : item.suggestedNewDomain?.tempKey === suggestion.tempKey ||
+            (options?.applyToAllMissing && !item.domainId);
+        if (!shouldAssign) return item;
+        return {
+          ...item,
+          domainId: created.id,
+          suggestedNewDomain: undefined,
+          rationale: `Assigned to newly created domain "${created.name}".`,
+        };
+      })
+    );
+  };
+
+  const handleCreateCustomDomain = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!onAddDomain || !customDomName.trim()) return;
+    if (customDomParentId && !canCreateChildSubDomain(customDomParentId, domains)) return;
+    const created = onAddDomain(
+      customDomName.trim(),
+      customDomColor,
+      customDomDesc.trim(),
+      customDomParentId || undefined
+    );
+    if (!created) return;
+
+    setFolderOverview((prev) =>
+      prev
+        ? {
+            ...prev,
+            recommendedDomainId: created.id,
+            suggestedNewDomain: undefined,
+          }
+        : prev
+    );
+    setItems((prev) =>
+      prev.map((item) =>
+        item.selected || !item.domainId || item.suggestedNewDomain
+          ? {
+              ...item,
+              domainId: created.id,
+              suggestedNewDomain: undefined,
+              rationale: `Assigned to newly created domain "${created.name}".`,
+            }
+          : item
+      )
+    );
+    setCustomDomName('');
+    setCustomDomDesc('');
+    setCustomDomParentId('');
+    setShowNewDomainForm(false);
   };
 
   const handleToggleAnalysisReady = (fileId: string) => {
@@ -515,6 +668,91 @@ export const FolderConnectModal: React.FC<FolderConnectModalProps> = ({
     if (!activeFolderId || selectedItems.length === 0) return;
 
     const cleanFolder = activeFolderName || 'Connected Folder';
+    const autoCreatedByTempKey = new Map<string, string>();
+    let fallbackCreatedId = '';
+
+    const resolvedItems = selectedItems.map((item) => {
+      let resolvedDomainId = item.domainId;
+      const domainExists = Boolean(
+        resolvedDomainId && domains.some((d) => d.id === resolvedDomainId)
+      );
+
+      if (!domainExists && onAddDomain) {
+        const suggestion =
+          item.suggestedNewDomain ?? folderOverview?.suggestedNewDomain;
+        if (suggestion) {
+          const cachedId = autoCreatedByTempKey.get(suggestion.tempKey);
+          if (cachedId) {
+            resolvedDomainId = cachedId;
+          } else {
+            const created = onAddDomain(
+              suggestion.name,
+              suggestion.color,
+              suggestion.description,
+              suggestion.parentDomainId
+            );
+            if (created) {
+              autoCreatedByTempKey.set(suggestion.tempKey, created.id);
+              resolvedDomainId = created.id;
+            }
+          }
+        }
+      }
+
+      if (!resolvedDomainId) {
+        if (defaultDomainId) {
+          resolvedDomainId = defaultDomainId;
+        } else if (onAddDomain) {
+          if (!fallbackCreatedId) {
+            const created = onAddDomain(
+              cleanFolder,
+              '#38bdf8',
+              `Life domain for connected folder "${cleanFolder}".`
+            );
+            fallbackCreatedId = created?.id ?? 'general';
+          }
+          resolvedDomainId = fallbackCreatedId;
+        } else {
+          resolvedDomainId = 'general';
+        }
+      }
+
+      const referenceContent = [
+        `Connected File Reference (Live Location Link — no duplicate copy stored)`,
+        `Location: ${cleanFolder}/${item.relativePath}`,
+        `Location Tag: ${item.locationTag}`,
+        `Format: ${item.detectedFormat} (${item.mimeType}) · ${formatBytes(item.size)}`,
+        `Analysis Readiness: ${item.analysisReady ? 'Ready — tagged with required information' : 'Needs additional info tag before analysis'}`,
+        item.infoAssessment ? `Info Assessment: ${item.infoAssessment}` : '',
+        '',
+        `Summary:`,
+        item.summary,
+      ]
+        .filter(Boolean)
+        .join('\n');
+
+      return {
+        fileId: item.id,
+        relativePath: item.relativePath,
+        title: item.title.trim() || item.fileName,
+        domainId: resolvedDomainId,
+        summary:
+          item.summary.trim() ||
+          `Connected reference at ${cleanFolder}/${item.relativePath}`,
+        content: referenceContent,
+        tags: item.tags,
+        connectToIds: item.connectToIds,
+        relatedFileIds: item.relatedFileIds,
+        sourceFileType: item.detectedFormat || item.formatLabel,
+        sourceSizeBytes: item.size,
+        sourceLastModified: item.lastModified,
+        locationTag: item.locationTag,
+        analysisReady: item.analysisReady,
+        infoAssessment: item.infoAssessment,
+        requiredInfoCriteria: requiredInfoCriteria.trim() || undefined,
+      };
+    });
+
     onCommitFolderNodes({
       folder: {
         id: activeFolderId,
@@ -524,42 +762,7 @@ export const FolderConnectModal: React.FC<FolderConnectModalProps> = ({
         scannedRelativePaths: selectedItems.map((i) => i.relativePath),
         requiredInfoCriteria: requiredInfoCriteria.trim() || undefined,
       },
-      items: selectedItems.map((item) => {
-        const referenceContent = [
-          `Connected File Reference (Live Location Link — no duplicate copy stored)`,
-          `Location: ${cleanFolder}/${item.relativePath}`,
-          `Location Tag: ${item.locationTag}`,
-          `Format: ${item.detectedFormat} (${item.mimeType}) · ${formatBytes(item.size)}`,
-          `Analysis Readiness: ${item.analysisReady ? 'Ready — tagged with required information' : 'Needs additional info tag before analysis'}`,
-          item.infoAssessment ? `Info Assessment: ${item.infoAssessment}` : '',
-          '',
-          `Summary:`,
-          item.summary,
-        ]
-          .filter(Boolean)
-          .join('\n');
-
-        return {
-          fileId: item.id,
-          relativePath: item.relativePath,
-          title: item.title.trim() || item.fileName,
-          domainId: item.domainId,
-          summary:
-            item.summary.trim() ||
-            `Connected reference at ${cleanFolder}/${item.relativePath}`,
-          content: referenceContent,
-          tags: item.tags,
-          connectToIds: item.connectToIds,
-          relatedFileIds: item.relatedFileIds,
-          sourceFileType: item.detectedFormat || item.formatLabel,
-          sourceSizeBytes: item.size,
-          sourceLastModified: item.lastModified,
-          locationTag: item.locationTag,
-          analysisReady: item.analysisReady,
-          infoAssessment: item.infoAssessment,
-          requiredInfoCriteria: requiredInfoCriteria.trim() || undefined,
-        };
-      }),
+      items: resolvedItems,
     });
     onClose();
   };
@@ -743,42 +946,285 @@ export const FolderConnectModal: React.FC<FolderConnectModalProps> = ({
               </div>
             </div>
 
-            <button
-              type="button"
-              onClick={() => void handleAnalyzeSelected()}
-              disabled={isAnalyzing || selectedItems.length === 0}
-              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg border border-cyan-400/60 bg-cyan-500/25 hover:bg-cyan-500/40 text-xs font-semibold text-white disabled:opacity-50 cursor-pointer whitespace-nowrap shrink-0"
-            >
-              {isAnalyzing ? (
-                <Loader2 className="w-3.5 h-3.5 animate-spin" />
-              ) : (
-                <Sparkles className="w-3.5 h-3.5 text-cyan-200" />
+            <div className="flex items-center gap-2">
+              {onAddDomain && (
+                <button
+                  type="button"
+                  onClick={() => setShowNewDomainForm((v) => !v)}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-cyan-500/35 bg-[#071832] hover:border-cyan-300 text-[11px] font-medium text-cyan-200 cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  <FolderPlus className="w-3.5 h-3.5" />
+                  <span>New Domain</span>
+                </button>
               )}
-              <span>
-                {isAnalyzing
-                  ? analysisProgress || 'Reading & Tagging...'
-                  : `Read, Summarize & Tag (${selectedItems.length})`}
-              </span>
-            </button>
+              <button
+                type="button"
+                onClick={() => void handleAnalyzeSelected()}
+                disabled={isAnalyzing || selectedItems.length === 0}
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg border border-cyan-400/60 bg-cyan-500/25 hover:bg-cyan-500/40 text-xs font-semibold text-white disabled:opacity-50 cursor-pointer whitespace-nowrap shrink-0"
+              >
+                {isAnalyzing ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Sparkles className="w-3.5 h-3.5 text-cyan-200" />
+                )}
+                <span>
+                  {isAnalyzing
+                    ? analysisProgress || 'Reading & Tagging...'
+                    : `Read, Summarize & Tag (${selectedItems.length})`}
+                </span>
+              </button>
+            </div>
           </div>
 
-          {/* AI Folder Synthesis Overview */}
-          {folderOverview && (
-            <div className="rounded-lg border border-cyan-400/35 bg-cyan-500/10 p-3 space-y-1">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="text-xs font-semibold text-cyan-100">
-                  {folderOverview.detectedTheme}
-                </span>
-                <span className="text-[11px] text-cyan-300">
-                  Primary Domain:{' '}
-                  {domains.find((d) => d.id === folderOverview.recommendedDomainId)
-                    ?.name ?? folderOverview.recommendedDomainId}
-                </span>
+          {/* Domain Recommendation & Folder Synthesis Overview */}
+          {(folderOverview || items.some((i) => i.suggestedNewDomain && !i.domainId)) && (() => {
+            const extraSuggestionsMap = new Map<string, { suggestion: SuggestedNewDomain; count: number }>();
+            for (const it of items) {
+              if (it.suggestedNewDomain && !it.domainId) {
+                if (folderOverview?.suggestedNewDomain?.tempKey === it.suggestedNewDomain.tempKey) {
+                  continue;
+                }
+                const existing = extraSuggestionsMap.get(it.suggestedNewDomain.tempKey);
+                if (existing) {
+                  existing.count += 1;
+                } else {
+                  extraSuggestionsMap.set(it.suggestedNewDomain.tempKey, {
+                    suggestion: it.suggestedNewDomain,
+                    count: 1,
+                  });
+                }
+              }
+            }
+            const extraSuggestions = Array.from(extraSuggestionsMap.values());
+            const recExisting = folderOverview?.recommendedDomainId
+              ? domains.find((d) => d.id === folderOverview.recommendedDomainId)
+              : undefined;
+            const primarySuggestion = folderOverview?.suggestedNewDomain;
+            const primaryParentLabel = primarySuggestion?.parentDomainId
+              ? getDomainPathLabel(primarySuggestion.parentDomainId, domains)
+              : null;
+
+            return (
+              <div className="rounded-lg border border-cyan-400/35 bg-cyan-500/10 p-3 space-y-2">
+                {folderOverview && (
+                  <div className="space-y-1">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-xs font-semibold text-cyan-100">
+                        {folderOverview.detectedTheme}
+                      </span>
+                      {recExisting && (
+                        <div className="flex items-center gap-2">
+                          <span className="inline-flex items-center gap-1.5 text-[11px] text-cyan-200">
+                            <span
+                              className="w-2 h-2 rounded-full shrink-0"
+                              style={{ backgroundColor: recExisting.color }}
+                            />
+                            <span>
+                              Recommended Domain:{' '}
+                              <strong className="text-white">
+                                {getDomainPathLabel(recExisting.id, domains)}
+                              </strong>
+                            </span>
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setItems((prev) =>
+                                prev.map((it) =>
+                                  it.selected
+                                    ? {
+                                        ...it,
+                                        domainId: recExisting.id,
+                                        suggestedNewDomain: undefined,
+                                      }
+                                    : it
+                                )
+                              )
+                            }
+                            className="px-2 py-0.5 rounded border border-cyan-400/45 bg-cyan-500/20 hover:bg-cyan-500/35 text-[10px] font-semibold text-white cursor-pointer whitespace-nowrap shrink-0"
+                          >
+                            Apply to Selected
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                    <p className="text-[11px] text-slate-200 leading-relaxed">
+                      {folderOverview.summary}
+                    </p>
+                  </div>
+                )}
+
+                {primarySuggestion && (
+                  <div className="rounded-md border border-emerald-400/40 bg-emerald-500/10 px-2.5 py-2 space-y-1.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 min-w-0 flex-1">
+                        <span
+                          className="w-2.5 h-2.5 rounded-full shrink-0"
+                          style={{ backgroundColor: primarySuggestion.color }}
+                        />
+                        <span className="text-[11px] font-medium text-emerald-200 whitespace-nowrap">
+                          {primaryParentLabel ? 'Suggested Sub-Domain:' : 'Suggested New Domain:'}
+                        </span>
+                        <input
+                          type="text"
+                          value={primarySuggestion.name}
+                          onChange={(e) => {
+                            const nextName = e.target.value;
+                            setFolderOverview((prev) =>
+                              prev?.suggestedNewDomain
+                                ? {
+                                    ...prev,
+                                    suggestedNewDomain: {
+                                      ...prev.suggestedNewDomain,
+                                      name: nextName,
+                                    },
+                                  }
+                                : prev
+                            );
+                            setItems((prev) =>
+                              prev.map((it) =>
+                                it.suggestedNewDomain?.tempKey === primarySuggestion.tempKey
+                                  ? {
+                                      ...it,
+                                      suggestedNewDomain: {
+                                        ...it.suggestedNewDomain,
+                                        name: nextName,
+                                      },
+                                    }
+                                  : it
+                              )
+                            );
+                          }}
+                          aria-label="Suggested folder domain name"
+                          className="min-w-[130px] flex-1 max-w-[230px] rounded border border-emerald-400/45 bg-[#040d1d] px-2 py-0.5 text-xs font-semibold text-white focus:outline-none focus:border-emerald-300"
+                        />
+                      </div>
+                      {onAddDomain && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            handleCreateAndApplySuggestedDomain(primarySuggestion, {
+                              applyToAllMissing: true,
+                            })
+                          }
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-emerald-400/60 bg-emerald-500/25 hover:bg-emerald-500/40 text-[11px] font-semibold text-white cursor-pointer whitespace-nowrap shrink-0"
+                        >
+                          <FolderPlus className="w-3 h-3" />
+                          <span>Create &amp; Apply to Folder</span>
+                        </button>
+                      )}
+                    </div>
+                    <div className="text-[10px] text-slate-300 leading-snug">
+                      {primaryParentLabel && (
+                        <span className="text-emerald-300">Under {primaryParentLabel} · </span>
+                      )}
+                      {primarySuggestion.reason}
+                    </div>
+                  </div>
+                )}
+
+                {extraSuggestions.map(({ suggestion, count }) => {
+                  const pLabel = suggestion.parentDomainId
+                    ? getDomainPathLabel(suggestion.parentDomainId, domains)
+                    : null;
+                  return (
+                    <div
+                      key={suggestion.tempKey}
+                      className="rounded-md border border-emerald-400/30 bg-emerald-500/5 px-2.5 py-1.5 flex flex-wrap items-center justify-between gap-2"
+                    >
+                      <div className="text-[11px] text-slate-200 min-w-0">
+                        <span className="text-emerald-200 font-medium">
+                          {pLabel ? `Sub-Domain under ${pLabel}: ` : 'Additional Domain: '}
+                        </span>
+                        <strong className="text-white">{suggestion.name}</strong>{' '}
+                        <span className="text-slate-400 tabular-nums">({count} files)</span>
+                      </div>
+                      {onAddDomain && (
+                        <button
+                          type="button"
+                          onClick={() => handleCreateAndApplySuggestedDomain(suggestion)}
+                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-emerald-400/50 bg-emerald-500/20 hover:bg-emerald-500/35 text-[10px] font-semibold text-white cursor-pointer whitespace-nowrap shrink-0"
+                        >
+                          <FolderPlus className="w-3 h-3" />
+                          <span>Create &amp; Assign</span>
+                        </button>
+                      )}
+                    </div>
+                  );
+                })}
               </div>
-              <p className="text-[11px] text-slate-200 leading-relaxed">
-                {folderOverview.summary}
-              </p>
-            </div>
+            );
+          })()}
+
+          {/* Inline Custom Domain Creator */}
+          {showNewDomainForm && onAddDomain && (
+            <form
+              onSubmit={handleCreateCustomDomain}
+              className="rounded-lg border border-cyan-400/40 bg-[#051022] p-3 space-y-2"
+            >
+              <div className="flex items-center justify-between text-xs font-semibold text-cyan-200">
+                <span>Create Life Domain or Sub-Domain (up to L{MAX_SUBDOMAIN_DEPTH})</span>
+                <button
+                  type="button"
+                  onClick={() => setShowNewDomainForm(false)}
+                  className="text-slate-400 hover:text-white cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                <input
+                  type="text"
+                  required
+                  value={customDomName}
+                  onChange={(e) => setCustomDomName(e.target.value)}
+                  placeholder="Domain name..."
+                  className="flex-1 min-w-[140px] rounded border border-cyan-500/30 bg-[#040d1d] px-2.5 py-1.5 text-xs text-white focus:outline-none focus:border-cyan-300"
+                />
+                <select
+                  value={customDomParentId}
+                  onChange={(e) => {
+                    const pid = e.target.value;
+                    setCustomDomParentId(pid);
+                    const p = domains.find((d) => d.id === pid);
+                    if (p) setCustomDomColor(p.color);
+                  }}
+                  className="rounded border border-cyan-500/30 bg-[#040d1d] px-2 py-1.5 text-xs text-white focus:outline-none focus:border-cyan-300"
+                >
+                  <option value="">Main Domain (Top Level)</option>
+                  {flattenDomainTree(domains).map(({ domain: d, depth, indentLabel }) => {
+                    const atMax = depth >= MAX_SUBDOMAIN_DEPTH;
+                    return (
+                      <option key={d.id} value={d.id} disabled={atMax}>
+                        {indentLabel}{atMax ? ' — Max L5' : ''}
+                      </option>
+                    );
+                  })}
+                </select>
+                <input
+                  type="color"
+                  value={customDomColor}
+                  onChange={(e) => setCustomDomColor(e.target.value)}
+                  className="w-9 h-7 rounded border border-cyan-500/30 bg-[#040d1d] cursor-pointer"
+                />
+              </div>
+              <div className="flex gap-2">
+                <input
+                  type="text"
+                  value={customDomDesc}
+                  onChange={(e) => setCustomDomDesc(e.target.value)}
+                  placeholder="Focus description (optional)..."
+                  className="flex-1 rounded border border-cyan-500/30 bg-[#040d1d] px-2.5 py-1.5 text-xs text-white focus:outline-none focus:border-cyan-300"
+                />
+                <button
+                  type="submit"
+                  className="px-3 py-1.5 rounded border border-cyan-400/50 bg-cyan-500/25 hover:bg-cyan-500/40 text-xs font-semibold text-white cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  Create &amp; Apply
+                </button>
+              </div>
+            </form>
           )}
 
           {/* Filter & Bulk Selection Controls */}
@@ -918,7 +1364,10 @@ export const FolderConnectModal: React.FC<FolderConnectModalProps> = ({
                     <div className="inline-flex items-center gap-1.5">
                       <span
                         className="w-2 h-2 rounded-full shrink-0"
-                        style={{ backgroundColor: domain?.color ?? '#38bdf8' }}
+                        style={{
+                          backgroundColor:
+                            domain?.color ?? item.suggestedNewDomain?.color ?? '#38bdf8',
+                        }}
                       />
                       <select
                         value={item.domainId}
@@ -926,19 +1375,49 @@ export const FolderConnectModal: React.FC<FolderConnectModalProps> = ({
                           setItems((prev) =>
                             prev.map((f) =>
                               f.id === item.id
-                                ? { ...f, domainId: e.target.value }
+                                ? {
+                                    ...f,
+                                    domainId: e.target.value,
+                                    suggestedNewDomain: e.target.value
+                                      ? undefined
+                                      : f.suggestedNewDomain,
+                                  }
                                 : f
                             )
                           )
                         }
                         className="rounded border border-cyan-500/30 bg-[#040d1d] px-2 py-0.5 text-[11px] text-slate-100 focus:outline-none focus:border-cyan-300"
                       >
+                        {item.suggestedNewDomain && !item.domainId && (
+                          <option value="">
+                            New Domain: {item.suggestedNewDomain.name}
+                          </option>
+                        )}
+                        {domains.length === 0 && !item.suggestedNewDomain && (
+                          <option value="">
+                            {activeFolderName || 'Folder Domain'} (auto-create)
+                          </option>
+                        )}
                         {flattenDomainTree(domains).map(({ domain: d, indentLabel }) => (
                           <option key={d.id} value={d.id}>
                             {indentLabel}
                           </option>
                         ))}
                       </select>
+                      {item.suggestedNewDomain && !item.domainId && onAddDomain && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            handleCreateAndApplySuggestedDomain(
+                              item.suggestedNewDomain!,
+                              { onlyFileId: item.id }
+                            )
+                          }
+                          className="px-1.5 py-0.5 rounded border border-emerald-400/50 bg-emerald-500/20 hover:bg-emerald-500/35 text-[10px] font-medium text-emerald-100 cursor-pointer whitespace-nowrap shrink-0"
+                        >
+                          + Create
+                        </button>
+                      )}
                     </div>
 
                     <span className="inline-flex items-center gap-1 text-[10px] font-mono text-cyan-200/85 truncate">
@@ -953,31 +1432,32 @@ export const FolderConnectModal: React.FC<FolderConnectModalProps> = ({
                     {item.summary}
                   </p>
 
-                  {item.analyzed && (
+                  {(item.analyzed || item.rationale) && (
                     <div className="text-[10px] text-cyan-200/80 pl-6 pt-1 border-t border-cyan-500/15 space-y-0.5">
-                      {item.infoAssessment && (
+                      {item.analyzed && item.infoAssessment && (
                         <div className="text-slate-300">
                           Info Check: {item.infoAssessment}
                         </div>
                       )}
-                      {item.tags.length > 0 && (
+                      {item.analyzed && item.tags.length > 0 && (
                         <div className="text-slate-400">
                           Tags: {item.tags.filter((t) => !t.startsWith('loc:')).join(' · ')}
                         </div>
                       )}
                       {item.rationale && <div>Why: {item.rationale}</div>}
-                      {(existingLinkTitles.length > 0 ||
-                        siblingLinkTitles.length > 0) && (
-                        <div className="inline-flex items-center gap-1 flex-wrap text-cyan-200">
-                          <Link2 className="w-3 h-3 shrink-0" />
-                          <span>
-                            Links:{' '}
-                            {[...existingLinkTitles, ...siblingLinkTitles].join(
-                              ' · '
-                            )}
-                          </span>
-                        </div>
-                      )}
+                      {item.analyzed &&
+                        (existingLinkTitles.length > 0 ||
+                          siblingLinkTitles.length > 0) && (
+                          <div className="inline-flex items-center gap-1 flex-wrap text-cyan-200">
+                            <Link2 className="w-3 h-3 shrink-0" />
+                            <span>
+                              Links:{' '}
+                              {[...existingLinkTitles, ...siblingLinkTitles].join(
+                                ' · '
+                              )}
+                            </span>
+                          </div>
+                        )}
                     </div>
                   )}
                 </li>

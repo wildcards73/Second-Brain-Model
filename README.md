@@ -7,7 +7,7 @@ A personal, zero-required-cost AI knowledge vault, Markdown organizer, web/YouTu
 - **Zero Required Cost & Offline First**: Works completely offline after initial `npm install`, `npm run build`, and Ollama model pull. No subscription, cloud database, Google account, or credit card is required.
 - **Plain Markdown Permanence**: Every quick note and source note is written as standard YAML-frontmatter Markdown readable in Obsidian, Notepad, or VS Code.
 - **SQLite FTS5 Outside the Vault**: Full-text search indexes filenames, headings, body, and tags inside `%LOCALAPPDATA%\SecondBrainOS\second-brain.sqlite` (`./.second-brain-data/second-brain.sqlite` by default) so your Markdown folder stays completely clean.
-- **Loopback Binding & Secret Isolation**: Binds to `127.0.0.1:3000` on Windows. API keys stay strictly inside backend `.env`—never exposed in browser code, Markdown files, logs, or ZIP backups.
+- **Loopback Binding & Secret Isolation**: Binds to `127.0.0.1:3000` by default. Application API keys are stored in the backend `.env`, which is excluded from backups. Vault files are backed up unchanged and may contain secrets you put there.
 
 ## Launching on Your Windows PC
 
@@ -37,7 +37,7 @@ A personal, zero-required-cost AI knowledge vault, Markdown organizer, web/YouTu
 - **Vault & Search (`VAULT & SEARCH`)**: Open an existing folder without modifying layout, or create a starter vault (`Inbox`, `Projects`, `Reference`, `Sources`). Preserves conflict copies (`conflict-*.md`) when a note is also edited externally in Obsidian or Notepad.
 - **Ask My Notes & Multi-Provider Chat (`ASK & CHAT`)**: Searchable grouped model dropdown (**Ollama**, **Gemini**, **OpenAI**, **Anthropic**, **Custom OpenAI-Compatible**). Enforces an explicit confirmation preview before sending local excerpts to any remote cloud API. Side-by-side **Usage & Reset Panel** and clickable **Evidence Reader**.
 - **Website & YouTube Research (`SOURCES & WEB`)**: Crawl a page or domain (default depth `1`, max `10` pages, respects `robots.txt` & blocks private/loopback SSRF redirects), or import YouTube transcripts/SRT/VTT and viewer comments separated from creator transcripts. Includes *"Generate cards later"* and side-by-side diff refresh preserving personal annotations.
-- **Plugins & Backups (`PLUGINS & BACKUP`)**: Safe declarative JSON plugins (zero remote JS execution) and portable ZIP export/restore without secrets.
+- **Plugins & Backups (`PLUGINS & BACKUP`)**: Safe declarative JSON plugins (zero remote JS execution) and portable ZIP export/restore. Hidden files such as `.env` are excluded; vault files are copied unchanged and may contain secrets. Restore refuses to overwrite existing files.
 
 ## Extending the App
 

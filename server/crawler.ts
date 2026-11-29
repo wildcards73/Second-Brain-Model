@@ -1,5 +1,8 @@
 import dns from 'dns/promises';
 import net from 'net';
+import http from 'http';
+import https from 'https';
+import { Readable } from 'stream';
 import * as cheerio from 'cheerio';
 import { LocalBrainDatabase, type SourceRecordRow } from './db.ts';
 import { serializeMarkdownNote, slugifyFileName, VaultManager } from './vaultManager.ts';
@@ -171,16 +174,43 @@ export async function safePublicFetch(
   const maxRedirects = options.maxRedirects ?? 5;
 
   for (let hop = 0; hop <= maxRedirects; hop += 1) {
-    const res = await fetch(currentUrl, {
+    const parsed = new URL(currentUrl);
+    const res = await new Promise<Response>((resolve, reject) => {
+      const request = (parsed.protocol === 'https:' ? https : http).request(parsed, {
       method: 'GET',
-      redirect: 'manual',
+      agent: false,
+      lookup: (hostname, lookupOptions, callback) => {
+        dns.lookup(hostname, { all: true }).then((records) => {
+          if (!records.length || records.some((record) => isPrivateOrReservedIp(record.address))) {
+            callback(new Error('Blocked connection to private or unresolved address.'), '', 0);
+            return;
+          }
+          const record = records[0];
+          if (typeof lookupOptions === 'object' && lookupOptions.all) {
+            (callback as any)(null, records);
+          } else callback(null, record.address, record.family);
+        }, (error) => callback(error, '', 0));
+      },
       headers: {
         'User-Agent': 'Mozilla/5.0 (compatible; SecondBrainOS-ResearchCrawler/1.0; +local-research)',
         Accept: 'text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.8',
         'Accept-Language': 'en-US,en;q=0.9',
         ...(options.headers ?? {}),
+        'Accept-Encoding': 'identity',
       },
       signal: AbortSignal.timeout(options.timeoutMs ?? 12000),
+      }, (incoming) => {
+        const headers = new Headers();
+        for (const [key, value] of Object.entries(incoming.headers)) {
+          if (Array.isArray(value)) value.forEach((v) => headers.append(key, v));
+          else if (value !== undefined) headers.set(key, value);
+        }
+        const status = incoming.statusCode ?? 500;
+        const body = [204, 205, 304].includes(status) ? null : Readable.toWeb(incoming) as ReadableStream;
+        resolve(new Response(body, { status, statusText: incoming.statusMessage, headers }));
+      });
+      request.on('error', reject);
+      request.end();
     });
 
     if (res.status >= 300 && res.status < 400) {
@@ -189,6 +219,7 @@ export async function safePublicFetch(
         throw new Error(`Redirect (${res.status}) missing Location header.`);
       }
       const nextUrl = new URL(location, currentUrl).toString();
+      await res.body?.cancel();
       await assertPublicHttpUrl(nextUrl);
       currentUrl = nextUrl;
       continue;

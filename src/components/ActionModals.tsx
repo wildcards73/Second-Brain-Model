@@ -91,7 +91,7 @@ interface ActionModalsProps {
     color: string,
     description: string,
     parentDomainId?: string
-  ) => void;
+  ) => LifeDomain | null;
   onAddUpcomingItem: (time: string, title: string, domainId: string) => void;
   onRunAIQuery: (prompt: string, agent?: BrainAgent) => void;
 }
@@ -617,6 +617,7 @@ export const ActionModals: React.FC<ActionModalsProps> = ({
             activeBackendTarget={activeBackendTarget}
             onClose={onClose}
             onSwitchToConnectFolder={() => onSwitchModal({ type: 'connect-folder' })}
+            onAddDomain={onAddDomain}
             onCommitNodes={onBatchCreateNodes}
           />
         )}
@@ -631,6 +632,7 @@ export const ActionModals: React.FC<ActionModalsProps> = ({
             onClose={onClose}
             onSwitchToFileIngest={() => onSwitchModal({ type: 'import-file' })}
             onRemoveConnectedFolder={onRemoveConnectedFolder}
+            onAddDomain={onAddDomain}
             onCommitFolderNodes={onCommitFolderNodes}
           />
         )}

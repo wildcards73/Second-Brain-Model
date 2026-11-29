@@ -1,15 +1,27 @@
-import React, { useEffect, useState, useRef } from 'react';
+import React, { useEffect, useMemo, useState, useRef } from 'react';
 import {
   Brain,
+  ChevronDown,
+  Globe,
+  HardDrive,
   Search,
   Send,
   Crosshair,
-  LayoutGrid,
+  SlidersHorizontal,
   Sparkles,
   Loader2,
   X,
+  LayoutGrid,
 } from 'lucide-react';
-import { AiProvider, BrainNode, LifeDomain } from '../types/brain';
+import {
+  AiProvider,
+  BackendProviderId,
+  BrainNode,
+  LifeDomain,
+  ProviderModelOption,
+  ProviderStatusItem,
+} from '../types/brain';
+import type { SelectedBackendTarget } from '../utils/aiProviderSync';
 
 interface TopHeaderProps {
   motto: string;
@@ -26,6 +38,15 @@ interface TopHeaderProps {
   domains: LifeDomain[];
   onSelectNode: (nodeId: string) => void;
   activeProvider?: AiProvider;
+  aiProviders?: AiProvider[];
+  backendStatuses?: ProviderStatusItem[];
+  activeBackendTarget?: SelectedBackendTarget;
+  onSelectBackendEngine?: (
+    providerId: BackendProviderId,
+    modelId: string,
+    customBaseUrl?: string
+  ) => void;
+  onSelectProvider?: (providerId: string) => void;
   onOpenAiRouter?: () => void;
 }
 
@@ -44,13 +65,21 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
   domains,
   onSelectNode,
   activeProvider,
+  aiProviders = [],
+  backendStatuses = [],
+  activeBackendTarget,
+  onSelectBackendEngine,
+  onSelectProvider,
   onOpenAiRouter,
 }) => {
   const [now, setNow] = useState(() => new Date());
   const [editingMotto, setEditingMotto] = useState(false);
   const [mottoDraft, setMottoDraft] = useState(motto);
   const [dropdownOpen, setDropdownOpen] = useState(false);
+  const [aiDropdownOpen, setAiDropdownOpen] = useState(false);
+  const [aiFilter, setAiFilter] = useState('');
   const searchWrapRef = useRef<HTMLDivElement>(null);
+  const aiDropdownRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     const timer = setInterval(() => setNow(new Date()), 1000);
@@ -65,6 +94,9 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
     const onDocClick = (e: MouseEvent) => {
       if (searchWrapRef.current && !searchWrapRef.current.contains(e.target as Node)) {
         setDropdownOpen(false);
+      }
+      if (aiDropdownRef.current && !aiDropdownRef.current.contains(e.target as Node)) {
+        setAiDropdownOpen(false);
       }
     };
     document.addEventListener('mousedown', onDocClick);
@@ -106,23 +138,239 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
     onSubmitQuery(searchQuery.trim());
   };
 
+  const activeBackendId = activeBackendTarget?.providerId;
+  const activeBackendStatus = backendStatuses.find((s) => s.id === activeBackendId);
+  const isLocalSelected = activeBackendTarget?.canExecuteViaBackend
+    ? activeBackendStatus
+      ? activeBackendStatus.locality === 'local'
+      : activeBackendId === 'ollama' || activeBackendId === 'custom'
+    : activeProvider?.category === 'local';
+
+  const primaryAiLabel = activeBackendTarget?.canExecuteViaBackend
+    ? activeBackendId === 'ollama'
+      ? 'Local AI'
+      : activeBackendStatus?.name || activeProvider?.name || activeBackendId
+    : activeProvider?.name || 'Local AI';
+
+  const secondaryAiLabel = activeBackendTarget?.canExecuteViaBackend
+    ? activeBackendTarget.modelId
+    : activeProvider?.modelLabel || 'Web Handoff';
+
+  const filteredBackendGroups = useMemo(() => {
+    const q = aiFilter.trim().toLowerCase();
+    return backendStatuses
+      .map((st) => ({
+        provider: st,
+        models: st.models.filter(
+          (m) =>
+            !q ||
+            m.label.toLowerCase().includes(q) ||
+            m.id.toLowerCase().includes(q) ||
+            st.name.toLowerCase().includes(q)
+        ),
+      }))
+      .filter((g) => g.models.length > 0);
+  }, [backendStatuses, aiFilter]);
+
+  const extraRouterProviders = useMemo(() => {
+    const q = aiFilter.trim().toLowerCase();
+    const mappedIds = new Set(['local-agents', 'ollama', 'gemini', 'chatgpt', 'openai', 'claude', 'anthropic']);
+    return aiProviders.filter(
+      (p) =>
+        !mappedIds.has(p.id.toLowerCase()) &&
+        (!q || p.name.toLowerCase().includes(q) || p.vendor.toLowerCase().includes(q))
+    );
+  }, [aiProviders, aiFilter]);
+
+  const handlePickBackendModel = (model: ProviderModelOption) => {
+    onSelectBackendEngine?.(model.providerId, model.id);
+    setAiDropdownOpen(false);
+    setAiFilter('');
+  };
+
   return (
     <header className="flex flex-wrap xl:flex-nowrap items-center justify-between gap-3 px-4 py-2.5 border-b border-cyan-500/25 bg-[#040a17]/95 backdrop-blur-md">
-      {/* Left Brand Mark matching reference */}
+      {/* Left Brand Mark + AI Selection Dropdown */}
       <div className="flex items-center gap-3 shrink-0">
-        <div className="relative flex items-center justify-center w-10 h-10 rounded-lg border border-cyan-400/45 bg-cyan-500/10 shadow-[0_0_18px_rgba(56,189,248,0.28)]">
-          <Brain className="w-6 h-6 text-cyan-300" />
+        <div className="flex items-center gap-3 shrink-0">
+          <div className="relative flex items-center justify-center w-10 h-10 rounded-lg border border-cyan-400/45 bg-cyan-500/10 shadow-[0_0_18px_rgba(56,189,248,0.28)]">
+            <Brain className="w-6 h-6 text-cyan-300" />
+          </div>
+          <div className="leading-tight">
+            <h1
+              className="text-lg md:text-xl font-bold tracking-[0.12em] text-white whitespace-nowrap"
+              style={{ fontFamily: 'var(--font-display)' }}
+            >
+              SECOND BRAIN OS
+            </h1>
+            <p className="text-[10px] tracking-[0.18em] text-cyan-300/85 font-medium whitespace-nowrap">
+              KNOW MORE. THINK DEEPER. GO FURTHER.
+            </p>
+          </div>
         </div>
-        <div className="leading-tight">
-          <h1
-            className="text-lg md:text-xl font-bold tracking-[0.12em] text-white whitespace-nowrap"
-            style={{ fontFamily: 'var(--font-display)' }}
+
+        {/* AI Selection Dropdown (between Second Brain OS and Search Entry) */}
+        <div ref={aiDropdownRef} className="relative shrink-0">
+          <button
+            type="button"
+            onClick={() => setAiDropdownOpen((v) => !v)}
+            title={`Active AI: ${primaryAiLabel} (${secondaryAiLabel})`}
+            aria-label="Select active AI model"
+            className="flex items-center gap-2 h-11 px-3 rounded-lg border border-cyan-500/35 bg-[#071326]/95 hover:border-cyan-400/75 hover:bg-cyan-500/10 transition-colors cursor-pointer whitespace-nowrap"
           >
-            SECOND BRAIN OS
-          </h1>
-          <p className="text-[10px] tracking-[0.18em] text-cyan-300/85 font-medium whitespace-nowrap">
-            KNOW MORE. THINK DEEPER. GO FURTHER.
-          </p>
+            {isLocalSelected ? (
+              <HardDrive className="w-4 h-4 text-emerald-300 shrink-0" />
+            ) : (
+              <Globe className="w-4 h-4 text-amber-300 shrink-0" />
+            )}
+            <div className="text-left leading-tight max-w-[140px]">
+              <div className="text-[11px] font-semibold text-white truncate">
+                {primaryAiLabel}
+              </div>
+              <div className="text-[10px] font-mono text-cyan-300/85 truncate">
+                {secondaryAiLabel}
+              </div>
+            </div>
+            <ChevronDown className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+          </button>
+
+          {aiDropdownOpen && (
+            <div className="absolute left-0 top-12 z-50 w-80 max-h-[26rem] flex flex-col rounded-lg border border-cyan-400/50 bg-[#040d1d] shadow-[0_18px_48px_rgba(0,0,0,0.92)] overflow-hidden">
+              <div className="p-2 border-b border-cyan-500/20 flex items-center gap-2 bg-[#061224]">
+                <Search className="w-3.5 h-3.5 text-cyan-300 shrink-0" />
+                <input
+                  type="text"
+                  value={aiFilter}
+                  onChange={(e) => setAiFilter(e.target.value)}
+                  placeholder="Filter AI engines or models..."
+                  className="w-full bg-transparent text-xs text-white placeholder:text-slate-400 focus:outline-none"
+                  autoFocus
+                />
+              </div>
+
+              <div className="overflow-y-auto p-1.5 space-y-2">
+                {filteredBackendGroups.length > 0 ? (
+                  filteredBackendGroups.map(({ provider, models }) => (
+                    <div key={provider.id} className="space-y-1">
+                      <div className="px-2 py-1 flex items-center justify-between text-[10px] font-semibold uppercase tracking-wider text-slate-400 bg-[#07152b]/80 rounded">
+                        <span className="flex items-center gap-1.5">
+                          {provider.locality === 'local' ? (
+                            <HardDrive className="w-3 h-3 text-emerald-300" />
+                          ) : (
+                            <Globe className="w-3 h-3 text-amber-300" />
+                          )}
+                          <span>
+                            {provider.id === 'ollama' ? 'Local AI (Ollama)' : provider.name}
+                          </span>
+                        </span>
+                        <span className="font-mono text-[9px]">
+                          {provider.verified
+                            ? 'Verified'
+                            : provider.credentialsConfigured
+                              ? 'Configured'
+                              : provider.locality === 'local'
+                                ? 'Local'
+                                : 'No Key'}
+                        </span>
+                      </div>
+                      {models.map((m) => {
+                        const isSelected =
+                          activeBackendTarget?.canExecuteViaBackend &&
+                          m.providerId === activeBackendTarget.providerId &&
+                          m.id === activeBackendTarget.modelId;
+                        return (
+                          <button
+                            key={`${m.providerId}-${m.id}`}
+                            type="button"
+                            onClick={() => handlePickBackendModel(m)}
+                            className={`w-full text-left px-2.5 py-1.5 rounded text-xs flex items-center justify-between gap-2 transition-colors cursor-pointer ${
+                              isSelected
+                                ? 'bg-cyan-500/20 text-white border border-cyan-400/45'
+                                : 'text-slate-200 hover:bg-cyan-500/10 border border-transparent'
+                            }`}
+                          >
+                            <span className="truncate font-mono">{m.label}</span>
+                            <span className="text-[10px] text-slate-400 shrink-0">
+                              {m.detected ? 'Detected' : 'Default'}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  ))
+                ) : (
+                  aiProviders.map((p) => {
+                    const isSelected = activeProvider?.id === p.id;
+                    return (
+                      <button
+                        key={p.id}
+                        type="button"
+                        onClick={() => {
+                          onSelectProvider?.(p.id);
+                          setAiDropdownOpen(false);
+                        }}
+                        className={`w-full text-left px-2.5 py-2 rounded text-xs flex items-center justify-between gap-2 transition-colors cursor-pointer ${
+                          isSelected
+                            ? 'bg-cyan-500/20 text-white border border-cyan-400/45'
+                            : 'text-slate-200 hover:bg-cyan-500/10 border border-transparent'
+                        }`}
+                      >
+                        <span className="font-medium truncate">{p.name}</span>
+                        <span className="text-[10px] font-mono text-slate-400 shrink-0">
+                          {p.category.toUpperCase()}
+                        </span>
+                      </button>
+                    );
+                  })
+                )}
+
+                {extraRouterProviders.length > 0 && (
+                  <div className="space-y-1 pt-1 border-t border-cyan-500/15">
+                    <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                      Custom &amp; Web Handoff
+                    </div>
+                    {extraRouterProviders.map((p) => {
+                      const isSelected = activeProvider?.id === p.id;
+                      return (
+                        <button
+                          key={p.id}
+                          type="button"
+                          onClick={() => {
+                            onSelectProvider?.(p.id);
+                            setAiDropdownOpen(false);
+                          }}
+                          className={`w-full text-left px-2.5 py-1.5 rounded text-xs flex items-center justify-between gap-2 transition-colors cursor-pointer ${
+                            isSelected
+                              ? 'bg-cyan-500/20 text-white border border-cyan-400/45'
+                              : 'text-slate-200 hover:bg-cyan-500/10 border border-transparent'
+                          }`}
+                        >
+                          <span className="truncate">{p.name}</span>
+                          <span className="text-[10px] text-slate-400 shrink-0">{p.vendor}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
+              {onOpenAiRouter && (
+                <div className="p-1.5 border-t border-cyan-500/20 bg-[#061224]">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAiDropdownOpen(false);
+                      onOpenAiRouter();
+                    }}
+                    className="w-full flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded border border-cyan-500/30 bg-[#040c1a] hover:border-cyan-400 text-[11px] font-medium text-cyan-200 cursor-pointer"
+                  >
+                    <SlidersHorizontal className="w-3 h-3" />
+                    <span>Open AI Router &amp; Keys</span>
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
         </div>
       </div>
 
@@ -156,28 +404,10 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
                 onSearchChange(e.target.value);
                 setDropdownOpen(true);
               }}
-              placeholder={
-                activeProvider
-                  ? `Ask ${activeProvider.name}, or give an objective...`
-                  : 'Ask anything, or give an objective...'
-              }
+              placeholder={`Ask ${primaryAiLabel}, or give an objective...`}
               className="w-full bg-transparent text-sm text-slate-100 placeholder:text-slate-400 focus:outline-none"
               aria-label="Ask anything, or give an objective"
             />
-            {activeProvider && onOpenAiRouter && (
-              <button
-                type="button"
-                onClick={onOpenAiRouter}
-                title={`Active AI Engine: ${activeProvider.name}. Click to shift engines.`}
-                className="hidden md:inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md border border-cyan-500/25 bg-[#040c1a] hover:border-cyan-300 text-[10px] font-medium text-slate-200 whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                <span
-                  className="w-1.5 h-1.5 rounded-full shrink-0"
-                  style={{ backgroundColor: activeProvider.accentColor }}
-                />
-                <span>{activeProvider.name}</span>
-              </button>
-            )}
             {searchQuery && (
               <button
                 type="button"

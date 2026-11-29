@@ -12,6 +12,19 @@ import {
   Network,
   Target,
   Trash2,
+  Calendar,
+  Mail,
+  CheckSquare,
+  FileText,
+  Folder,
+  MessageSquare,
+  Globe,
+  RefreshCw,
+  Compass,
+  Link2,
+  Lightbulb,
+  Check,
+  FolderSync,
 } from 'lucide-react';
 import {
   ActiveObjective,
@@ -19,9 +32,11 @@ import {
   AiProvider,
   BackendProviderId,
   BrainAgent,
+  BrainInsight,
   BrainNode,
   BrainProject,
   CenterTab,
+  ContextSource,
   LifeDomain,
   UserProfile,
 } from '../types/brain';
@@ -76,6 +91,14 @@ interface CenterSubViewsProps {
     provider: AiProvider,
     domainScopeId?: string
   ) => void;
+  contextSources: ContextSource[];
+  insights: BrainInsight[];
+  connectedFoldersCount: number;
+  onOpenConnectFolder: () => void;
+  onToggleContextSource: (id: string) => void;
+  onSyncAllSources: () => void;
+  isSyncingSources: boolean;
+  onSelectInsight: (insight: BrainInsight) => void;
 }
 
 export const CenterSubViews: React.FC<CenterSubViewsProps> = ({
@@ -111,6 +134,14 @@ export const CenterSubViews: React.FC<CenterSubViewsProps> = ({
   onAddProvider,
   onRemoveProvider,
   onRunProviderQuery,
+  contextSources,
+  insights,
+  connectedFoldersCount,
+  onOpenConnectFolder,
+  onToggleContextSource,
+  onSyncAllSources,
+  isSyncingSources,
+  onSelectInsight,
 }) => {
   const [newProjName, setNewProjName] = useState('');
   const [newProjSummary, setNewProjSummary] = useState('');
@@ -882,6 +913,169 @@ export const CenterSubViews: React.FC<CenterSubViewsProps> = ({
               <Plus className="w-3.5 h-3.5" />
               <span>Create First Agent</span>
             </button>
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  if (activeTab === 'context-engine') {
+    const getSourceIcon = (name: string) => {
+      switch (name) {
+        case 'Calendar':
+          return <Calendar className="w-4 h-4 text-cyan-300/85 shrink-0" />;
+        case 'Emails':
+          return <Mail className="w-4 h-4 text-cyan-300/85 shrink-0" />;
+        case 'Tasks':
+          return <CheckSquare className="w-4 h-4 text-cyan-300/85 shrink-0" />;
+        case 'Notes':
+          return <FileText className="w-4 h-4 text-cyan-300/85 shrink-0" />;
+        case 'Files':
+          return <Folder className="w-4 h-4 text-cyan-300/85 shrink-0" />;
+        case 'Conversations':
+          return <MessageSquare className="w-4 h-4 text-cyan-300/85 shrink-0" />;
+        default:
+          return <Globe className="w-4 h-4 text-cyan-300/85 shrink-0" />;
+      }
+    };
+
+    const enabledCount = contextSources.filter((s) => s.enabled).length;
+
+    return (
+      <div className="h-full overflow-y-auto p-5 space-y-5">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-cyan-500/20 pb-3">
+          <div>
+            <div className="flex items-center gap-2.5">
+              <h3 className="text-base font-semibold text-white">Context Engine</h3>
+              <span className="text-[11px] font-mono text-cyan-300 tabular-nums">
+                {enabledCount}/{contextSources.length} active ·{' '}
+                {isSyncingSources ? 'Syncing...' : 'Live'}
+              </span>
+            </div>
+            <p className="text-xs text-slate-400 mt-0.5">
+              Toggle knowledge streams, connect local folders, and refresh context indices.
+            </p>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={onOpenConnectFolder}
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-cyan-400/45 bg-cyan-500/15 hover:bg-cyan-500/25 text-xs font-medium text-cyan-100 transition-colors cursor-pointer whitespace-nowrap"
+            >
+              <FolderSync className="w-3.5 h-3.5 shrink-0" />
+              <span>
+                {connectedFoldersCount > 0
+                  ? `Folders (${connectedFoldersCount})`
+                  : 'Connect Folder'}
+              </span>
+            </button>
+            <button
+              type="button"
+              onClick={onSyncAllSources}
+              disabled={isSyncingSources}
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-cyan-500/35 bg-[#061428] hover:bg-cyan-500/15 text-xs font-medium text-cyan-200 transition-colors cursor-pointer disabled:opacity-60 whitespace-nowrap"
+            >
+              <RefreshCw
+                className={`w-3.5 h-3.5 shrink-0 ${isSyncingSources ? 'animate-spin' : ''}`}
+              />
+              <span>{isSyncingSources ? 'Syncing...' : 'Sync All'}</span>
+            </button>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+          {contextSources.map((src) => (
+            <button
+              key={src.id}
+              type="button"
+              onClick={() => onToggleContextSource(src.id)}
+              className={`w-full text-left flex items-center justify-between gap-3 p-3.5 rounded-xl border transition-colors cursor-pointer ${
+                src.enabled
+                  ? 'border-cyan-500/30 bg-[#051022]/85 hover:border-cyan-400/60'
+                  : 'border-cyan-500/15 bg-[#040c1a]/70 hover:border-cyan-500/30'
+              }`}
+            >
+              <div className="flex items-center gap-3 min-w-0">
+                <span
+                  className={`w-4 h-4 rounded border flex items-center justify-center shrink-0 ${
+                    src.enabled
+                      ? 'border-cyan-400 bg-cyan-500/25 text-cyan-200'
+                      : 'border-slate-600 bg-transparent text-transparent'
+                  }`}
+                >
+                  <Check className="w-3 h-3 stroke-[3]" />
+                </span>
+                {getSourceIcon(src.name)}
+                <div className="min-w-0">
+                  <div
+                    className={`text-sm font-medium truncate ${
+                      src.enabled ? 'text-white' : 'text-slate-500'
+                    }`}
+                  >
+                    {src.name}
+                  </div>
+                  <div className="text-[11px] font-mono text-slate-400 tabular-nums mt-0.5">
+                    Last synced: {src.lastSyncedAt}
+                  </div>
+                </div>
+              </div>
+              <span className="text-xs font-mono text-cyan-300/90 tabular-nums whitespace-nowrap shrink-0">
+                {src.metricText}
+              </span>
+            </button>
+          ))}
+        </div>
+      </div>
+    );
+  }
+
+  if (activeTab === 'insights') {
+    const getInsightIcon = (index: number) => {
+      const icons = [
+        <Compass className="w-4 h-4 text-cyan-300 shrink-0" key="0" />,
+        <Link2 className="w-4 h-4 text-purple-300 shrink-0" key="1" />,
+        <TrendingUp className="w-4 h-4 text-emerald-300 shrink-0" key="2" />,
+        <Lightbulb className="w-4 h-4 text-amber-300 shrink-0" key="3" />,
+      ];
+      return icons[index % icons.length];
+    };
+
+    return (
+      <div className="h-full overflow-y-auto p-5 space-y-4">
+        <div className="flex items-center justify-between border-b border-cyan-500/20 pb-3">
+          <div>
+            <h3 className="text-base font-semibold text-white">Graph Insights</h3>
+            <p className="text-xs text-slate-400 mt-0.5">
+              Emerging patterns, cross-domain links, and recommended focus areas across your brain.
+            </p>
+          </div>
+          <span className="text-xs font-mono text-cyan-300 tabular-nums">
+            {insights.length} insights
+          </span>
+        </div>
+
+        {insights.length === 0 ? (
+          <div className="rounded-lg border border-cyan-500/20 bg-[#051022]/60 px-4 py-8 text-center text-xs text-slate-400 leading-relaxed">
+            Graph insights will appear here as you capture notes, connect folders, and synthesize ideas.
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            {insights.map((ins, idx) => (
+              <button
+                key={ins.id}
+                type="button"
+                onClick={() => onSelectInsight(ins)}
+                className="w-full text-left flex items-start gap-3 p-4 rounded-xl border border-cyan-500/20 bg-[#051022]/85 hover:border-cyan-400/50 hover:bg-cyan-500/10 transition-colors cursor-pointer"
+              >
+                <div className="mt-0.5">{getInsightIcon(idx)}</div>
+                <div className="min-w-0 flex-1">
+                  <p className="text-xs text-slate-200/95 leading-relaxed">{ins.text}</p>
+                  <span className="inline-block text-[11px] text-cyan-300 font-medium mt-2">
+                    {ins.ctaLabel} →
+                  </span>
+                </div>
+              </button>
+            ))}
           </div>
         )}
       </div>

@@ -3,12 +3,12 @@ import { AiProvider, BrainState } from '../types/brain';
 export const DEFAULT_AI_PROVIDERS: AiProvider[] = [
   {
     id: 'local-agents',
-    name: 'Local Agents',
-    vendor: 'Second Brain OS',
+    name: 'Local AI',
+    vendor: 'Ollama · Local',
     category: 'local',
-    modelLabel: 'On-Graph Multi-Agent Swarm',
+    modelLabel: 'Local Models (Offline)',
     description:
-      'Routes tasks through your 5 specialized local Second Brain personas (Research, Builder, Planner, Learning, Memory) grounded directly in your graph.',
+      'Runs locally on your machine via Ollama and routes tasks through your specialized Second Brain personas with zero cloud cost.',
     accentColor: '#2dd4bf',
     isBuiltIn: true,
   },
@@ -1327,7 +1327,8 @@ export const INITIAL_BRAIN_STATE: BrainState = {
     },
   ],
   aiProviders: DEFAULT_AI_PROVIDERS,
-  activeProviderId: 'gemini',
+  activeProviderId: 'local-agents',
+  activeBackendProviderId: 'ollama',
 };
 
 export function createBlankBrainState(
@@ -1384,8 +1385,8 @@ export function createBlankBrainState(
     projects: [],
     connectedFolders: [],
     aiProviders: aiOverrides?.aiProviders?.length ? aiOverrides.aiProviders : DEFAULT_AI_PROVIDERS,
-    activeProviderId: aiOverrides?.activeProviderId ?? 'gemini',
-    activeBackendProviderId: aiOverrides?.activeBackendProviderId,
+    activeProviderId: aiOverrides?.activeProviderId ?? 'local-agents',
+    activeBackendProviderId: aiOverrides?.activeBackendProviderId ?? 'ollama',
     activeBackendModelId: aiOverrides?.activeBackendModelId,
     activeCustomBaseUrl: aiOverrides?.activeCustomBaseUrl,
   };

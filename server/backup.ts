@@ -59,7 +59,7 @@ export class BackupManager {
         {
           exportedAt: new Date().toISOString(),
           version: '1.2.0',
-          note: 'Credentials are never included in Second Brain OS backups. Internal links remain vault-relative.',
+          note: 'Hidden files, including .env, are excluded. Vault files are copied unchanged and may contain credentials. Internal links remain vault-relative.',
           fileCount,
         },
         null,
@@ -99,10 +99,34 @@ export class BackupManager {
       ? path.resolve(params.targetVaultPath.trim())
       : this.vault.getActiveVaultConfig().vaultPath;
 
-    fs.mkdirSync(destVault, { recursive: true });
-    this.vault.initializeStarterFolders(destVault);
-
-    let restoredFiles = 0;
+    // Validate and decompress the complete archive before modifying the vault.
+    const readArray = async (name: string): Promise<any[]> => {
+      const file = zip.file(`metadata/${name}.json`);
+      if (!file) return [];
+      const value = JSON.parse(await file.async('string'));
+      if (!Array.isArray(value) || value.some((item) => !item || typeof item !== 'object' || Array.isArray(item))) {
+        throw new Error(`Invalid backup metadata: ${name}`);
+      }
+      return value;
+    };
+    const [rules, sources, plugins, sessions] = await Promise.all([
+      readArray('filing-rules'), readArray('sources'), readArray('plugins'), readArray('chat-sessions'),
+    ]);
+    const requireStrings = (items: any[], keys: string[], label: string) => {
+      if (items.some((item) => keys.some((key) => typeof item[key] !== 'string'))) throw new Error(`Invalid backup metadata: ${label}`);
+    };
+    requireStrings(rules, ['id', 'pattern', 'target_folder', 'domain_id', 'match_type'], 'filing-rules');
+    requireStrings(sources, ['id', 'kind', 'url', 'canonical_url', 'title'], 'sources');
+    requireStrings(plugins, ['id', 'name', 'version'], 'plugins');
+    requireStrings(sessions, ['id', 'title', 'provider_id', 'model_id', 'created_at', 'updated_at'], 'chat-sessions');
+    for (const session of sessions) {
+      if (typeof session.id !== 'string' || !Array.isArray(session.messages) || session.messages.some((m: any) => !m || typeof m.id !== 'string' || typeof m.content !== 'string')) {
+        throw new Error('Invalid backup chat session.');
+      }
+      requireStrings(session.messages, ['id', 'role', 'content', 'provider_id', 'model_id', 'citations_json', 'created_at'], 'chat messages');
+    }
+    const pending: Array<{ target: string; content: Buffer }> = [];
+    let totalBytes = 0;
     const entries = Object.values(zip.files);
 
     for (const entry of entries) {
@@ -111,29 +135,26 @@ export class BackupManager {
 
       if (entryName.startsWith('vault/')) {
         const rel = entryName.slice('vault/'.length);
-        if (!rel || rel.includes('..') || path.isAbsolute(rel)) {
-          continue;
-        }
+        if (!rel || rel.split('/').includes('..') || path.isAbsolute(rel) || entry.unsafeOriginalName !== entry.name) throw new Error(`Invalid backup path: ${entryName}`);
         const targetAbs = resolveVaultPath(destVault, rel);
-        fs.mkdirSync(path.dirname(targetAbs), { recursive: true });
         const content = await entry.async('nodebuffer');
-        fs.writeFileSync(targetAbs, content);
-        restoredFiles += 1;
+        totalBytes += content.length;
+        if (totalBytes > 250 * 1024 * 1024 || pending.length >= 10000) throw new Error('Backup exceeds restore limits.');
+        if (fs.existsSync(targetAbs)) throw new Error(`Restore would overwrite an existing file: ${rel}. Choose an empty destination.`);
+        pending.push({ target: targetAbs, content });
       }
     }
 
+    fs.mkdirSync(destVault, { recursive: true });
+    this.vault.initializeStarterFolders(destVault);
+    for (const item of pending) {
+      resolveVaultPath(destVault, path.relative(destVault, item.target));
+      fs.mkdirSync(path.dirname(item.target), { recursive: true });
+      fs.writeFileSync(item.target, item.content, { flag: 'wx' });
+    }
+
     // Restore filing rules, sources, and plugins safely
-    const rulesFile = zip.file('metadata/filing-rules.json');
-    if (rulesFile) {
-      const rules = JSON.parse(await rulesFile.async('string')) as Array<{
-        id: string;
-        pattern: string;
-        target_folder: string;
-        domain_id: string;
-        match_type: 'keyword' | 'prefix' | 'regex';
-        enabled: number;
-        source_plugin_id: string | null;
-      }>;
+    {
       for (const r of rules) {
         this.db.upsertFilingRule({
           id: r.id,
@@ -147,23 +168,26 @@ export class BackupManager {
       }
     }
 
-    const sourcesFile = zip.file('metadata/sources.json');
-    if (sourcesFile) {
-      const sources = JSON.parse(await sourcesFile.async('string')) as Array<Record<string, unknown>>;
+    {
       for (const s of sources) {
         this.db.upsertSource(s as unknown as Parameters<LocalBrainDatabase['upsertSource']>[0]);
       }
     }
 
-    const pluginsFile = zip.file('metadata/plugins.json');
-    if (pluginsFile) {
-      const plugins = JSON.parse(await pluginsFile.async('string')) as Array<Record<string, unknown>>;
+    {
       for (const p of plugins) {
         this.db.upsertPlugin(p as unknown as Parameters<LocalBrainDatabase['upsertPlugin']>[0]);
       }
     }
 
+    for (const session of sessions) {
+      this.db.db.prepare('INSERT OR IGNORE INTO chat_sessions (id, title, provider_id, model_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)')
+        .run(session.id, session.title, session.provider_id, session.model_id, session.created_at, session.updated_at);
+      const insert = this.db.db.prepare('INSERT OR IGNORE INTO chat_messages (id, session_id, role, content, provider_id, model_id, citations_json, sections_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)');
+      for (const m of session.messages) insert.run(m.id, session.id, m.role, m.content, m.provider_id, m.model_id, m.citations_json, m.sections_json ?? '{}', m.created_at);
+    }
+
     this.vault.openOrCreateVault(destVault, 'open');
-    return { restoredFiles, vaultPath: destVault };
+    return { restoredFiles: pending.length, vaultPath: destVault };
   }
 }

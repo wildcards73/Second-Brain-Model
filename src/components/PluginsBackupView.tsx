@@ -321,7 +321,7 @@ export const PluginsBackupView: React.FC<PluginsBackupViewProps> = ({ onVaultCha
 
   const handleDownloadBackup = () => {
     window.location.href = '/api/backup/export';
-    setNotice('Exporting portable ZIP backup (credentials and .env secrets automatically excluded).');
+    setNotice('Exporting ZIP backup. Hidden files are excluded; vault files are copied unchanged and may contain secrets.');
   };
 
   const handleSelectRestoreZip = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -357,7 +357,7 @@ export const PluginsBackupView: React.FC<PluginsBackupViewProps> = ({ onVaultCha
         return;
       }
       setNotice(
-        `Restored ${data.result.restoredFiles} vault files into ${data.result.targetPath} and rebuilt FTS5 index.`
+        `Restored ${data.result.restoredFiles} vault files into ${data.result.vaultPath} and rebuilt FTS5 index.`
       );
       setRestoreZipBase64('');
       setRestoreFileName('');
@@ -550,12 +550,12 @@ export const PluginsBackupView: React.FC<PluginsBackupViewProps> = ({ onVaultCha
             </div>
             <span className="flex items-center gap-1 text-[10px] font-mono text-emerald-300">
               <Lock className="w-3 h-3" />
-              <span>Zero Secrets Exported</span>
+              <span>Hidden Files Excluded</span>
             </span>
           </div>
           <p className="text-xs text-slate-300 leading-relaxed">
-            Export a ZIP containing all Markdown vault files, filing rules, and source records. API
-            keys and <code>.env</code> secrets are strictly excluded.
+            Export a ZIP containing vault files, filing rules, source records, and chat history.
+            Hidden files such as <code>.env</code> are excluded. Vault files are copied unchanged and can contain secrets.
           </p>
           <div className="flex flex-wrap items-center gap-2">
             <button

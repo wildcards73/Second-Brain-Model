@@ -10,7 +10,7 @@
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit",
-    "test": "tsx --test tests/acceptance.test.ts",
+    "test": "tsx --test tests/acceptance.test.ts tests/security-regressions.test.ts",
     "keys": "node scripts/configure-keys.mjs"
   },
   "dependencies": {

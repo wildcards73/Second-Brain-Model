@@ -37,6 +37,11 @@ import {
   MAX_SUBDOMAIN_DEPTH,
   toggleNodeLinkWithSubDomainCleanup,
 } from '../src/utils/domainHierarchy.ts';
+import {
+  generateUniqueDomainId,
+  sanitizeSuggestedNewDomain,
+  scanFilesForDomainSuggestions,
+} from '../src/utils/domainSuggestion.ts';
 import type { BrainState, LifeDomain } from '../src/types/brain.ts';
 
 describe('Second Brain OS — Local-First Acceptance Suite', () => {
@@ -2669,6 +2674,322 @@ describe('Second Brain OS — Local-First Acceptance Suite', () => {
       await new Promise<void>((resolve) => scanServer.close(() => resolve()));
       scanServices.db.db.close();
       fs.rmSync(scanDataDir, { recursive: true, force: true });
+    }
+  });
+
+  test('24. File and folder ingestion scan suggests existing Life Domains or proposes new domains safely', async () => {
+    const existingDomains = [
+      {
+        id: 'ai-tech',
+        name: 'AI & Technology',
+        color: '#38bdf8',
+        glowColor: 'rgba(56, 189, 248, 0.5)',
+        description: 'LLMs, agents, software engineering, and RAG pipelines.',
+        baseCount: 0,
+      },
+      {
+        id: 'finance',
+        name: 'Finance',
+        color: '#34d399',
+        glowColor: 'rgba(52, 211, 153, 0.5)',
+        description: 'Budgets, taxes, invoices, and investments.',
+        baseCount: 0,
+      },
+      {
+        id: 'sub-ai-l1',
+        name: 'L1',
+        color: '#38bdf8',
+        glowColor: '#38bdf888',
+        description: 'L1',
+        baseCount: 0,
+        parentDomainId: 'ai-tech',
+        isSubDomain: true,
+      },
+      {
+        id: 'sub-ai-l2',
+        name: 'L2',
+        color: '#38bdf8',
+        glowColor: '#38bdf888',
+        description: 'L2',
+        baseCount: 0,
+        parentDomainId: 'sub-ai-l1',
+        isSubDomain: true,
+      },
+      {
+        id: 'sub-ai-l3',
+        name: 'L3',
+        color: '#38bdf8',
+        glowColor: '#38bdf888',
+        description: 'L3',
+        baseCount: 0,
+        parentDomainId: 'sub-ai-l2',
+        isSubDomain: true,
+      },
+      {
+        id: 'sub-ai-l4',
+        name: 'L4',
+        color: '#38bdf8',
+        glowColor: '#38bdf888',
+        description: 'L4',
+        baseCount: 0,
+        parentDomainId: 'sub-ai-l3',
+        isSubDomain: true,
+      },
+      {
+        id: 'sub-ai-l5',
+        name: 'L5 Max',
+        color: '#38bdf8',
+        glowColor: '#38bdf888',
+        description: 'L5 Max',
+        baseCount: 0,
+        parentDomainId: 'sub-ai-l4',
+        isSubDomain: true,
+      },
+    ];
+
+    // 1. Local heuristic matches existing domain when relevant, and proposes creating new domain when unmatched
+    const mixedScan = scanFilesForDomainSuggestions(
+      [
+        {
+          id: 'f-tax',
+          fileName: 'q4-tax-invoice.csv',
+          formatLabel: '.CSV',
+          contentPreview: 'Quarterly tax ledger, payroll expenses, and invoice totals.',
+        },
+        {
+          id: 'f-recipe',
+          fileName: 'sourdough-marinara-recipe.md',
+          formatLabel: '.MD',
+          contentPreview: 'Bake at 450F with fresh basil, garlic sauce, and kitchen prep steps.',
+        },
+      ],
+      existingDomains
+    );
+    assert.equal(mixedScan.perFile.get('f-tax')?.matchedDomainId, 'finance');
+    assert.equal(mixedScan.perFile.get('f-recipe')?.matchedDomainId, null);
+    assert.equal(
+      mixedScan.perFile.get('f-recipe')?.suggestedNewDomain?.name,
+      'Culinary & Recipes'
+    );
+    assert.equal(mixedScan.suggestedNewDomains.length, 1);
+
+    // 2. Empty domains (Blank Start) always proposes creating a new domain cleanly
+    const blankScan = scanFilesForDomainSuggestions(
+      [
+        {
+          id: 'f-contract',
+          fileName: 'vendor-nda.pdf',
+          relativePath: 'Legal Agreements/vendor-nda.pdf',
+          formatLabel: '.PDF',
+          contentPreview: 'Non-disclosure agreement clauses and compliance obligations.',
+        },
+      ],
+      [],
+      { folderName: 'Legal Agreements' }
+    );
+    assert.equal(blankScan.recommendedExistingDomainId, null);
+    assert.ok(blankScan.suggestedNewDomains.length === 1);
+    assert.equal(blankScan.suggestedNewDomains[0].name, 'Legal Agreements');
+
+    // 3. Sanitizer prevents duplicate domain names and blocks depth > 5 parentDomainId
+    const dupCheck = sanitizeSuggestedNewDomain(
+      { name: 'Finance', description: 'Dup', reason: 'Test' },
+      existingDomains
+    );
+    assert.equal(dupCheck.existingDomainId, 'finance');
+    assert.equal(dupCheck.suggestedNewDomain, undefined);
+
+    const depthGuard = sanitizeSuggestedNewDomain(
+      {
+        name: 'Illegal L6 Child',
+        parentDomainId: 'sub-ai-l5',
+        description: 'Would exceed L5',
+        reason: 'Test',
+      },
+      existingDomains
+    );
+    assert.equal(depthGuard.suggestedNewDomain?.parentDomainId, undefined);
+    assert.ok(
+      generateUniqueDomainId('Finance', existingDomains).startsWith('finance-2')
+    );
+
+    // 4. Backend /api/brain/ingest-files and /api/brain/analyze-folder validate & return suggestedNewDomain
+    const mockDomainLlm = http.createServer((req, res) => {
+      if (req.method === 'POST' && req.url === '/v1/chat/completions') {
+        let bodyStr = '';
+        req.on('data', (c) => {
+          bodyStr += c;
+        });
+        req.on('end', () => {
+          const parsed = JSON.parse(bodyStr || '{}');
+          const userMsg = JSON.stringify(parsed.messages ?? []);
+          const isFolder = userMsg.includes('Connected Folder Files Batch');
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          if (isFolder) {
+            res.end(
+              JSON.stringify({
+                choices: [
+                  {
+                    message: {
+                      content: JSON.stringify({
+                        folderOverview: {
+                          detectedTheme: 'Audio & Synth Production',
+                          summary: 'Modular synth patches and mixing chains.',
+                          recommendedDomainId: '__NEW__',
+                          suggestedNewDomain: {
+                            name: 'Sound Design',
+                            description: 'Synth patches, mixing notes, and stem exports.',
+                            color: '#a78bfa',
+                            reason: 'No existing domain covers audio synthesis.',
+                          },
+                        },
+                        analyzedFiles: [
+                          {
+                            fileId: 'folder-file-1',
+                            title: 'Analog Pad Patch',
+                            domainId: '__NEW__',
+                            suggestedNewDomain: {
+                              name: 'Sound Design',
+                              description: 'Synth patches, mixing notes, and stem exports.',
+                              color: '#a78bfa',
+                              reason: 'Audio synthesis patch file.',
+                            },
+                            summary: 'Warm sawtooth pad settings.',
+                            detectedFormat: '.MD',
+                            tags: ['synth', 'audio'],
+                            analysisReady: true,
+                            infoAssessment: 'Contains full patch parameters.',
+                            connectToIds: [],
+                            relatedFileIds: [],
+                            priority: 'medium',
+                            rationale: 'Fits a dedicated Sound Design domain.',
+                          },
+                        ],
+                      }),
+                    },
+                  },
+                ],
+              })
+            );
+            return;
+          }
+
+          res.end(
+            JSON.stringify({
+              choices: [
+                {
+                  message: {
+                    content: JSON.stringify({
+                      sortedFiles: [
+                        {
+                          fileId: 'ingest-1',
+                          title: 'Sourdough Starter Guide',
+                          domainId: '__NEW__',
+                          suggestedNewDomain: {
+                            name: 'Culinary & Baking',
+                            description: 'Recipes, hydration ratios, and baking logs.',
+                            color: '#fb923c',
+                            reason: 'Existing domains are technical/financial; baking needs its own domain.',
+                          },
+                          summary: '100% hydration sourdough feeding schedule.',
+                          tags: ['sourdough', 'baking'],
+                          connectToIds: [],
+                          rationale: 'Proposes Culinary & Baking domain.',
+                          convertedFormat: 'markdown',
+                          convertedFileName: 'sourdough-guide.md',
+                          convertedContent: '# Sourdough Starter Guide\nFeed 1:1:1 daily.',
+                        },
+                      ],
+                    }),
+                  },
+                },
+              ],
+            })
+          );
+        });
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+
+    await new Promise<void>((resolve) =>
+      mockDomainLlm.listen(0, '127.0.0.1', resolve)
+    );
+    const llmAddr = mockDomainLlm.address();
+    assert(llmAddr && typeof llmAddr !== 'string');
+
+    try {
+      const ingestRes = await fetch(`${baseUrl}/api/brain/ingest-files`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          providerId: 'custom',
+          modelId: 'qwen3-domain-test',
+          customBaseUrl: `http://127.0.0.1:${llmAddr.port}/v1`,
+          files: [
+            {
+              id: 'ingest-1',
+              fileName: 'sourdough.txt',
+              mimeType: 'text/plain',
+              size: 40,
+              encoding: 'text',
+              data: 'Feed sourdough starter 1:1:1 daily.',
+            },
+          ],
+          domains: existingDomains.slice(0, 2),
+          existingNodes: [],
+        }),
+      });
+      assert.equal(ingestRes.status, 200);
+      const ingestJson = await ingestRes.json();
+      assert.equal(ingestJson.sortedFiles[0].domainId, '');
+      assert.equal(
+        ingestJson.sortedFiles[0].suggestedNewDomain?.name,
+        'Culinary & Baking'
+      );
+      assert.equal(ingestJson.suggestedNewDomains?.length, 1);
+
+      const folderRes = await fetch(`${baseUrl}/api/brain/analyze-folder`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          providerId: 'custom',
+          modelId: 'qwen3-domain-test',
+          customBaseUrl: `http://127.0.0.1:${llmAddr.port}/v1`,
+          folderName: 'Synth Patches',
+          files: [
+            {
+              id: 'folder-file-1',
+              fileName: 'pad.md',
+              relativePath: 'pad.md',
+              mimeType: 'text/markdown',
+              size: 32,
+              encoding: 'text',
+              data: '# Analog Pad\nCutoff 1.2kHz.',
+            },
+          ],
+          domains: existingDomains.slice(0, 2),
+          existingNodes: [],
+        }),
+      });
+      assert.equal(folderRes.status, 200);
+      const folderJson = await folderRes.json();
+      assert.equal(folderJson.folderOverview?.recommendedDomainId, '');
+      assert.equal(
+        folderJson.folderOverview?.suggestedNewDomain?.name,
+        'Sound Design'
+      );
+      assert.equal(folderJson.analyzedFiles[0]?.domainId, '');
+      assert.equal(
+        folderJson.analyzedFiles[0]?.suggestedNewDomain?.name,
+        'Sound Design'
+      );
+      assert.equal(folderJson.suggestedNewDomains?.length, 1);
+    } finally {
+      await new Promise<void>((resolve) =>
+        mockDomainLlm.close(() => resolve())
+      );
     }
   });
 });
