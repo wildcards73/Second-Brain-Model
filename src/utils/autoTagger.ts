@@ -19,6 +19,7 @@ export interface AutoTagNodeInput {
   kind?: string;
   summary?: string;
   content?: string;
+  personalProfile?: string;
   tags?: string[];
   links?: string[];
   vaultRelativePath?: string;
@@ -486,7 +487,7 @@ export function runAutoTagAnalysis(params: {
   };
 } {
   const targetSet =
-    Array.isArray(params.targetNodeIds) && params.targetNodeIds.length > 0
+    Array.isArray(params.targetNodeIds)
       ? new Set(params.targetNodeIds)
       : undefined;
 

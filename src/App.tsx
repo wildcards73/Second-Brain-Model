@@ -53,7 +53,6 @@ import {
   LiveAiChatWidget,
   type LiveChatWidgetMode,
 } from './components/LiveAiChatWidget';
-import { deleteStoredFileCopy } from './utils/fileStorage';
 import {
   mapBackendToRouterProviderId,
   resolveBackendIdFromRouterProvider,
@@ -78,6 +77,7 @@ import {
   canCreateChildSubDomain,
   enforceCleanSubDomainLinksForNodes,
   getDomainDepth,
+  removeLifeDomain,
   toggleNodeLinkWithSubDomainCleanup,
 } from './utils/domainHierarchy';
 import {
@@ -261,6 +261,7 @@ export default function App() {
       setRecentVaultDocs(data.docs.slice(0, 8));
 
       setBrain((prev) => {
+        const previousVaultNodes = new Map(prev.nodes.filter((n) => n.ingestionMode === 'vault-sync' && n.vaultRelativePath).map((n) => [n.vaultRelativePath!, n]));
         const preservedNodes = prev.nodes.filter((n) => n.ingestionMode !== 'vault-sync');
         const byPath = new Map<string, BrainNode>();
         preservedNodes.forEach((n) => {
@@ -268,9 +269,10 @@ export default function App() {
         });
 
         const nextVaultNodes: BrainNode[] = data.docs
-          .filter((d) => !byPath.has(d.relativePath) && d.searchable)
+          .filter((d) => !byPath.has(d.relativePath) && d.searchable && !(prev.hiddenVaultPaths ?? []).includes(d.relativePath))
           .slice(0, 32)
           .map((d, idx) => {
+            const previous = previousVaultNodes.get(d.relativePath);
             const hub = preservedNodes.find(
               (n) => n.kind === 'hub' && n.domainId === d.domainId
             );
@@ -283,16 +285,16 @@ export default function App() {
             return {
               id: `vault-${d.id}`,
               title: d.title,
-              domainId: prev.domains.some((dom) => dom.id === d.domainId)
+              domainId: previous?.domainId ?? (prev.domains.some((dom) => dom.id === d.domainId)
                 ? d.domainId
-                : prev.domains[0]?.id || 'projects',
+                : prev.domains[0]?.id || 'projects'),
               kind: 'satellite' as const,
               summary: d.summary || `Markdown note in ${d.folder}`,
               content: `Vault file: ${d.relativePath}`,
               tags: d.tags.length ? d.tags : ['vault'],
-              x,
-              y,
-              links: hub ? [hub.id] : ['you'],
+              x: previous?.x ?? x,
+              y: previous?.y ?? y,
+              links: previous?.links ?? (hub ? [hub.id] : ['you']),
               updatedAt: new Date(d.updatedAt).toLocaleDateString(),
               importance: 7,
               status: 'active' as const,
@@ -838,6 +840,16 @@ export default function App() {
     }));
   };
 
+  const handleClearConnections = () => {
+    const count = brain.nodes.reduce((sum, node) => sum + node.links.length, 0);
+    if (!count) {
+      window.alert('There are no graph connections to clear.');
+      return;
+    }
+    if (!window.confirm(`Remove all graph connections from ${brain.nodes.length} nodes? Nodes, tags, domains, and vault files will be kept. This cannot be undone automatically.`)) return;
+    setBrain((prev) => ({ ...prev, nodes: prev.nodes.map((node) => ({ ...node, links: [] })) }));
+  };
+
   const buildSnapshotFromNode = (
     target: BrainNode,
     note: string
@@ -957,11 +969,18 @@ export default function App() {
 
   const handleDeleteNode = (nodeId: string) => {
     const targetNode = brain.nodes.find((n) => n.id === nodeId);
-    if (targetNode?.storedCopy?.copyId) {
-      void deleteStoredFileCopy(targetNode.storedCopy.copyId);
+    if (!targetNode || targetNode.kind === 'core') return;
+    if (targetNode.kind === 'hub') {
+      setBrain((prev) => ({ ...prev, ...removeLifeDomain(prev.nodes, prev.domains, targetNode.domainId) }));
+      setSelectedDomainFilter((id) => id === targetNode.domainId ? null : id);
+      if (selectedNodeId === nodeId) setSelectedNodeId(null);
+      return;
     }
     setBrain((prev) => ({
       ...prev,
+      hiddenVaultPaths: targetNode.vaultRelativePath
+        ? Array.from(new Set([...(prev.hiddenVaultPaths ?? []), targetNode.vaultRelativePath]))
+        : prev.hiddenVaultPaths,
       nodes: prev.nodes
         .filter((n) => n.id !== nodeId)
         .map((n) => ({
@@ -970,6 +989,14 @@ export default function App() {
         })),
     }));
     if (selectedNodeId === nodeId) setSelectedNodeId(null);
+  };
+
+  const handleDeleteLifeDomain = (domainId: string) => {
+    const domain = brain.domains.find((d) => d.id === domainId);
+    if (!domain || !window.confirm(`Delete Life Domain "${domain.name}"? Its notes and child domains move up to the parent; for a main domain, notes become unassigned and child domains become main domains. Vault files remain unchanged.`)) return;
+    setBrain((prev) => ({ ...prev, ...removeLifeDomain(prev.nodes, prev.domains, domainId) }));
+    setSelectedDomainFilter((id) => id === domainId ? null : id);
+    setSelectedNodeId((id) => brain.nodes.find((n) => n.id === id && n.kind === 'hub' && n.domainId === domainId) ? null : id);
   };
 
   const handleToggleLink = (sourceId: string, targetId: string) => {
@@ -2671,6 +2698,7 @@ export default function App() {
             onDeleteObjective={handleDeleteObjective}
             onEditProfile={() => setActiveModal({ type: 'edit-profile' })}
             onManageDomains={() => setActiveModal({ type: 'manage-domains' })}
+            onDeleteDomain={handleDeleteLifeDomain}
             onOpenBrainScan={() => setActiveModal({ type: 'brain-scan' })}
             focusMode={focusMode}
           />
@@ -2751,6 +2779,9 @@ export default function App() {
                   selectedNodeId={selectedNodeId}
                   onSelectNode={(id) => setSelectedNodeId(id)}
                   onMoveNodes={handleMoveNodes}
+                  onClearConnections={handleClearConnections}
+                  activeBackendTarget={activeBackendTarget}
+                  onSaveTags={(node, tags) => handleApplyAutoTag([{ nodeId: node.id, vaultRelativePath: node.vaultRelativePath, tags }], [])}
                   onQuickCreateInDomain={(domainId) =>
                     setActiveModal({
                       type: 'capture',

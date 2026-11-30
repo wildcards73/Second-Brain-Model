@@ -19,7 +19,7 @@ import {
   isPrivateOrReservedIp,
   normalizeHostnameKey,
 } from '../server/crawler.ts';
-import { buildGroundedContextPrompt } from '../server/providers/adapters.ts';
+import { buildGroundedContextPrompt, parseStructuredJsonResponse } from '../server/providers/adapters.ts';
 import { validatePluginManifest } from '../server/plugins.ts';
 import {
   appendShiftedExcerptToText,
@@ -30,11 +30,16 @@ import {
   createDensityColorScale,
 } from '../src/utils/networkDensity.ts';
 import { applyBrainScanOrganization } from '../src/utils/brainScanOrganizer.ts';
+import { runAutoTagAnalysis } from '../src/utils/autoTagger.ts';
+import { selectTagReviewEvidence } from '../server/tagReviewEvidence.ts';
+import { readBrowserFilePayload } from '../src/utils/universalFileReader.ts';
 import {
   canCreateChildSubDomain,
   enforceCleanSubDomainLinksForNodes,
   getDomainDepth,
   getDomainDescendantIds,
+  removeHubAndReconnect,
+  removeLifeDomain,
   MAX_SUBDOMAIN_DEPTH,
   toggleNodeLinkWithSubDomainCleanup,
 } from '../src/utils/domainHierarchy.ts';
@@ -94,6 +99,166 @@ describe('Second Brain OS — Local-First Acceptance Suite', () => {
     const result = await (await fetch(`${baseUrl}/api/brain/workspaces`)).json();
     assert.deepEqual(result['my-brain'], state);
     assert.equal(result.simulation, null);
+  });
+
+  test('an empty sparse target list does not analyze every note', () => {
+    const result = runAutoTagAnalysis({ nodes: [{ id: 'n', title: 'Combat timing', domainId: 'games' }], domains: [], targetNodeIds: [] });
+    assert.equal(result.stats.totalNotesAnalyzed, 0);
+    assert.equal(result.tagProposals.length, 0);
+  });
+
+  test('malformed structured model output is reported as a retryable provider error', () => {
+    assert.throws(() => parseStructuredJsonResponse('{"files":[{"id":"one"} {"id":"two"}]}'), (error: any) =>
+      error.status === 502 && /invalid or incomplete JSON/.test(error.message));
+    assert.deepEqual(parseStructuredJsonResponse('Result: {"files":[]}'), { files: [] });
+  });
+
+  test('folder analysis reports malformed provider JSON as a retryable error', async () => {
+    const original = services.providers.executeStructuredJsonTask;
+    services.providers.executeStructuredJsonTask = (async () => { throw new SyntaxError("Expected ',' or ']' after array element in JSON"); }) as typeof original;
+    try {
+      const response = await fetch(`${baseUrl}/api/brain/analyze-folder`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ providerId: 'ollama', modelId: 'test', folderName: 'test', files: [{ id: 'f', fileName: 'test.txt', relativePath: 'test.txt', encoding: 'text', data: 'Example file content for analysis.' }], domains: [], existingNodes: [] }) });
+      assert.equal(response.status, 502);
+      assert.match((await response.json()).error, /invalid or incomplete JSON/);
+    } finally { services.providers.executeStructuredJsonTask = original; }
+  });
+
+  test('custom vision requests include image data and its file label', async () => {
+    const originalFetch = globalThis.fetch;
+    let sent: any;
+    globalThis.fetch = (async (_url: any, init?: RequestInit) => {
+      sent = JSON.parse(String(init?.body));
+      return new Response(JSON.stringify({ choices: [{ message: { content: '{"ok":true}' } }] }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }) as typeof fetch;
+    try {
+      await services.providers.executeStructuredJsonTask({ providerId: 'custom', modelId: 'vision', customBaseUrl: 'http://127.0.0.1:1234/v1', systemInstruction: 'Analyze', userPrompt: 'Describe', inlineParts: [{ label: 'FILE image.png', inlineData: { mimeType: 'image/png', data: 'aW1hZ2U=' } }] });
+      assert.equal(sent.messages[1].content[1].text, 'FILE image.png');
+      assert.equal(sent.messages[1].content[2].image_url.url, 'data:image/png;base64,aW1hZ2U=');
+    } finally { globalThis.fetch = originalFetch; }
+  });
+
+  test('folder analysis reports when a model omits an image', async () => {
+    const original = services.providers.executeStructuredJsonTask;
+    services.providers.executeStructuredJsonTask = (async () => ({ data: { folderOverview: {}, analyzedFiles: [] }, providerId: 'ollama', providerName: 'Test', modelId: 'vision', locality: 'local' })) as typeof original;
+    try {
+      const response = await fetch(`${baseUrl}/api/brain/analyze-folder`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ providerId: 'ollama', files: [{ id: 'image', fileName: 'image.png', relativePath: 'image.png', mimeType: 'image/png', encoding: 'base64', data: 'aW1hZ2U=' }], domains: [], existingNodes: [] }) });
+      assert.equal(response.status, 502);
+      assert.match((await response.json()).error, /omitted analysis.*image.png/);
+    } finally { services.providers.executeStructuredJsonTask = original; }
+  });
+
+  test('tag review samples later sections of long articles within its budget', () => {
+    const article = Array.from({ length: 40 }, (_, i) => `## Section ${i}\n${'example '.repeat(80)}`).join('\n');
+    const result = selectTagReviewEvidence(article, 3000);
+    assert.equal(result.truncated, true);
+    assert.ok(result.text.length <= 3000);
+    assert.match(result.text, /Section 0/);
+    assert.match(result.text, /Section 39/);
+  });
+
+  test('tag review refuses unavailable connected file content', async () => {
+    const response = await fetch(`${baseUrl}/api/brain/tag-review`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ node: { id: 'f', kind: 'satellite', title: 'backup.ts', ingestionMode: 'connected-reference', content: 'An old summary of the file content that is sufficiently long.', tags: [] } }) });
+    assert.equal(response.status, 200);
+    assert.equal((await response.json()).status, 'needs-information');
+  });
+
+  test('tag review sends a connected PNG to the model without requiring text and preserves cloud confirmation', async () => {
+    const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aP9sAAAAASUVORK5CYII=';
+    const sourceFile = await readBrowserFilePayload(new File([Buffer.from(png, 'base64')], 'image.png', { type: 'image/png' }), 'pictures/image.png');
+    assert.equal(sourceFile.encoding, 'base64');
+    assert.equal(sourceFile.data, png);
+    const adapter = services.providers.getAdapter('ollama');
+    const originalInspect = adapter.inspectStatus;
+    const originalExecute = services.providers.executeStructuredJsonTask;
+    let locality = 'local';
+    let calls = 0;
+    adapter.inspectStatus = async () => ({ locality, name: 'Test', models: [], reachable: true } as any);
+    services.providers.executeStructuredJsonTask = (async (input) => {
+      calls++;
+      assert.deepEqual(input.inlineParts, [{ label: 'Source image: pictures/image.png', inlineData: { mimeType: 'image/png', data: png } }]);
+      assert.match(input.userPrompt, /Inspect the attached source image directly/);
+      assert.doesNotMatch(input.userPrompt, /outdated cached content/);
+      return { data: { proposedTags: ['pixel-art'], reason: 'Visible image content.' }, providerId: 'ollama', providerName: 'Test', modelId: 'vision', locality };
+    }) as typeof originalExecute;
+    const request = (confirmCloudSend = false) => fetch(`${baseUrl}/api/brain/tag-review`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ providerId: 'ollama', modelId: 'vision', confirmCloudSend, sourceFile, node: { id: 'png', title: 'image.png', ingestionMode: 'connected-reference', content: 'outdated cached content', tags: [] } }) });
+    try {
+      const response = await request();
+      assert.equal(response.status, 200);
+      const result = await response.json();
+      assert.equal(result.status, 'review-ready');
+      assert.deepEqual(result.proposedTags, ['pixel-art']);
+      assert.equal(result.evidenceInfo.source, 'connected image');
+      locality = 'remote';
+      const confirmation = await request();
+      assert.equal(confirmation.status, 409);
+      assert.equal((await confirmation.json()).requiresCloudConfirmation, true);
+      assert.equal(calls, 1);
+      assert.equal((await request(true)).status, 200);
+      assert.equal(calls, 2);
+    } finally { adapter.inspectStatus = originalInspect; services.providers.executeStructuredJsonTask = originalExecute; }
+  });
+
+  test('tag review rejects missing image bytes instead of reviewing cached text', async () => {
+    for (const sourceFile of [null, { fileName: 'image.png', mimeType: 'image/png', encoding: 'base64', data: '' }, { fileName: 'image.png', mimeType: 'image/png', encoding: 'metadata-only', data: 'header' }]) {
+      const response = await fetch(`${baseUrl}/api/brain/tag-review`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ sourceFile, node: { id: 'png', title: 'image.png', ingestionMode: 'connected-reference', content: 'An outdated cached description of this image.', tags: [] } }) });
+      assert.equal(response.status, 400);
+      assert.match((await response.json()).error, /source image/);
+    }
+  });
+
+  test('Me tag review requests personal context rather than using default app text', async () => {
+    const response = await fetch(`${baseUrl}/api/brain/tag-review`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ node: { id: 'you', kind: 'core', title: 'YOU', summary: 'Central anchor of your personal Second Brain.', content: 'Start adding domains and notes to your knowledge map.', tags: [] } }) });
+    assert.equal(response.status, 200);
+    const result = await response.json();
+    assert.equal(result.status, 'needs-information');
+    assert.match(result.reason, /About me/);
+  });
+
+  test('tag review validates and presents a complete proposed set without saving', async () => {
+    const adapter = services.providers.getAdapter('ollama');
+    const originalInspect = adapter.inspectStatus;
+    const originalExecute = services.providers.executeStructuredJsonTask;
+    adapter.inspectStatus = async () => ({ locality: 'local', name: 'Test', models: [], reachable: true } as any);
+    services.providers.executeStructuredJsonTask = (async () => ({ data: { proposedTags: ['combat', 'Timing', 'timing'], reason: 'These topics are discussed.' }, providerId: 'ollama', providerName: 'Test', modelId: 'local-test', locality: 'local' })) as typeof originalExecute;
+    try {
+      const response = await fetch(`${baseUrl}/api/brain/tag-review`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ providerId: 'ollama', modelId: 'local-test', node: { id: 'n', title: 'Timing', summary: 'Detailed information about combat timing and player response.', content: 'The recovery windows define the pace of combat.', tags: ['old', 'combat'] } }) });
+      assert.equal(response.status, 200);
+      const result = await response.json();
+      assert.deepEqual(result.proposedTags, ['combat', 'timing']);
+      assert.deepEqual(result.keep, ['combat']); assert.deepEqual(result.add, ['timing']); assert.deepEqual(result.remove, ['old']);
+      assert.equal(result.usedProvider.modelId, 'local-test');
+    } finally { adapter.inspectStatus = originalInspect; services.providers.executeStructuredJsonTask = originalExecute; }
+  });
+
+  test('removing a domain hub reconnects both incoming and outgoing neighbors to its parent', () => {
+    const make = (id: string, kind: BrainNode['kind'], domainId: string, links: string[]) =>
+      ({ id, kind, domainId, links } as BrainNode);
+    const nodes = [make('you', 'core', 'root', ['parent']), make('parent', 'hub', 'root', ['child']),
+      make('child', 'hub', 'sub', ['parent', 'a']), make('a', 'satellite', 'sub', ['other']),
+      make('b', 'satellite', 'sub', ['child']), make('other', 'satellite', 'sub', ['a'])];
+    const domains = [{ id: 'root' }, { id: 'sub', parentDomainId: 'root' }] as LifeDomain[];
+    const result = removeHubAndReconnect(nodes, domains, 'child');
+    assert.equal(result.some((n) => n.id === 'child'), false);
+    assert.deepEqual(result.find((n) => n.id === 'a')!.links, ['other', 'parent']);
+    assert.deepEqual(result.find((n) => n.id === 'b')!.links, ['parent']);
+    assert.deepEqual(result.find((n) => n.id === 'parent')!.links, ['a', 'b']);
+    assert.deepEqual(result.find((n) => n.id === 'other')!.links, ['a']);
+  });
+
+  test('deleting a hubless domain promotes children and reassigns its notes', () => {
+    const nodes = [
+      { id: 'you', kind: 'core', domainId: '', links: [] },
+      { id: 'p', kind: 'hub', domainId: 'parent', links: [] },
+      { id: 'note', kind: 'satellite', domainId: 'removed', links: [] },
+      { id: 'child', kind: 'hub', domainId: 'child', links: [] },
+    ] as unknown as BrainNode[];
+    const domains = [{ id: 'parent' }, { id: 'removed', parentDomainId: 'parent' },
+      { id: 'child', parentDomainId: 'removed' }] as LifeDomain[];
+    const result = removeLifeDomain(nodes, domains, 'removed');
+    assert.equal(result.domains.some((d) => d.id === 'removed'), false);
+    assert.equal(result.domains.find((d) => d.id === 'child')?.parentDomainId, 'parent');
+    assert.equal(result.nodes.find((n) => n.id === 'note')?.domainId, 'parent');
+    assert.deepEqual(result.nodes.find((n) => n.id === 'p')?.links, ['note', 'child']);
   });
 
   test('1. Starter vault creation + existing folder preservation + non-text files', async () => {

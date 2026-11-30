@@ -32,14 +32,12 @@ if "%NEEDS_INSTALL%"=="1" (
   )
 )
 
-if not exist "dist\index.html" (
-  echo Building Second Brain OS offline frontend bundle...
-  call npm run build
-  if errorlevel 1 (
-    echo [ERROR] Frontend build failed.
-    pause
-    exit /b 1
-  )
+echo Building Second Brain OS frontend...
+call npm run build
+if errorlevel 1 (
+  echo [ERROR] Frontend build failed.
+  pause
+  exit /b 1
 )
 
 if not exist ".env" if exist ".env.example" (

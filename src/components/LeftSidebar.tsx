@@ -24,6 +24,7 @@ interface LeftSidebarProps {
   onDeleteObjective: (id: string) => void;
   onEditProfile: () => void;
   onManageDomains: () => void;
+  onDeleteDomain: (domainId: string) => void;
   onOpenBrainScan?: () => void;
   focusMode: boolean;
 }
@@ -40,6 +41,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
   onDeleteObjective,
   onEditProfile,
   onManageDomains,
+  onDeleteDomain,
   onOpenBrainScan,
   focusMode,
 }) => {
@@ -84,10 +86,9 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
 
   const getDomainCount = (domain: LifeDomain) => {
     const childIds = getDomainDescendantIds(domain.id, domains);
-    const liveNodesInDomain = nodes.filter(
-      (n) => childIds.has(n.domainId) && n.kind !== 'core' && !n.isSubDomainHub
+    return nodes.filter(
+      (n) => childIds.has(n.domainId) && n.kind !== 'core' && n.kind !== 'hub'
     ).length;
-    return domain.baseCount + liveNodesInDomain;
   };
 
   const mainDomains = domains.filter((d) => !d.parentDomainId && !d.isSubDomain);
@@ -101,11 +102,12 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
     visited.add(domain.id);
     const isActive = selectedDomainFilter === domain.id;
     const count = getDomainCount(domain);
+    const hasHub = nodes.some((node) => node.kind === 'hub' && node.domainId === domain.id);
     const subDomains = getSubDomains(domain.id);
 
     return (
       <React.Fragment key={domain.id}>
-        <li style={depth > 0 ? { paddingLeft: `${Math.min(depth, MAX_SUBDOMAIN_DEPTH) * 12}px` } : undefined}>
+        <li className="flex items-center" style={depth > 0 ? { paddingLeft: `${Math.min(depth, MAX_SUBDOMAIN_DEPTH) * 12}px` } : undefined}>
           <button
             type="button"
             onClick={() => onSelectDomainFilter(isActive ? null : domain.id)}
@@ -133,6 +135,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
               <span className={`${depth === 0 ? 'text-xs' : 'text-[11px]'} truncate`}>
                 {domain.name}
               </span>
+              {!hasHub && <span className="text-[9px] text-amber-300 whitespace-nowrap">No hub</span>}
               {depth > 1 && (
                 <span className="text-[9px] font-mono text-cyan-300/70 shrink-0 tabular-nums">
                   L{depth}
@@ -147,6 +150,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
               {count}
             </span>
           </button>
+          <button type="button" onClick={() => onDeleteDomain(domain.id)} aria-label={`Delete Life Domain ${domain.name}`} title={`Delete ${domain.name}`} className="p-1 text-slate-500 hover:text-rose-300 shrink-0"><Trash2 className="w-3.5 h-3.5" /></button>
         </li>
         {subDomains.map((sub) => renderDomainBranch(sub, depth + 1, visited))}
       </React.Fragment>

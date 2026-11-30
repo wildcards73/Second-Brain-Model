@@ -1035,9 +1035,9 @@ export function parseStructuredJsonResponse<T = Record<string, unknown>>(rawText
     const firstBrace = candidate.indexOf('{');
     const lastBrace = candidate.lastIndexOf('}');
     if (firstBrace >= 0 && lastBrace > firstBrace) {
-      return JSON.parse(candidate.slice(firstBrace, lastBrace + 1)) as T;
+      try { return JSON.parse(candidate.slice(firstBrace, lastBrace + 1)) as T; } catch { /* Report malformed model output below. */ }
     }
-    throw new Error('Selected AI model returned non-JSON output.');
+    throw makeStatusError('The selected AI model returned invalid or incomplete JSON. Try a smaller batch or another model.', 502);
   }
 }
 
@@ -1420,7 +1420,7 @@ export class ProviderRegistry {
             { role: 'system', content: jsonSystemInstruction },
             {
               role: 'user',
-              content: input.userPrompt,
+          content: images.length ? `${input.userPrompt}\n\nAttached images in order:\n${(input.inlineParts ?? []).filter((p) => p.inlineData.mimeType.startsWith('image/')).map((p, i) => `${i + 1}. ${p.label ?? 'Image'}`).join('\n')}` : input.userPrompt,
               ...(images.length > 0 ? { images } : {}),
             },
           ],
@@ -1430,7 +1430,7 @@ export class ProviderRegistry {
       if (!res.ok) {
         const errText = await res.text();
         throw makeStatusError(
-          `Ollama error (${res.status}) for model "${modelId}": ${errText.slice(0, 240)}`,
+          `Ollama error (${res.status}) for model "${modelId}": ${errText.slice(0, 240)}${images.length ? '. Image analysis requires a vision-capable model.' : ''}`,
           res.status
         );
       }
@@ -1482,6 +1482,15 @@ export class ProviderRegistry {
     const headers: Record<string, string> = { 'Content-Type': 'application/json' };
     if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
 
+    const customImages = (input.inlineParts ?? []).filter((p) => p.inlineData.mimeType.startsWith('image/'));
+    const customContent = customImages.length ? [
+      { type: 'text', text: input.userPrompt },
+      ...customImages.flatMap((part) => [
+        ...(part.label ? [{ type: 'text', text: part.label }] : []),
+        { type: 'image_url', image_url: { url: `data:${part.inlineData.mimeType};base64,${part.inlineData.data}` } },
+      ]),
+    ] : input.userPrompt;
+
     const sendCustom = (withResponseFormat: boolean) =>
       fetch(`${baseUrl}/chat/completions`, {
         method: 'POST',
@@ -1491,7 +1500,7 @@ export class ProviderRegistry {
           ...(withResponseFormat ? { response_format: { type: 'json_object' } } : {}),
           messages: [
             { role: 'system', content: jsonSystemInstruction },
-            { role: 'user', content: input.userPrompt },
+            { role: 'user', content: customContent },
           ],
         }),
       });

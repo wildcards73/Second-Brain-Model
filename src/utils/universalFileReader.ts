@@ -261,6 +261,28 @@ export async function readBrowserFilePayload(
   const relPath = relativePath || file.name;
   const isBinary = await detectBinaryBySampling(file);
 
+  // Normalize browser-decodable image formats and oversized photos for vision APIs.
+  if (mimeType.startsWith('image/') && mimeType !== 'image/svg+xml' &&
+      (file.size > 2 * 1024 * 1024 || !['image/png', 'image/jpeg', 'image/webp', 'image/gif'].includes(mimeType))) {
+    try {
+      const bitmap = await createImageBitmap(file);
+      const scale = Math.min(1, 2048 / Math.max(bitmap.width, bitmap.height));
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+      canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+      const ctx = canvas.getContext('2d');
+      if (!ctx) throw new Error('Image conversion unavailable');
+      ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+      bitmap.close();
+      const dataUrl = canvas.toDataURL('image/jpeg', 0.88);
+      return { fileName: file.name, relativePath: relPath, mimeType: 'image/jpeg', size: file.size, lastModified: file.lastModified, encoding: 'base64', data: dataUrl.split(',')[1], truncated: false, formatLabel };
+    } catch {
+      if (file.size > MAX_INLINE_BINARY_BYTES || !['image/png', 'image/jpeg', 'image/webp', 'image/gif'].includes(mimeType)) {
+        return { fileName: file.name, relativePath: relPath, mimeType, size: file.size, lastModified: file.lastModified, encoding: 'metadata-only', data: '', truncated: true, formatLabel };
+      }
+    }
+  }
+
   if (!isBinary) {
     const rawText = await file.text();
     const truncated = rawText.length > MAX_TEXT_CHARS;

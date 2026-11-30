@@ -19,6 +19,92 @@ import {
   DENSITY_VIEWBOX,
 } from '../utils/networkDensity';
 import { getDomainDescendantIds, getDomainPathLabel } from '../utils/domainHierarchy';
+import { normalizeTag } from '../utils/autoTagger';
+import type { SelectedBackendTarget } from '../utils/aiProviderSync';
+import { loadDirectoryHandle } from '../utils/folderScanner';
+import { cacheSessionFile, getSessionFile, readBrowserFilePayload, resolveFileFromDirectoryHandle, type DirectoryHandleForRead, type UniversalFilePayload } from '../utils/universalFileReader';
+
+function ListTagEditor({ node, domains, nodes, target, onSave }: {
+  node: BrainNode; domains: LifeDomain[]; nodes: BrainNode[]; target: SelectedBackendTarget;
+  onSave: (node: BrainNode, tags: string[]) => Promise<void>;
+}) {
+  const [draft, setDraft] = useState(node.tags.join(', '));
+  const [review, setReview] = useState<{ proposedTags: string[]; keep: string[]; add: string[]; remove: string[]; reason: string; evidenceInfo?: { source: string; truncated: boolean }; usedProvider?: { providerName: string; modelId: string } } | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState('');
+  const [needsFile, setNeedsFile] = useState(false);
+  const fileInput = useRef<HTMLInputElement>(null);
+  useEffect(() => { setDraft(node.tags.join(', ')); }, [node.id, node.tags.join('\u0000')]);
+  const tags = () => Array.from(new Set(draft.split(',').map((t) => normalizeTag(t)).filter(Boolean)));
+  const save = async () => {
+    setBusy(true); setMessage('');
+    try { await onSave(node, tags()); setMessage('Saved'); }
+    catch (err) { setMessage(err instanceof Error ? err.message : 'Unable to save tags'); }
+    finally { setBusy(false); }
+  };
+  const check = async (pickedFile?: File) => {
+    if (!target.canExecuteViaBackend) { setMessage(target.reasonIfUnsupported || 'Select an available AI model.'); return; }
+    setBusy(true); setMessage(''); setReview(null);
+    try {
+      let sourceContent: string | undefined;
+      let sourceFile: UniversalFilePayload | undefined;
+      if (node.ingestionMode === 'connected-reference' && !node.vaultRelativePath) {
+        if (!node.sourceFolderId || !node.sourcePath) throw new Error('The source location is missing. Reconnect the folder to review this file.');
+        let file = pickedFile ?? getSessionFile(node.sourceFolderId, node.sourcePath);
+        if (!file) {
+          const handle = await loadDirectoryHandle(node.sourceFolderId) as DirectoryHandleForRead | null;
+          if (handle) {
+            try { file = await resolveFileFromDirectoryHandle(handle, node.sourcePath); }
+            catch { /* Offer manual file selection when the handle is unavailable. */ }
+          }
+          if (!file) { setNeedsFile(true); throw new Error('The source file is unavailable. Select it below to review its content.'); }
+        }
+        const expectedName = node.sourcePath.replace(/\\/g, '/').split('/').pop();
+        if (pickedFile && expectedName && pickedFile.name !== expectedName) { setNeedsFile(true); throw new Error(`Select the source file named "${expectedName}".`); }
+        cacheSessionFile(node.sourceFolderId, node.sourcePath, file);
+        setNeedsFile(false);
+        const extracted = await readBrowserFilePayload(file, node.sourcePath);
+        if (extracted.encoding === 'text') sourceContent = extracted.data;
+        else if (extracted.encoding === 'base64' && extracted.mimeType.startsWith('image/')) sourceFile = extracted;
+        else throw new Error('Tag review needs readable text or a supported image. This file could not be prepared for review.');
+      }
+      const payload = {
+        providerId: target.providerId, modelId: target.modelId, customBaseUrl: target.customBaseUrl,
+        node: { ...node, tags: tags() },
+        sourceContent,
+        sourceFile,
+        domains: domains.map(({ id, name }) => ({ id, name })),
+        candidateNodes: nodes.filter((n) => n.kind !== 'core' && n.kind !== 'hub').slice(0, 80).map(({ id, title, domainId, kind, tags, links }) => ({ id, title, domainId, kind, tags, links })),
+      };
+      const request = (confirmCloudSend: boolean) => fetch('/api/brain/tag-review', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...payload, confirmCloudSend }) });
+      let response = await request(false);
+      let result = await response.json();
+      if (response.status === 409 && result.requiresCloudConfirmation) {
+        if (!window.confirm(`Send this note's content${sourceFile ? ', including the source image,' : ''} and tag vocabulary to ${result.preview?.providerName || target.displayName} for review?`)) return;
+        response = await request(true); result = await response.json();
+      }
+      if (!response.ok) throw new Error(result.error || 'AI tag check failed');
+      if (result.status === 'needs-information') { setMessage(result.reason); return; }
+      setReview(result);
+    } catch (err) { setMessage(err instanceof Error ? err.message : 'AI tag check failed'); }
+    finally { setBusy(false); }
+  };
+  return <div className="min-w-[230px] space-y-1" onClick={(e) => e.stopPropagation()}>
+    <input ref={fileInput} type="file" className="hidden" onChange={(e) => { const file = e.target.files?.[0]; e.target.value = ''; if (file) void check(file); }} />
+    <input aria-label={`Applied tags for ${node.title}`} value={draft} onChange={(e) => { setDraft(e.target.value); setMessage(''); }} placeholder="Comma-separated tags" className="w-full rounded border border-cyan-500/30 bg-[#030916] px-2 py-1 text-xs text-white" />
+    <div className="flex flex-wrap gap-2"><button type="button" disabled={busy} onClick={() => void save()} className="text-cyan-200 hover:text-white disabled:opacity-50">Save tags</button><button type="button" disabled={busy} onClick={() => void check()} className="text-purple-200 hover:text-white disabled:opacity-50">{busy ? 'Working…' : 'AI tag check'}</button></div>
+    {review && <div className="rounded border border-cyan-500/30 p-2 space-y-1 text-[11px] text-slate-200">
+      <div className="text-cyan-200">Proposed: {review.proposedTags.join(', ') || '(none)'}</div>
+      <div>Keep: {review.keep.join(', ') || 'none'} · Add: {review.add.join(', ') || 'none'} · Remove: {review.remove.join(', ') || 'none'}</div>
+      <div>{review.reason}</div>
+      {review.usedProvider && <div className="text-slate-400">{review.usedProvider.providerName} · {review.usedProvider.modelId}</div>}
+      {review.evidenceInfo && <div className="text-slate-400">Content: {review.evidenceInfo.source}{review.evidenceInfo.truncated ? ' · representative excerpts' : ''}</div>}
+      <div className="flex gap-2"><button type="button" className="text-cyan-200" onClick={() => { setDraft(review.proposedTags.join(', ')); setReview(null); setMessage('Review the edit box, then save tags.'); }}>Use proposal</button><button type="button" className="text-slate-400" onClick={() => setReview(null)}>Dismiss</button></div>
+    </div>}
+    {message && <div role="status" className="text-[11px] text-amber-200">{message}</div>}
+    {needsFile && <button type="button" disabled={busy} onClick={() => fileInput.current?.click()} className="text-xs text-cyan-200 underline">Select source file</button>}
+  </div>;
+}
 
 interface KnowledgeMapCanvasProps {
   nodes: BrainNode[];
@@ -30,6 +116,9 @@ interface KnowledgeMapCanvasProps {
   selectedNodeId: string | null;
   onSelectNode: (nodeId: string) => void;
   onMoveNodes: (positions: Array<{ id: string; x: number; y: number }>) => void;
+  onClearConnections: () => void;
+  activeBackendTarget: SelectedBackendTarget;
+  onSaveTags: (node: BrainNode, tags: string[]) => Promise<void>;
   onQuickCreateInDomain: (domainId: string) => void;
   workspaceMode?: WorkspaceMode;
   onAddFirstNote?: () => void;
@@ -48,6 +137,9 @@ export const KnowledgeMapCanvas: React.FC<KnowledgeMapCanvasProps> = ({
   selectedNodeId,
   onSelectNode,
   onMoveNodes,
+  onClearConnections,
+  activeBackendTarget,
+  onSaveTags,
   onQuickCreateInDomain,
   workspaceMode,
   onAddFirstNote,
@@ -293,33 +385,6 @@ export const KnowledgeMapCanvas: React.FC<KnowledgeMapCanvasProps> = ({
 
   const getNodePos = (node: BrainNode) =>
     animatedPositions.get(node.id) ?? { x: node.x, y: node.y };
-
-  // Ambient cosmic mesh edges between nearby satellites for neural lattice depth
-  const latticeEdges = useMemo(() => {
-    const result: { x1: number; y1: number; x2: number; y2: number; key: string }[] = [];
-    const sats = visibleNodes.filter((n) => n.kind !== 'core');
-    for (let i = 0; i < sats.length; i++) {
-      for (let j = i + 1; j < sats.length; j++) {
-        const a = sats[i];
-        const b = sats[j];
-        const dx = a.x - b.x;
-        const dy = a.y - b.y;
-        const dist = Math.hypot(dx, dy);
-        if (dist > 55 && dist < 128 && !a.links.includes(b.id)) {
-          const pa = animatedPositions.get(a.id) ?? { x: a.x, y: a.y };
-          const pb = animatedPositions.get(b.id) ?? { x: b.x, y: b.y };
-          result.push({
-            x1: pa.x,
-            y1: pa.y,
-            x2: pb.x,
-            y2: pb.y,
-            key: `lat-${a.id}-${b.id}`,
-          });
-        }
-      }
-    }
-    return result;
-  }, [visibleNodes, animatedPositions]);
 
   const activeHighlightId = hoveredNodeId || selectedNodeId;
   const highlightedIds = useMemo(() => {
@@ -635,6 +700,7 @@ export const KnowledgeMapCanvas: React.FC<KnowledgeMapCanvasProps> = ({
                 <th className="py-2.5 px-3 font-semibold">Node</th>
                 <th className="py-2.5 px-3 font-semibold">Domain</th>
                 <th className="py-2.5 px-3 font-semibold hidden md:table-cell">Summary</th>
+                <th className="py-2.5 px-3 font-semibold">Applied Tags</th>
                 <th className="py-2.5 px-3 font-semibold text-right">Links</th>
                 <th className="py-2.5 px-3 font-semibold text-right">Updated</th>
               </tr>
@@ -665,6 +731,7 @@ export const KnowledgeMapCanvas: React.FC<KnowledgeMapCanvasProps> = ({
                     <td className="py-2 px-3 text-slate-400 hidden md:table-cell max-w-md truncate">
                       {node.summary}
                     </td>
+                    <td className="py-2 px-3"><ListTagEditor node={node} domains={domains} nodes={nodes} target={activeBackendTarget} onSave={onSaveTags} /></td>
                     <td className="py-2 px-3 text-right font-mono text-cyan-300 tabular-nums">
                       {node.links.length}
                     </td>
@@ -850,6 +917,9 @@ export const KnowledgeMapCanvas: React.FC<KnowledgeMapCanvasProps> = ({
       )}
 
       {/* Top-Left Network Density Overlay Toggle, Domain Filter & Hub Inspector */}
+      <button type="button" onClick={onClearConnections} className="absolute top-3 right-3 z-10 rounded border border-rose-400/40 bg-[#071326] px-2 py-1 text-xs text-rose-200 hover:bg-rose-900/40" title="Remove graph connections while keeping nodes and notes">
+        Clear connections
+      </button>
       <div className="absolute top-3 left-3 z-20 flex flex-col items-start gap-2 pointer-events-none">
         <div className="flex flex-wrap items-center gap-2 pointer-events-auto">
           <button
@@ -1132,21 +1202,6 @@ export const KnowledgeMapCanvas: React.FC<KnowledgeMapCanvasProps> = ({
               stroke="rgba(56, 189, 248, 0.1)"
               strokeWidth="1"
             />
-
-            {/* Subtle Neural Lattice Mesh */}
-            <g opacity={highlightedIds || selectedDomainFilter ? 0.12 : 0.28}>
-              {latticeEdges.map((le) => (
-                <line
-                  key={le.key}
-                  x1={le.x1}
-                  y1={le.y1}
-                  x2={le.x2}
-                  y2={le.y2}
-                  stroke="rgba(56, 189, 248, 0.35)"
-                  strokeWidth="0.7"
-                />
-              ))}
-            </g>
 
             {/* Primary Semantic Links */}
             <g>

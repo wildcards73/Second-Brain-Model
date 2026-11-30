@@ -423,16 +423,17 @@ export const FolderConnectModal: React.FC<FolderConnectModalProps> = ({
     setError(null);
     setAnalysisProgress('');
 
-    // Payload-aware chunking so binary/media files remain lightweight per HTTP batch
+    // Keep requests manageable for local models as well as the HTTP payload limit.
     const batches: AnalyzedFolderItem[][] = [];
     let currentBatch: AnalyzedFolderItem[] = [];
     let currentBytes = 0;
 
     for (const item of targets) {
       const weight = item.data.length;
+      const isImage = item.mimeType.startsWith('image/') && item.mimeType !== 'image/svg+xml';
       if (
         currentBatch.length > 0 &&
-        (currentBatch.length >= 5 || currentBytes + weight > 6 * 1024 * 1024)
+        (isImage || currentBatch.some((f) => f.mimeType.startsWith('image/') && f.mimeType !== 'image/svg+xml') || currentBatch.length >= 3 || currentBytes + weight > 6 * 1024 * 1024)
       ) {
         batches.push(currentBatch);
         currentBatch = [];
@@ -491,7 +492,14 @@ export const FolderConnectModal: React.FC<FolderConnectModalProps> = ({
 
         const data = await response.json();
         if (!response.ok) {
-          setError(data.error || `Folder analysis failed (${response.status}).`);
+          const jsonFailure = /invalid or incomplete JSON|expected.+(?:array|JSON)|unexpected (?:end|token).*(?:JSON|position)/i.test(String(data.error));
+          if (jsonFailure && chunk.length > 1) {
+            const midpoint = Math.ceil(chunk.length / 2);
+            batches.splice(batchIdx, 1, chunk.slice(0, midpoint), chunk.slice(midpoint));
+            batchIdx -= 1;
+            continue;
+          }
+          setError(`${data.error || `Folder analysis failed (${response.status}).`} Batch ${batchIdx + 1}: ${chunk.map((f) => f.relativePath).join(', ')}. Earlier completed batches remain available.`);
           return;
         }
 

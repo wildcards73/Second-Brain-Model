@@ -62,6 +62,7 @@ export interface BrainNode {
   kind: 'core' | 'hub' | 'satellite' | 'bridge';
   summary: string;
   content: string;
+  personalProfile?: string;
   tags: string[];
   /** Normalized coordinates centered around 0,0 in range roughly [-460..460, -290..290] */
   x: number;
@@ -196,6 +197,7 @@ export interface BrainState {
   profile: UserProfile;
   domains: LifeDomain[];
   nodes: BrainNode[];
+  hiddenVaultPaths?: string[];
   objectives: ActiveObjective[];
   activities: ActivityEvent[];
   upcoming: UpcomingItem[];

@@ -159,6 +159,7 @@ export const NodeInspectorModal: React.FC<NodeInspectorModalProps> = ({
   const [domainId, setDomainId] = useState('general');
   const [summary, setSummary] = useState('');
   const [content, setContent] = useState('');
+  const [personalProfile, setPersonalProfile] = useState('');
   const [tagsText, setTagsText] = useState('');
   const [customColor, setCustomColor] = useState<string>('');
   const [linkSearch, setLinkSearch] = useState('');
@@ -221,6 +222,7 @@ export const NodeInspectorModal: React.FC<NodeInspectorModalProps> = ({
       setDomainId(node.domainId);
       setSummary(node.summary);
       setContent(node.content);
+      setPersonalProfile(node.personalProfile ?? '');
       setTagsText(joinedTags);
       setCustomColor(node.customColor ?? '');
       setLinkSearch('');
@@ -279,6 +281,7 @@ export const NodeInspectorModal: React.FC<NodeInspectorModalProps> = ({
     node?.title,
     node?.domainId,
     node?.customColor,
+    node?.personalProfile,
   ]);
 
   const parsedCurrentTags = tagsText.split(',').map((t) => t.trim()).filter(Boolean);
@@ -837,6 +840,7 @@ export const NodeInspectorModal: React.FC<NodeInspectorModalProps> = ({
       domainId,
       summary: summary.trim(),
       content: content.trim(),
+      ...(node.kind === 'core' ? { personalProfile: personalProfile.trim() } : {}),
       tags: nextTags,
       customColor: customColor || undefined,
       analysisReady: isConnectedRef ? nextReady : node.analysisReady,
@@ -846,6 +850,14 @@ export const NodeInspectorModal: React.FC<NodeInspectorModalProps> = ({
   };
 
   const activeVisualColor = customColor || domain?.color || '#38bdf8';
+  const handleDelete = () => {
+    const details = node.kind === 'hub'
+      ? ' The Life Domain will also be deleted. Notes and child domains move up to the parent; main-domain notes become unassigned. Vault files will remain unchanged.'
+      : node.vaultRelativePath
+      ? ' Its vault file will be kept but hidden from the graph.'
+      : ' Its connections will also be removed.';
+    if (window.confirm(`Delete the node "${node.title}"?${details}`)) onDeleteNode(node.id);
+  };
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-end bg-black/60 backdrop-blur-sm">
@@ -864,6 +876,11 @@ export const NodeInspectorModal: React.FC<NodeInspectorModalProps> = ({
             </span>
           </div>
           <div className="flex items-center gap-2">
+            {node.kind !== 'core' && (
+              <button type="button" onClick={handleDelete} className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-rose-500/40 text-xs text-rose-200 hover:bg-rose-500/20" aria-label="Delete node">
+                <Trash2 className="w-3.5 h-3.5" /> Delete node
+              </button>
+            )}
             <button
               type="button"
               onClick={() => onAskAIAboutNode(node)}
@@ -1022,6 +1039,11 @@ export const NodeInspectorModal: React.FC<NodeInspectorModalProps> = ({
           </div>
         ) : (
         <form onSubmit={handleSave} className="space-y-3.5 flex-1 flex flex-col">
+          {node.kind === 'core' && <div className="rounded-lg border border-cyan-400/35 bg-[#061327] p-3 space-y-2">
+            <label htmlFor="personal-profile" className="block text-xs font-semibold text-cyan-200">About me</label>
+            <p className="text-[11px] text-slate-300">Describe your roles, interests, goals, and values. The tag review uses what you write here. Save changes when finished.</p>
+            <textarea id="personal-profile" value={personalProfile} onChange={(e) => setPersonalProfile(e.target.value)} rows={5} placeholder="For example: My work, interests, projects, and goals…" className="w-full rounded-lg border border-cyan-500/30 bg-[#030916] px-3 py-2 text-xs text-white" />
+          </div>}
           <div>
             <label className="block text-[11px] font-medium text-cyan-300/90 mb-1">
               Title
@@ -2243,13 +2265,10 @@ export const NodeInspectorModal: React.FC<NodeInspectorModalProps> = ({
           </div>
 
           <div className="mt-auto pt-4 border-t border-cyan-500/20 flex items-center justify-between gap-3">
-            {node.kind !== 'core' && node.kind !== 'hub' ? (
+            {node.kind !== 'core' ? (
               <button
                 type="button"
-                onClick={() => {
-                  onDeleteNode(node.id);
-                  onClose();
-                }}
+                onClick={handleDelete}
                 className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-rose-500/35 bg-rose-500/10 hover:bg-rose-500/20 text-xs font-medium text-rose-200 cursor-pointer"
               >
                 <Trash2 className="w-3.5 h-3.5" />

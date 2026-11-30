@@ -1,5 +1,56 @@
 import type { BrainNode, LifeDomain } from '../types/brain';
 
+/** Remove a hub and reconnect its directly attached nodes to its parent hub or core. */
+export function removeHubAndReconnect(nodes: BrainNode[], domains: LifeDomain[], hubId: string): BrainNode[] {
+  const hub = nodes.find((n) => n.id === hubId && n.kind === 'hub');
+  if (!hub) return nodes;
+  const domain = domains.find((d) => d.id === hub.domainId);
+  let parentDomainId = domain?.parentDomainId;
+  let parent: BrainNode | undefined;
+  const visited = new Set<string>();
+  while (parentDomainId && !visited.has(parentDomainId)) {
+    visited.add(parentDomainId);
+    parent = nodes.find((n) => n.kind === 'hub' && n.id !== hubId && n.domainId === parentDomainId);
+    if (parent) break;
+    parentDomainId = domains.find((d) => d.id === parentDomainId)?.parentDomainId;
+  }
+  parent ??= nodes.find((n) => n.kind === 'core');
+  const parentId = parent?.id;
+  const connected = new Set(nodes.filter((n) => n.id !== hubId &&
+    (hub.links.includes(n.id) || n.links.includes(hubId))).map((n) => n.id));
+  if (parentId) connected.delete(parentId);
+  const output = nodes.filter((n) => n.id !== hubId).map((n) => {
+    const links = n.links.filter((id) => id !== hubId);
+    if (parentId && connected.has(n.id) && n.id !== parentId && !links.includes(parentId)) links.push(parentId);
+    if (n.id === parentId) for (const id of connected) if (id !== parentId && !links.includes(id)) links.push(id);
+    return { ...n, links };
+  });
+  return output;
+}
+
+export function removeLifeDomain(nodes: BrainNode[], domains: LifeDomain[], domainId: string): { nodes: BrainNode[]; domains: LifeDomain[] } {
+  const domain = domains.find((d) => d.id === domainId);
+  if (!domain) return { nodes, domains };
+  const parentId = domains.some((d) => d.id === domain.parentDomainId) ? domain.parentDomainId : undefined;
+  const hub = nodes.find((n) => n.kind === 'hub' && n.domainId === domainId);
+  const parentHub = parentId ? nodes.find((n) => n.kind === 'hub' && n.domainId === parentId) : undefined;
+  const target = parentHub ?? nodes.find((n) => n.kind === 'core');
+  const affectedIds = new Set(nodes.filter((n) => n.id !== hub?.id && (n.domainId === domainId ||
+    (n.kind === 'hub' && domains.some((d) => d.id === n.domainId && d.parentDomainId === domainId)))).map((n) => n.id));
+  let nextNodes = hub ? removeHubAndReconnect(nodes, domains, hub.id) : nodes;
+  nextNodes = nextNodes.map((n) => {
+    const links = [...n.links];
+    if (target && affectedIds.has(n.id) && n.id !== target.id && !links.includes(target.id)) links.push(target.id);
+    if (target && n.id === target.id) for (const id of affectedIds) if (id !== n.id && !links.includes(id)) links.push(id);
+    return { ...n, ...(n.domainId === domainId && n.kind !== 'core' ? { domainId: parentId ?? '' } : {}), links };
+  });
+  return {
+    nodes: nextNodes,
+    domains: domains.filter((d) => d.id !== domainId).map((d) => d.parentDomainId === domainId
+      ? { ...d, parentDomainId: parentId, isSubDomain: Boolean(parentId) } : d),
+  };
+}
+
 export const MAX_SUBDOMAIN_DEPTH = 5;
 
 export interface DomainTreeItem {
