@@ -20,6 +20,7 @@ import {
 } from 'lucide-react';
 import { BrainNode, ConnectedFolder, LifeDomain } from '../types/brain';
 import type { SelectedBackendTarget } from '../utils/aiProviderSync';
+import { apiFetch } from '../utils/securityClient';
 import {
   canUseNativeDirectoryPicker,
   deleteDirectoryHandle,
@@ -42,6 +43,11 @@ import {
   scanFilesForDomainSuggestions,
   type SuggestedNewDomain,
 } from '../utils/domainSuggestion';
+import {
+  parseBackendErrorResponse,
+  parseClientIngestionError,
+  type ParsedIngestionError,
+} from '../utils/ingestionErrorParser';
 
 export interface AnalyzedFolderItem extends ScannedFolderFile {
   selected: boolean;
@@ -114,6 +120,7 @@ interface FolderConnectModalProps {
     parentDomainId?: string
   ) => LifeDomain | null;
   onCommitFolderNodes: (payload: FolderCommitPayload) => void;
+  onReportError?: (error: ParsedIngestionError) => void;
 }
 
 function formatBytes(bytes: number): string {
@@ -132,6 +139,7 @@ export const FolderConnectModal: React.FC<FolderConnectModalProps> = ({
   onRemoveConnectedFolder,
   onAddDomain,
   onCommitFolderNodes,
+  onReportError,
 }) => {
   const folderInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -152,12 +160,19 @@ export const FolderConnectModal: React.FC<FolderConnectModalProps> = ({
   const [isScanning, setIsScanning] = useState(false);
   const [isAnalyzing, setIsAnalyzing] = useState(false);
   const [analysisProgress, setAnalysisProgress] = useState('');
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<ParsedIngestionError | null>(null);
   const [showNewDomainForm, setShowNewDomainForm] = useState(false);
   const [customDomName, setCustomDomName] = useState('');
   const [customDomDesc, setCustomDomDesc] = useState('');
   const [customDomColor, setCustomDomColor] = useState('#38bdf8');
   const [customDomParentId, setCustomDomParentId] = useState('');
+
+  const reportModalError = (parsed: ParsedIngestionError, notifyToast = true) => {
+    setError(parsed);
+    if (notifyToast) {
+      onReportError?.(parsed);
+    }
+  };
 
   const defaultDomainId =
     domains.find((d) => d.id === 'learning')?.id ?? domains[0]?.id ?? '';
@@ -277,8 +292,15 @@ export const FolderConnectModal: React.FC<FolderConnectModalProps> = ({
     setItems(staged);
 
     if (staged.length === 0) {
-      setError(
-        `No files were found inside "${result.folderName}" (system junk and build directories like node_modules/.git are skipped automatically).`
+      reportModalError(
+        {
+          title: 'Path Not Found',
+          message: `No readable files were found inside "${result.folderName}" (system junk and build directories like node_modules/.git are skipped automatically).`,
+          troubleshootingSteps: [
+            'Verify the selected directory contains supported knowledge, code, document, or media files.',
+          ],
+        },
+        false
       );
     }
   };
@@ -324,9 +346,7 @@ export const FolderConnectModal: React.FC<FolderConnectModalProps> = ({
         if (errName === 'AbortError') {
           return;
         }
-        setError(
-          err instanceof Error ? err.message : 'Unable to access selected folder.'
-        );
+        reportModalError(parseClientIngestionError(err, 'Folder Access Failed'));
         return;
       } finally {
         setIsScanning(false);
@@ -346,11 +366,13 @@ export const FolderConnectModal: React.FC<FolderConnectModalProps> = ({
         applyScanResult(result, folder, true);
         return;
       } catch (err: unknown) {
-        setError(
-          err instanceof Error
-            ? err.message
-            : `Re-scan permission for "${folder.name}" failed. Re-select the folder below.`
-        );
+        const parsed = parseClientIngestionError(err, 'Folder Re-scan Failed');
+        reportModalError({
+          ...parsed,
+          message:
+            parsed.message ||
+            `Re-scan permission for "${folder.name}" failed. Re-select the folder below.`,
+        });
       } finally {
         setIsScanning(false);
       }
@@ -370,7 +392,7 @@ export const FolderConnectModal: React.FC<FolderConnectModalProps> = ({
       const result = await scanFromFileList(fileList);
       applyScanResult(result);
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : 'Failed to scan folder.');
+      reportModalError(parseClientIngestionError(err, 'Folder Scan Failed'));
     } finally {
       setIsScanning(false);
       e.target.value = '';
@@ -386,9 +408,7 @@ export const FolderConnectModal: React.FC<FolderConnectModalProps> = ({
       const result = await scanFromDataTransfer(e.dataTransfer);
       applyScanResult(result);
     } catch (err: unknown) {
-      setError(
-        err instanceof Error ? err.message : 'Failed to read dropped folder.'
-      );
+      reportModalError(parseClientIngestionError(err, 'Folder Drop Failed'));
     } finally {
       setIsScanning(false);
     }
@@ -415,7 +435,13 @@ export const FolderConnectModal: React.FC<FolderConnectModalProps> = ({
     const targets = selectedItems;
     if (targets.length === 0) return;
     if (activeBackendTarget && !activeBackendTarget.canExecuteViaBackend) {
-      setError(activeBackendTarget.reasonIfUnsupported || 'Selected assistant is web-only.');
+      reportModalError({
+        title: 'AI Engine Not Ready',
+        message: activeBackendTarget.reasonIfUnsupported || 'Selected assistant is web-only.',
+        troubleshootingSteps: [
+          'Open AI Router or the Top Header engine selector to choose an active local or cloud AI model.',
+        ],
+      });
       return;
     }
 
@@ -423,7 +449,17 @@ export const FolderConnectModal: React.FC<FolderConnectModalProps> = ({
     setError(null);
     setAnalysisProgress('');
 
+<<<<<<< HEAD
     // Keep requests manageable for local models as well as the HTTP payload limit.
+=======
+    const isLocalEngine =
+      activeBackendTarget?.providerId === 'ollama' ||
+      activeBackendTarget?.providerId === 'custom';
+    const maxBatchFiles = isLocalEngine ? 3 : 5;
+    const maxBatchBytes = isLocalEngine ? 3 * 1024 * 1024 : 6 * 1024 * 1024;
+
+    // Payload-aware chunking so local LLMs and binary/media files remain reliable per HTTP batch
+>>>>>>> da709b12c20a1139bb9bb8aaa1ccf92128861162
     const batches: AnalyzedFolderItem[][] = [];
     let currentBatch: AnalyzedFolderItem[] = [];
     let currentBytes = 0;
@@ -433,7 +469,11 @@ export const FolderConnectModal: React.FC<FolderConnectModalProps> = ({
       const isImage = item.mimeType.startsWith('image/') && item.mimeType !== 'image/svg+xml';
       if (
         currentBatch.length > 0 &&
+<<<<<<< HEAD
         (isImage || currentBatch.some((f) => f.mimeType.startsWith('image/') && f.mimeType !== 'image/svg+xml') || currentBatch.length >= 3 || currentBytes + weight > 6 * 1024 * 1024)
+=======
+        (currentBatch.length >= maxBatchFiles || currentBytes + weight > maxBatchBytes)
+>>>>>>> da709b12c20a1139bb9bb8aaa1ccf92128861162
       ) {
         batches.push(currentBatch);
         currentBatch = [];
@@ -455,43 +495,51 @@ export const FolderConnectModal: React.FC<FolderConnectModalProps> = ({
             : `Reading & Tagging ${chunk.length} files...`
         );
 
-        const response = await fetch('/api/brain/analyze-folder', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            providerId: activeBackendTarget?.providerId,
-            modelId: activeBackendTarget?.modelId,
-            customBaseUrl: activeBackendTarget?.customBaseUrl,
-            folderName: activeFolderName,
-            requiredInfoCriteria: requiredInfoCriteria.trim() || undefined,
-            files: chunk.map((f) => ({
-              id: f.id,
-              fileName: f.fileName,
-              relativePath: f.relativePath,
-              mimeType: f.mimeType,
-              size: f.size,
-              encoding: f.encoding,
-              data: f.data,
-            })),
-            domains: domains.map((d) => ({
-              id: d.id,
-              name: d.name,
-              description: d.description,
-              ...(d.parentDomainId ? { parentDomainId: d.parentDomainId } : {}),
-            })),
-            existingNodes: nodes
-              .filter((n) => n.kind !== 'core')
-              .map((n) => ({
-                id: n.id,
-                title: n.title,
-                domainId: n.domainId,
-                summary: n.summary,
+        const controller = new AbortController();
+        const timeoutTimer = window.setTimeout(() => controller.abort(), 195_000);
+        let response: Response;
+        try {
+          response = await apiFetch('/api/brain/analyze-folder', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            signal: controller.signal,
+            body: JSON.stringify({
+              providerId: activeBackendTarget?.providerId,
+              modelId: activeBackendTarget?.modelId,
+              customBaseUrl: activeBackendTarget?.customBaseUrl,
+              folderName: activeFolderName,
+              requiredInfoCriteria: requiredInfoCriteria.trim() || undefined,
+              files: chunk.map((f) => ({
+                id: f.id,
+                fileName: f.fileName,
+                relativePath: f.relativePath,
+                mimeType: f.mimeType,
+                size: f.size,
+                encoding: f.encoding,
+                data: f.data,
               })),
-          }),
-        });
+              domains: domains.map((d) => ({
+                id: d.id,
+                name: d.name,
+                description: d.description,
+                ...(d.parentDomainId ? { parentDomainId: d.parentDomainId } : {}),
+              })),
+              existingNodes: nodes
+                .filter((n) => n.kind !== 'core')
+                .map((n) => ({
+                  id: n.id,
+                  title: n.title,
+                  domainId: n.domainId,
+                  summary: n.summary,
+                })),
+            }),
+          });
+        } finally {
+          window.clearTimeout(timeoutTimer);
+        }
 
-        const data = await response.json();
         if (!response.ok) {
+<<<<<<< HEAD
           const jsonFailure = /invalid or incomplete JSON|expected.+(?:array|JSON)|unexpected (?:end|token).*(?:JSON|position)/i.test(String(data.error));
           if (jsonFailure && chunk.length > 1) {
             const midpoint = Math.ceil(chunk.length / 2);
@@ -500,6 +548,47 @@ export const FolderConnectModal: React.FC<FolderConnectModalProps> = ({
             continue;
           }
           setError(`${data.error || `Folder analysis failed (${response.status}).`} Batch ${batchIdx + 1}: ${chunk.map((f) => f.relativePath).join(', ')}. Earlier completed batches remain available.`);
+=======
+          const parsedErr = await parseBackendErrorResponse(
+            response,
+            'Folder analysis failed'
+          );
+          reportModalError(parsedErr);
+          return;
+        }
+
+        const rawBody = await response.text();
+        let data: {
+          folderOverview?: FolderOverviewSummary;
+          analyzedFiles?: Array<{
+            fileId: string;
+            title: string;
+            domainId: string;
+            suggestedNewDomain?: SuggestedNewDomain;
+            summary: string;
+            detectedFormat: string;
+            tags: string[];
+            locationTag: string;
+            analysisReady: boolean;
+            infoAssessment: string;
+            connectToIds: string[];
+            relatedFileIds: string[];
+            priority: 'high' | 'medium' | 'low';
+            rationale: string;
+          }>;
+        };
+        try {
+          data = JSON.parse(rawBody);
+        } catch {
+          reportModalError({
+            title: 'Invalid Server Response',
+            message: 'Folder analysis returned an unreadable non-JSON response.',
+            details: rawBody.slice(0, 160),
+            troubleshootingSteps: [
+              'Check the local Second Brain server terminal output and retry.',
+            ],
+          });
+>>>>>>> da709b12c20a1139bb9bb8aaa1ccf92128861162
           return;
         }
 
@@ -562,9 +651,7 @@ export const FolderConnectModal: React.FC<FolderConnectModalProps> = ({
         );
       }
     } catch (err: unknown) {
-      setError(
-        err instanceof Error ? err.message : 'Unable to analyze folder contents.'
-      );
+      reportModalError(parseClientIngestionError(err, 'Folder Analysis Failed'));
     } finally {
       setIsAnalyzing(false);
       setAnalysisProgress('');
@@ -673,106 +760,116 @@ export const FolderConnectModal: React.FC<FolderConnectModalProps> = ({
   };
 
   const handleCommit = () => {
-    if (!activeFolderId || selectedItems.length === 0) return;
+    if (!activeFolderId || selectedItems.length === 0) {
+      reportModalError({
+        title: 'Folder Commit Blocked',
+        message: 'Select a valid folder and at least one file before committing.',
+      });
+      return;
+    }
 
-    const cleanFolder = activeFolderName || 'Connected Folder';
-    const autoCreatedByTempKey = new Map<string, string>();
-    let fallbackCreatedId = '';
+    try {
+      const cleanFolder = activeFolderName || 'Connected Folder';
+      const autoCreatedByTempKey = new Map<string, string>();
+      let fallbackCreatedId = '';
 
-    const resolvedItems = selectedItems.map((item) => {
-      let resolvedDomainId = item.domainId;
-      const domainExists = Boolean(
-        resolvedDomainId && domains.some((d) => d.id === resolvedDomainId)
-      );
+      const resolvedItems = selectedItems.map((item) => {
+        let resolvedDomainId = item.domainId;
+        const domainExists = Boolean(
+          resolvedDomainId && domains.some((d) => d.id === resolvedDomainId)
+        );
 
-      if (!domainExists && onAddDomain) {
-        const suggestion =
-          item.suggestedNewDomain ?? folderOverview?.suggestedNewDomain;
-        if (suggestion) {
-          const cachedId = autoCreatedByTempKey.get(suggestion.tempKey);
-          if (cachedId) {
-            resolvedDomainId = cachedId;
-          } else {
-            const created = onAddDomain(
-              suggestion.name,
-              suggestion.color,
-              suggestion.description,
-              suggestion.parentDomainId
-            );
-            if (created) {
-              autoCreatedByTempKey.set(suggestion.tempKey, created.id);
-              resolvedDomainId = created.id;
+        if (!domainExists && onAddDomain) {
+          const suggestion =
+            item.suggestedNewDomain ?? folderOverview?.suggestedNewDomain;
+          if (suggestion) {
+            const cachedId = autoCreatedByTempKey.get(suggestion.tempKey);
+            if (cachedId) {
+              resolvedDomainId = cachedId;
+            } else {
+              const created = onAddDomain(
+                suggestion.name,
+                suggestion.color,
+                suggestion.description,
+                suggestion.parentDomainId
+              );
+              if (created) {
+                autoCreatedByTempKey.set(suggestion.tempKey, created.id);
+                resolvedDomainId = created.id;
+              }
             }
           }
         }
-      }
 
-      if (!resolvedDomainId) {
-        if (defaultDomainId) {
-          resolvedDomainId = defaultDomainId;
-        } else if (onAddDomain) {
-          if (!fallbackCreatedId) {
-            const created = onAddDomain(
-              cleanFolder,
-              '#38bdf8',
-              `Life domain for connected folder "${cleanFolder}".`
-            );
-            fallbackCreatedId = created?.id ?? 'general';
+        if (!resolvedDomainId) {
+          if (defaultDomainId) {
+            resolvedDomainId = defaultDomainId;
+          } else if (onAddDomain) {
+            if (!fallbackCreatedId) {
+              const created = onAddDomain(
+                cleanFolder,
+                '#38bdf8',
+                `Life domain for connected folder "${cleanFolder}".`
+              );
+              fallbackCreatedId = created?.id ?? 'general';
+            }
+            resolvedDomainId = fallbackCreatedId;
+          } else {
+            resolvedDomainId = 'general';
           }
-          resolvedDomainId = fallbackCreatedId;
-        } else {
-          resolvedDomainId = 'general';
         }
-      }
 
-      const referenceContent = [
-        `Connected File Reference (Live Location Link — no duplicate copy stored)`,
-        `Location: ${cleanFolder}/${item.relativePath}`,
-        `Location Tag: ${item.locationTag}`,
-        `Format: ${item.detectedFormat} (${item.mimeType}) · ${formatBytes(item.size)}`,
-        `Analysis Readiness: ${item.analysisReady ? 'Ready — tagged with required information' : 'Needs additional info tag before analysis'}`,
-        item.infoAssessment ? `Info Assessment: ${item.infoAssessment}` : '',
-        '',
-        `Summary:`,
-        item.summary,
-      ]
-        .filter(Boolean)
-        .join('\n');
+        const referenceContent = [
+          `Connected File Reference (Live Location Link — no duplicate copy stored)`,
+          `Location: ${cleanFolder}/${item.relativePath}`,
+          `Location Tag: ${item.locationTag}`,
+          `Format: ${item.detectedFormat} (${item.mimeType}) · ${formatBytes(item.size)}`,
+          `Analysis Readiness: ${item.analysisReady ? 'Ready — tagged with required information' : 'Needs additional info tag before analysis'}`,
+          item.infoAssessment ? `Info Assessment: ${item.infoAssessment}` : '',
+          '',
+          `Summary:`,
+          item.summary,
+        ]
+          .filter(Boolean)
+          .join('\n');
 
-      return {
-        fileId: item.id,
-        relativePath: item.relativePath,
-        title: item.title.trim() || item.fileName,
-        domainId: resolvedDomainId,
-        summary:
-          item.summary.trim() ||
-          `Connected reference at ${cleanFolder}/${item.relativePath}`,
-        content: referenceContent,
-        tags: item.tags,
-        connectToIds: item.connectToIds,
-        relatedFileIds: item.relatedFileIds,
-        sourceFileType: item.detectedFormat || item.formatLabel,
-        sourceSizeBytes: item.size,
-        sourceLastModified: item.lastModified,
-        locationTag: item.locationTag,
-        analysisReady: item.analysisReady,
-        infoAssessment: item.infoAssessment,
-        requiredInfoCriteria: requiredInfoCriteria.trim() || undefined,
-      };
-    });
+        return {
+          fileId: item.id,
+          relativePath: item.relativePath,
+          title: item.title.trim() || item.fileName,
+          domainId: resolvedDomainId,
+          summary:
+            item.summary.trim() ||
+            `Connected reference at ${cleanFolder}/${item.relativePath}`,
+          content: referenceContent,
+          tags: item.tags,
+          connectToIds: item.connectToIds,
+          relatedFileIds: item.relatedFileIds,
+          sourceFileType: item.detectedFormat || item.formatLabel,
+          sourceSizeBytes: item.size,
+          sourceLastModified: item.lastModified,
+          locationTag: item.locationTag,
+          analysisReady: item.analysisReady,
+          infoAssessment: item.infoAssessment,
+          requiredInfoCriteria: requiredInfoCriteria.trim() || undefined,
+        };
+      });
 
-    onCommitFolderNodes({
-      folder: {
-        id: activeFolderId,
-        name: cleanFolder,
-        totalFilesFound: items.length,
-        hasLiveHandle,
-        scannedRelativePaths: selectedItems.map((i) => i.relativePath),
-        requiredInfoCriteria: requiredInfoCriteria.trim() || undefined,
-      },
-      items: resolvedItems,
-    });
-    onClose();
+      onCommitFolderNodes({
+        folder: {
+          id: activeFolderId,
+          name: cleanFolder,
+          totalFilesFound: items.length,
+          hasLiveHandle,
+          scannedRelativePaths: selectedItems.map((i) => i.relativePath),
+          requiredInfoCriteria: requiredInfoCriteria.trim() || undefined,
+        },
+        items: resolvedItems,
+      });
+      onClose();
+    } catch (err: unknown) {
+      reportModalError(parseClientIngestionError(err, 'Folder Commit Failed'));
+    }
   };
 
   const newCount = items.filter((i) => !i.alreadyAdded).length;
@@ -931,9 +1028,48 @@ export const FolderConnectModal: React.FC<FolderConnectModalProps> = ({
       </div>
 
       {error && (
-        <div className="flex items-start gap-2 rounded-lg border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-xs text-rose-200">
-          <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-          <span>{error}</span>
+        <div
+          role="alert"
+          className="rounded-lg border border-rose-500/45 bg-rose-500/10 px-3.5 py-2.5 text-xs text-rose-100 space-y-1.5"
+        >
+          <div className="flex items-start justify-between gap-2">
+            <div className="flex items-start gap-2 min-w-0">
+              <AlertCircle className="w-4 h-4 text-rose-300 shrink-0 mt-0.5" />
+              <div className="min-w-0">
+                <div className="font-semibold text-rose-200 flex flex-wrap items-center gap-2">
+                  <span>{error.title}</span>
+                  {error.errorCode && (
+                    <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-rose-500/20 border border-rose-400/30 text-rose-200">
+                      {error.errorCode}
+                    </span>
+                  )}
+                </div>
+                <p className="text-rose-100/95 leading-relaxed mt-0.5 break-words">
+                  {error.message}
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setError(null)}
+              className="text-rose-300/80 hover:text-white shrink-0 cursor-pointer"
+              aria-label="Dismiss folder error"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+          {error.details && (
+            <div className="ml-6 font-mono text-[11px] text-rose-200/80 bg-[#1a0810]/70 border border-rose-500/25 rounded px-2 py-1 break-all">
+              {error.details}
+            </div>
+          )}
+          {error.troubleshootingSteps && error.troubleshootingSteps.length > 0 && (
+            <ul className="ml-6 list-disc pl-4 space-y-0.5 text-[11px] text-rose-100/85">
+              {error.troubleshootingSteps.map((step, i) => (
+                <li key={i}>{step}</li>
+              ))}
+            </ul>
+          )}
         </div>
       )}
 

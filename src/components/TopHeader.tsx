@@ -13,6 +13,9 @@ import {
   Loader2,
   X,
   LayoutGrid,
+  Lock,
+  ShieldAlert,
+  ShieldCheck,
 } from 'lucide-react';
 import {
   AiProvider,
@@ -21,6 +24,7 @@ import {
   LifeDomain,
   ProviderModelOption,
   ProviderStatusItem,
+  SecurityStatusInfo,
 } from '../types/brain';
 import type { SelectedBackendTarget } from '../utils/aiProviderSync';
 
@@ -50,6 +54,9 @@ interface TopHeaderProps {
   onSelectProvider?: (providerId: string) => void;
   onOpenAiRouter?: () => void;
   onRescanLocalModels?: () => Promise<void> | void;
+  securityStatus?: SecurityStatusInfo | null;
+  onOpenSecurity?: () => void;
+  onLockNow?: () => void;
 }
 
 export const TopHeader: React.FC<TopHeaderProps> = ({
@@ -74,6 +81,9 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
   onSelectProvider,
   onOpenAiRouter,
   onRescanLocalModels,
+  securityStatus,
+  onOpenSecurity,
+  onLockNow,
 }) => {
   const [now, setNow] = useState(() => new Date());
   const [editingMotto, setEditingMotto] = useState(false);
@@ -612,6 +622,45 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
             </button>
           )}
         </div>
+        {onOpenSecurity && (
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={onOpenSecurity}
+              title="Security, Master Password & Local-Only AI Privacy Locks"
+              className={`flex items-center gap-1.5 h-10 px-2.5 rounded-lg border text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                securityStatus?.policy?.blockAllCloudAi || securityStatus?.configured
+                  ? 'border-emerald-400/45 bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-100'
+                  : 'border-cyan-500/35 bg-[#071326]/90 hover:border-cyan-400/70 text-cyan-100'
+              }`}
+            >
+              {securityStatus?.configured || securityStatus?.policy?.blockAllCloudAi ? (
+                <ShieldCheck className="w-4 h-4 text-emerald-300 shrink-0" />
+              ) : (
+                <ShieldAlert className="w-4 h-4 text-amber-300 shrink-0" />
+              )}
+              <span className="hidden md:inline">
+                {securityStatus?.policy?.blockAllCloudAi
+                  ? 'Local-Only'
+                  : securityStatus?.configured
+                    ? 'Protected'
+                    : 'Security'}
+              </span>
+            </button>
+
+            {securityStatus?.configured && !securityStatus.locked && onLockNow && (
+              <button
+                type="button"
+                onClick={onLockNow}
+                title="Lock Second Brain OS now"
+                aria-label="Lock Second Brain OS"
+                className="flex items-center justify-center w-10 h-10 rounded-lg border border-amber-400/40 bg-amber-500/10 hover:bg-amber-500/25 text-amber-200 transition-colors cursor-pointer shrink-0"
+              >
+                <Lock className="w-4 h-4" />
+              </button>
+            )}
+          </div>
+        )}
       </div>
     </header>
   );

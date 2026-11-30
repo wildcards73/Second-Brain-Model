@@ -175,6 +175,323 @@ function parseIntHeader(headers: Headers, key: string): number | null {
   return Number.isFinite(parsed) ? parsed : null;
 }
 
+export class ProviderDiagnosticError extends Error {
+  status: number;
+  errorCode: string;
+  details?: string;
+  troubleshootingSteps: string[];
+
+  constructor(opts: {
+    message: string;
+    status: number;
+    errorCode: string;
+    details?: string;
+    troubleshootingSteps?: string[];
+  }) {
+    super(opts.message);
+    this.name = 'ProviderDiagnosticError';
+    this.status = opts.status;
+    this.errorCode = opts.errorCode;
+    this.details = opts.details;
+    this.troubleshootingSteps = opts.troubleshootingSteps ?? [];
+  }
+}
+
+function sanitizeDiagnosticText(raw: string, maxLen = 260): string {
+  return raw
+    .replace(/Bearer\s+[A-Za-z0-9._-]+/gi, 'Bearer [REDACTED]')
+    .replace(/\b(sk-[A-Za-z0-9_-]{12,}|AIza[A-Za-z0-9_-]{12,}|ghp_[A-Za-z0-9]{12,})\b/g, '[REDACTED]')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, maxLen);
+}
+
+function getLocalLlmTimeoutMs(): number {
+  const raw = Number(process.env.LOCAL_LLM_TIMEOUT_MS);
+  if (Number.isFinite(raw) && raw > 0) {
+    return Math.max(50, Math.min(600_000, Math.round(raw)));
+  }
+  return 180_000;
+}
+
+function getRemoteLlmTimeoutMs(): number {
+  const raw = Number(process.env.REMOTE_LLM_TIMEOUT_MS);
+  if (Number.isFinite(raw) && raw > 0) {
+    return Math.max(50, Math.min(300_000, Math.round(raw)));
+  }
+  return 90_000;
+}
+
+function extractFetchCauseInfo(err: unknown): { code: string; message: string } {
+  const errObj = err as {
+    code?: unknown;
+    message?: unknown;
+    cause?: { code?: unknown; message?: unknown; syscall?: unknown };
+  };
+  const code =
+    (typeof errObj?.cause?.code === 'string' && errObj.cause.code) ||
+    (typeof errObj?.code === 'string' && errObj.code) ||
+    '';
+  const causeMsg = typeof errObj?.cause?.message === 'string' ? errObj.cause.message : '';
+  return { code, message: causeMsg };
+}
+
+function swapLocalhostToIpv4(rawUrl: string): string | null {
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.hostname.toLowerCase() === 'localhost') {
+      parsed.hostname = '127.0.0.1';
+      return parsed.toString();
+    }
+  } catch {
+    // ignore invalid URL
+  }
+  return null;
+}
+
+export function classifyLlmError(
+  err: unknown,
+  context: {
+    providerId: ProviderId;
+    providerName: string;
+    modelId?: string;
+    endpointUrl?: string;
+  }
+): ProviderDiagnosticError {
+  if (err instanceof ProviderDiagnosticError) {
+    return err;
+  }
+
+  const errName = err instanceof Error ? err.name : '';
+  const rawMessage = err instanceof Error ? err.message : String(err ?? '');
+  const { code, message: causeMsg } = extractFetchCauseInfo(err);
+  const combined = `${rawMessage} ${causeMsg} ${code}`.trim();
+  const endpoint = context.endpointUrl ? sanitizeDiagnosticText(context.endpointUrl, 160) : context.providerName;
+  const modelLabel = context.modelId || 'selected model';
+
+  if (
+    errName === 'AbortError' ||
+    errName === 'TimeoutError' ||
+    code === 'ETIMEDOUT' ||
+    code === 'UND_ERR_HEADERS_TIMEOUT' ||
+    code === 'UND_ERR_BODY_TIMEOUT' ||
+    code === 'UND_ERR_CONNECT_TIMEOUT' ||
+    /timed out|timeout|aborted/i.test(combined)
+  ) {
+    return new ProviderDiagnosticError({
+      message: `LLM Connection Timeout: ${context.providerName} (${modelLabel}) did not finish responding before the request timed out.`,
+      status: 504,
+      errorCode: 'LLM_TIMEOUT',
+      details: `Endpoint: ${endpoint} · Cause: ${code || errName || 'timeout'}`,
+      troubleshootingSteps: [
+        'Select fewer files at once or reduce batch size so the prompt fits comfortably in local memory.',
+        'Verify the local model fits in GPU VRAM rather than spilling slowly into system RAM.',
+        'For slower reasoning models (such as qwen3 or deepseek-r1), try a smaller model tag or increase LOCAL_LLM_TIMEOUT_MS.',
+      ],
+    });
+  }
+
+  if (code === 'ECONNREFUSED' || /ECONNREFUSED|connection refused/i.test(combined)) {
+    const steps =
+      context.providerId === 'ollama'
+        ? [
+            'Start Ollama (`ollama serve` or launch the Ollama desktop app).',
+            `Verify Ollama is listening at ${endpoint} and run \`ollama pull ${modelLabel}\` if the model is not pulled yet.`,
+            'Click Rescan Local Models in AI Router to confirm Ollama shows as Reachable.',
+          ]
+        : context.providerId === 'custom'
+          ? [
+              'Start your local AI runtime server (LM Studio, Jan, llama-server, or vLLM) and enable its local OpenAI-compatible API.',
+              `Verify the configured server URL (${endpoint}) matches the active port. Models detected only on disk cannot infer until a runtime server is running.`,
+              'Click Rescan Local Models in AI Router to refresh live runtime endpoints.',
+            ]
+          : [`Verify the ${context.providerName} endpoint (${endpoint}) is running and reachable.`];
+
+    return new ProviderDiagnosticError({
+      message: `LLM Connection Refused: Could not reach ${context.providerName} at ${endpoint}.`,
+      status: 503,
+      errorCode: 'LLM_CONNECTION_REFUSED',
+      details: `Model: ${modelLabel} · Cause: ECONNREFUSED`,
+      troubleshootingSteps: steps,
+    });
+  }
+
+  if (
+    code === 'ECONNRESET' ||
+    code === 'UND_ERR_SOCKET' ||
+    code === 'EPIPE' ||
+    /other side closed|socket hang up|ECONNRESET|premature close/i.test(combined)
+  ) {
+    return new ProviderDiagnosticError({
+      message: `LLM Connection Reset: ${context.providerName} closed the connection unexpectedly while running "${modelLabel}".`,
+      status: 502,
+      errorCode: 'LLM_CONNECTION_RESET',
+      details: `Endpoint: ${endpoint} · Cause: ${code || sanitizeDiagnosticText(causeMsg || 'connection reset', 120)}`,
+      troubleshootingSteps: [
+        'The local inference runner may have crashed or run out of VRAM/RAM due to a large prompt or image attachment.',
+        'Select fewer files per batch, remove large binary/image files from the selection, or switch to a smaller quantized model.',
+      ],
+    });
+  }
+
+  if (code === 'ENOTFOUND' || code === 'EAI_AGAIN' || /ENOTFOUND|getaddrinfo/i.test(combined)) {
+    return new ProviderDiagnosticError({
+      message: `Path Not Found: Could not resolve endpoint host for ${context.providerName} (${endpoint}).`,
+      status: 502,
+      errorCode: 'PATH_NOT_FOUND',
+      details: `Cause: ${code || sanitizeDiagnosticText(causeMsg || rawMessage, 140)}`,
+      troubleshootingSteps: [
+        'Check your endpoint URL in AI Router or .env (local servers typically use http://127.0.0.1:11434 or http://127.0.0.1:1234/v1).',
+      ],
+    });
+  }
+
+  if (code === 'EACCES' || code === 'EPERM' || /permission denied|EACCES|EPERM/i.test(combined)) {
+    return new ProviderDiagnosticError({
+      message: `Permission Denied: Local OS or ${context.providerName} blocked access to ${endpoint}.`,
+      status: 403,
+      errorCode: 'PERMISSION_DENIED',
+      details: `Cause: ${code || sanitizeDiagnosticText(causeMsg || rawMessage, 140)}`,
+      troubleshootingSteps: [
+        'Check firewall/antivirus permissions for Node and your local AI server, or verify API credentials.',
+      ],
+    });
+  }
+
+  const underlying = sanitizeDiagnosticText(causeMsg || rawMessage || 'Network request failed', 180);
+  return new ProviderDiagnosticError({
+    message: `Local LLM Request Failed (${context.providerName}): ${underlying === 'fetch failed' ? 'Unable to establish connection to AI server.' : underlying}`,
+    status: 502,
+    errorCode: 'LLM_FETCH_FAILED',
+    details: `Endpoint: ${endpoint} · Model: ${modelLabel}${code ? ` · Code: ${code}` : ''}`,
+    troubleshootingSteps: [
+      `Confirm ${context.providerName} is running and healthy at ${endpoint}.`,
+      'Click Rescan Local Models in AI Router or Top Header to verify active local servers.',
+    ],
+  });
+}
+
+function buildHttpStatusDiagnosticError(opts: {
+  status: number;
+  bodyText: string;
+  providerId: ProviderId;
+  providerName: string;
+  modelId: string;
+  endpointUrl: string;
+}): ProviderDiagnosticError {
+  const snippet = sanitizeDiagnosticText(opts.bodyText || '', 240);
+  const lower = snippet.toLowerCase();
+
+  if (opts.status === 401 || opts.status === 403 || /permission denied|unauthorized|invalid api key|forbidden/i.test(lower)) {
+    return new ProviderDiagnosticError({
+      message: `Permission Denied: ${opts.providerName} rejected credentials (${opts.status}).`,
+      status: opts.status,
+      errorCode: 'PERMISSION_DENIED',
+      details: snippet || `HTTP ${opts.status} from ${opts.endpointUrl}`,
+      troubleshootingSteps: [
+        `Verify your ${opts.providerName} API key or local server authentication settings.`,
+      ],
+    });
+  }
+
+  if (
+    opts.status === 404 ||
+    /model .*not found|does not exist|no such model|pull.*model/i.test(lower)
+  ) {
+    const isModelMissing = /model|pull|not found/i.test(lower);
+    return new ProviderDiagnosticError({
+      message: isModelMissing
+        ? `Model Not Found: "${opts.modelId}" is not available on ${opts.providerName}.`
+        : `Path Not Found: ${opts.providerName} endpoint returned HTTP 404 (${opts.endpointUrl}).`,
+      status: 404,
+      errorCode: isModelMissing ? 'LLM_MODEL_NOT_FOUND' : 'PATH_NOT_FOUND',
+      details: snippet || `Endpoint: ${opts.endpointUrl}`,
+      troubleshootingSteps: isModelMissing
+        ? [
+            opts.providerId === 'ollama'
+              ? `Pull the model first with \`ollama pull ${opts.modelId}\`, or pick an active installed model in AI Router.`
+              : `Load "${opts.modelId}" in your local AI server or choose a loaded model in AI Router.`,
+          ]
+        : [
+            `Verify the base URL (${opts.endpointUrl}) includes the expected API path (for OpenAI-compatible servers this usually ends in /v1).`,
+          ],
+    });
+  }
+
+  if (opts.status === 408 || opts.status === 504) {
+    return new ProviderDiagnosticError({
+      message: `LLM Connection Timeout: ${opts.providerName} timed out (HTTP ${opts.status}).`,
+      status: 504,
+      errorCode: 'LLM_TIMEOUT',
+      details: snippet || `Endpoint: ${opts.endpointUrl}`,
+      troubleshootingSteps: [
+        'Try analyzing fewer files per batch or switching to a faster local model.',
+      ],
+    });
+  }
+
+  if (opts.status === 413 || /context length|too long|maximum context|payload too large/i.test(lower)) {
+    return new ProviderDiagnosticError({
+      message: `Payload Too Large: Prompt exceeds ${opts.providerName} (${opts.modelId}) limits.`,
+      status: 413,
+      errorCode: 'PAYLOAD_TOO_LARGE',
+      details: snippet || `Endpoint: ${opts.endpointUrl}`,
+      troubleshootingSteps: [
+        'Select fewer files in this batch or increase your local model context window.',
+      ],
+    });
+  }
+
+  return new ProviderDiagnosticError({
+    message: `${opts.providerName} error (${opts.status}) for model "${opts.modelId}": ${snippet || 'Unexpected server error.'}`,
+    status: opts.status >= 400 ? opts.status : 502,
+    errorCode: 'LLM_PROVIDER_ERROR',
+    details: `Endpoint: ${opts.endpointUrl}`,
+    troubleshootingSteps: [
+      `Check the ${opts.providerName} logs for "${opts.modelId}" or test another model in AI Router.`,
+    ],
+  });
+}
+
+async function safeLlmFetch(
+  url: string,
+  init: RequestInit,
+  context: {
+    providerId: ProviderId;
+    providerName: string;
+    modelId?: string;
+    timeoutMs: number;
+  }
+): Promise<Response> {
+  const attemptFetch = async (targetUrl: string): Promise<Response> => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), context.timeoutMs);
+    try {
+      return await fetch(targetUrl, { ...init, signal: controller.signal });
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+
+  try {
+    return await attemptFetch(url);
+  } catch (err) {
+    const { code } = extractFetchCauseInfo(err);
+    const ipv4Url =
+      code === 'ECONNREFUSED' || /ECONNREFUSED/i.test(err instanceof Error ? err.message : '')
+        ? swapLocalhostToIpv4(url)
+        : null;
+    if (ipv4Url) {
+      try {
+        return await attemptFetch(ipv4Url);
+      } catch (retryErr) {
+        throw classifyLlmError(retryErr, { ...context, endpointUrl: ipv4Url });
+      }
+    }
+    throw classifyLlmError(err, { ...context, endpointUrl: url });
+  }
+}
+
 export class OllamaAdapter implements ProviderAdapter {
   readonly id: ProviderId = 'ollama';
   readonly name = 'Ollama (Local)';
@@ -202,13 +519,29 @@ export class OllamaAdapter implements ProviderAdapter {
     }));
 
     try {
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 1600);
+      const fetchTags = async (targetBase: string): Promise<Response> => {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 1600);
+        try {
+          return await fetch(`${targetBase}/api/tags`, { signal: controller.signal });
+        } finally {
+          clearTimeout(timer);
+        }
+      };
+
+      let effectiveBaseUrl = baseUrl;
       let res: Response;
       try {
-        res = await fetch(`${baseUrl}/api/tags`, { signal: controller.signal });
-      } finally {
-        clearTimeout(timer);
+        res = await fetchTags(baseUrl);
+      } catch (err) {
+        const ipv4Base = swapLocalhostToIpv4(baseUrl)?.replace(/\/+$/, '');
+        const { code } = extractFetchCauseInfo(err);
+        if (ipv4Base && (code === 'ECONNREFUSED' || /ECONNREFUSED/i.test(err instanceof Error ? err.message : ''))) {
+          res = await fetchTags(ipv4Base);
+          effectiveBaseUrl = ipv4Base;
+        } else {
+          throw err;
+        }
       }
 
       if (!res.ok) {
@@ -219,14 +552,14 @@ export class OllamaAdapter implements ProviderAdapter {
           credentialsConfigured: true,
           verified: false,
           reachable: false,
-          baseUrl,
+          baseUrl: effectiveBaseUrl,
           billingTierLabel: 'Local Hardware (Zero Cost)',
           dashboardUrl: undefined,
           scannedLocations: diskScan.scannedLocations,
           statusMessage:
             diskModels.length > 0
               ? `Found ${diskModels.length} installed Ollama model${diskModels.length === 1 ? '' : 's'} on disk (Ollama returned HTTP ${res.status}).`
-              : `Ollama responded with status ${res.status} at ${baseUrl}.`,
+              : `Ollama responded with status ${res.status} at ${effectiveBaseUrl}.`,
           nextStep: 'Restart Ollama (`ollama serve`) and verify port 11434.',
           models:
             diskModels.length > 0
@@ -240,7 +573,7 @@ export class OllamaAdapter implements ProviderAdapter {
                     locality: 'local',
                     detected: false,
                     recommended: true,
-                    baseUrl,
+                    baseUrl: effectiveBaseUrl,
                   },
                 ],
         };
@@ -257,7 +590,7 @@ export class OllamaAdapter implements ProviderAdapter {
           locality: 'local' as const,
           detected: true,
           recommended: m.name.startsWith('qwen3:4b'),
-          baseUrl,
+          baseUrl: effectiveBaseUrl,
           runtimeName: 'Ollama',
           sizeBytes: m.size,
           notes: sizeLabel ? `Running · Ollama · ${sizeLabel}` : 'Running · Ollama',
@@ -276,7 +609,7 @@ export class OllamaAdapter implements ProviderAdapter {
           credentialsConfigured: true,
           verified: true,
           reachable: true,
-          baseUrl,
+          baseUrl: effectiveBaseUrl,
           billingTierLabel: 'Local Hardware (Zero Cost)',
           scannedLocations: diskScan.scannedLocations,
           statusMessage: 'Ollama is running, but no local models are installed yet.',
@@ -290,7 +623,7 @@ export class OllamaAdapter implements ProviderAdapter {
               locality: 'local',
               detected: false,
               recommended: true,
-              baseUrl,
+              baseUrl: effectiveBaseUrl,
             },
           ],
         };
@@ -303,7 +636,7 @@ export class OllamaAdapter implements ProviderAdapter {
         credentialsConfigured: true,
         verified: true,
         reachable: true,
-        baseUrl,
+        baseUrl: effectiveBaseUrl,
         billingTierLabel: 'Local Hardware (Zero Cost)',
         scannedLocations: diskScan.scannedLocations,
         statusMessage: `Connected to local Ollama (${runningModels.length} active${extraDiskModels.length ? `, ${extraDiskModels.length} on disk` : ''}).`,
@@ -356,21 +689,36 @@ export class OllamaAdapter implements ProviderAdapter {
       { role: 'user', content: userPrompt },
     ];
 
-    const res = await fetch(`${baseUrl}/api/chat`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        model: input.modelId,
-        messages,
-        stream: false,
-      }),
-    });
+    const endpointUrl = `${baseUrl}/api/chat`;
+    const res = await safeLlmFetch(
+      endpointUrl,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          model: input.modelId,
+          messages,
+          stream: false,
+        }),
+      },
+      {
+        providerId: 'ollama',
+        providerName: this.name,
+        modelId: input.modelId,
+        timeoutMs: getLocalLlmTimeoutMs(),
+      }
+    );
 
     if (!res.ok) {
       const errText = await res.text();
-      throw new Error(
-        `Ollama error (${res.status}) for model "${input.modelId}": ${errText.slice(0, 240)}. Check that \`ollama pull ${input.modelId}\` has completed.`
-      );
+      throw buildHttpStatusDiagnosticError({
+        status: res.status,
+        bodyText: errText,
+        providerId: 'ollama',
+        providerName: this.name,
+        modelId: input.modelId,
+        endpointUrl,
+      });
     }
 
     const data = (await res.json()) as {
@@ -954,22 +1302,39 @@ export class CustomOpenAiCompatibleAdapter implements ProviderAdapter {
     const headers: Record<string, string> = { 'Content-Type': 'application/json' };
     if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
 
-    const res = await fetch(`${baseUrl}/chat/completions`, {
-      method: 'POST',
-      headers,
-      body: JSON.stringify({
-        model: input.modelId,
-        messages: [
-          { role: 'system', content: systemInstruction },
-          ...input.history.slice(-8),
-          { role: 'user', content: userPrompt },
-        ],
-      }),
-    });
+    const endpointUrl = `${baseUrl}/chat/completions`;
+    const res = await safeLlmFetch(
+      endpointUrl,
+      {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          model: input.modelId,
+          messages: [
+            { role: 'system', content: systemInstruction },
+            ...input.history.slice(-8),
+            { role: 'user', content: userPrompt },
+          ],
+        }),
+      },
+      {
+        providerId: 'custom',
+        providerName: this.name,
+        modelId: input.modelId,
+        timeoutMs: local ? getLocalLlmTimeoutMs() : getRemoteLlmTimeoutMs(),
+      }
+    );
 
     if (!res.ok) {
       const errBody = await res.text();
-      throw new Error(`Custom endpoint error (${res.status}): ${errBody.slice(0, 260)}`);
+      throw buildHttpStatusDiagnosticError({
+        status: res.status,
+        bodyText: errBody,
+        providerId: 'custom',
+        providerName: this.name,
+        modelId: input.modelId,
+        endpointUrl,
+      });
     }
 
     const data = (await res.json()) as {
@@ -1035,16 +1400,44 @@ export function parseStructuredJsonResponse<T = Record<string, unknown>>(rawText
     const firstBrace = candidate.indexOf('{');
     const lastBrace = candidate.lastIndexOf('}');
     if (firstBrace >= 0 && lastBrace > firstBrace) {
+<<<<<<< HEAD
       try { return JSON.parse(candidate.slice(firstBrace, lastBrace + 1)) as T; } catch { /* Report malformed model output below. */ }
     }
     throw makeStatusError('The selected AI model returned invalid or incomplete JSON. Try a smaller batch or another model.', 502);
+=======
+      try {
+        return JSON.parse(candidate.slice(firstBrace, lastBrace + 1)) as T;
+      } catch {
+        // fall through to diagnostic error
+      }
+    }
+    const preview = sanitizeDiagnosticText(candidate, 140);
+    throw new ProviderDiagnosticError({
+      message: 'Invalid Model Response: Selected AI model returned non-JSON output.',
+      status: 502,
+      errorCode: 'LLM_INVALID_OUTPUT',
+      details: preview ? `Model output preview: "${preview}"` : 'Empty output from model.',
+      troubleshootingSteps: [
+        'Ensure the selected model is an instruction/chat model capable of returning JSON (not an embedding-only model).',
+        'Try reducing the number of files in the batch or switching to a stronger model in AI Router.',
+      ],
+    });
+>>>>>>> da709b12c20a1139bb9bb8aaa1ccf92128861162
   }
 }
 
-function makeStatusError(message: string, status: number): Error & { status: number } {
-  const err = new Error(message) as Error & { status: number };
-  err.status = status;
-  return err;
+function makeStatusError(
+  message: string,
+  status: number,
+  errorCode = 'LLM_PROVIDER_ERROR',
+  troubleshootingSteps: string[] = []
+): ProviderDiagnosticError {
+  return new ProviderDiagnosticError({
+    message,
+    status,
+    errorCode,
+    troubleshootingSteps,
+  });
 }
 
 export class ProviderRegistry {
@@ -1247,25 +1640,41 @@ export class ProviderRegistry {
             ]
           : input.userPrompt;
 
-      const res = await fetch('https://api.openai.com/v1/chat/completions', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${apiKey}`,
+      const res = await safeLlmFetch(
+        'https://api.openai.com/v1/chat/completions',
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${apiKey}`,
+          },
+          body: JSON.stringify({
+            model: modelId,
+            response_format: { type: 'json_object' },
+            messages: [
+              { role: 'system', content: jsonSystemInstruction },
+              { role: 'user', content: userContent },
+            ],
+          }),
         },
-        body: JSON.stringify({
-          model: modelId,
-          response_format: { type: 'json_object' },
-          messages: [
-            { role: 'system', content: jsonSystemInstruction },
-            { role: 'user', content: userContent },
-          ],
-        }),
-      });
+        {
+          providerId: 'openai',
+          providerName: adapter.name,
+          modelId,
+          timeoutMs: getRemoteLlmTimeoutMs(),
+        }
+      );
 
       if (!res.ok) {
         const errBody = await res.text();
-        throw makeStatusError(`OpenAI error (${res.status}): ${errBody.slice(0, 260)}`, res.status);
+        throw buildHttpStatusDiagnosticError({
+          status: res.status,
+          bodyText: errBody,
+          providerId: 'openai',
+          providerName: adapter.name,
+          modelId,
+          endpointUrl: 'https://api.openai.com/v1/chat/completions',
+        });
       }
 
       const json = (await res.json()) as {
@@ -1339,24 +1748,40 @@ export class ProviderRegistry {
             ]
           : input.userPrompt;
 
-      const res = await fetch('https://api.anthropic.com/v1/messages', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-api-key': apiKey,
-          'anthropic-version': '2023-06-01',
+      const res = await safeLlmFetch(
+        'https://api.anthropic.com/v1/messages',
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-api-key': apiKey,
+            'anthropic-version': '2023-06-01',
+          },
+          body: JSON.stringify({
+            model: modelId,
+            max_tokens: input.maxTokens ?? 1800,
+            system: jsonSystemInstruction,
+            messages: [{ role: 'user', content: userContent }],
+          }),
         },
-        body: JSON.stringify({
-          model: modelId,
-          max_tokens: input.maxTokens ?? 1800,
-          system: jsonSystemInstruction,
-          messages: [{ role: 'user', content: userContent }],
-        }),
-      });
+        {
+          providerId: 'anthropic',
+          providerName: adapter.name,
+          modelId,
+          timeoutMs: getRemoteLlmTimeoutMs(),
+        }
+      );
 
       if (!res.ok) {
         const errBody = await res.text();
-        throw makeStatusError(`Anthropic error (${res.status}): ${errBody.slice(0, 260)}`, res.status);
+        throw buildHttpStatusDiagnosticError({
+          status: res.status,
+          bodyText: errBody,
+          providerId: 'anthropic',
+          providerName: adapter.name,
+          modelId,
+          endpointUrl: 'https://api.anthropic.com/v1/messages',
+        });
       }
 
       const json = (await res.json()) as {
@@ -1396,19 +1821,31 @@ export class ProviderRegistry {
     }
 
     if (pid === 'ollama') {
-      const baseUrl = (process.env.OLLAMA_BASE_URL || 'http://127.0.0.1:11434').replace(/\/+$/, '');
+      const rawBaseUrl = (process.env.OLLAMA_BASE_URL || 'http://127.0.0.1:11434').replace(/\/+$/, '');
       const status = await adapter.inspectStatus();
+      const baseUrl = (status.baseUrl || rawBaseUrl).replace(/\/+$/, '');
       if (!status.reachable) {
-        throw makeStatusError(
-          `Ollama is not reachable at ${baseUrl}. Start Ollama (\`ollama serve\`) and ensure a model such as \`qwen3:4b\` is pulled, or switch AI engines.`,
-          503
-        );
+        const modelHint = input.modelId?.trim() || status.models[0]?.id || 'qwen3:4b';
+        throw new ProviderDiagnosticError({
+          message: `LLM Connection Refused: Ollama is not reachable at ${baseUrl}.`,
+          status: 503,
+          errorCode: 'LLM_CONNECTION_REFUSED',
+          details: status.statusMessage || `Model: ${modelHint}`,
+          troubleshootingSteps: [
+            'Start Ollama (`ollama serve` or launch the Ollama desktop app).',
+            `Ensure "${modelHint}" is pulled (\`ollama pull ${modelHint}\`) and port 11434 is free.`,
+            'Click Rescan Local Models in AI Router or switch AI engines.',
+          ],
+        });
       }
       const modelId = input.modelId?.trim() || status.models[0]?.id || 'qwen3:4b';
       const images = (input.inlineParts ?? [])
         .filter((p) => p.inlineData.mimeType.startsWith('image/'))
         .map((p) => p.inlineData.data);
+      const endpointUrl = `${baseUrl}/api/chat`;
+      const timeoutMs = getLocalLlmTimeoutMs();
 
+<<<<<<< HEAD
       const res = await fetch(`${baseUrl}/api/chat`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -1433,6 +1870,65 @@ export class ProviderRegistry {
           `Ollama error (${res.status}) for model "${modelId}": ${errText.slice(0, 240)}${images.length ? '. Image analysis requires a vision-capable model.' : ''}`,
           res.status
         );
+=======
+      const callOllama = (includeImages: boolean) =>
+        safeLlmFetch(
+          endpointUrl,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              model: modelId,
+              format: 'json',
+              stream: false,
+              messages: [
+                { role: 'system', content: jsonSystemInstruction },
+                {
+                  role: 'user',
+                  content: input.userPrompt,
+                  ...(includeImages && images.length > 0 ? { images } : {}),
+                },
+              ],
+            }),
+          },
+          {
+            providerId: 'ollama',
+            providerName: adapter.name,
+            modelId,
+            timeoutMs,
+          }
+        );
+
+      let res: Response;
+      try {
+        res = await callOllama(images.length > 0);
+        if (!res.ok && images.length > 0 && [400, 415, 422, 500].includes(res.status)) {
+          // Text-only local models often reject or error when multimodal `images` are attached; retry text-only
+          res = await callOllama(false);
+        }
+      } catch (err) {
+        if (
+          images.length > 0 &&
+          err instanceof ProviderDiagnosticError &&
+          err.errorCode === 'LLM_CONNECTION_RESET'
+        ) {
+          res = await callOllama(false);
+        } else {
+          throw err;
+        }
+      }
+
+      if (!res.ok) {
+        const errText = await res.text();
+        throw buildHttpStatusDiagnosticError({
+          status: res.status,
+          bodyText: errText,
+          providerId: 'ollama',
+          providerName: adapter.name,
+          modelId,
+          endpointUrl,
+        });
+>>>>>>> da709b12c20a1139bb9bb8aaa1ccf92128861162
       }
 
       const json = (await res.json()) as {
@@ -1469,7 +1965,11 @@ export class ProviderRegistry {
     ).replace(/\/+$/, '');
     const urlCheck = isSafeEndpointUrl(baseUrl);
     if (!urlCheck.ok) {
-      throw makeStatusError(urlCheck.reason || `Invalid custom endpoint URL: "${baseUrl}"`, 400);
+      throw makeStatusError(
+        urlCheck.reason || `Invalid custom endpoint URL: "${baseUrl}"`,
+        400,
+        'PATH_NOT_FOUND'
+      );
     }
     const local = isLoopbackUrl(baseUrl);
     const apiKey = process.env.CUSTOM_AI_API_KEY?.trim();
@@ -1481,6 +1981,8 @@ export class ProviderRegistry {
 
     const headers: Record<string, string> = { 'Content-Type': 'application/json' };
     if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
+    const endpointUrl = `${baseUrl}/chat/completions`;
+    const timeoutMs = local ? getLocalLlmTimeoutMs() : getRemoteLlmTimeoutMs();
 
     const customImages = (input.inlineParts ?? []).filter((p) => p.inlineData.mimeType.startsWith('image/'));
     const customContent = customImages.length ? [
@@ -1492,6 +1994,7 @@ export class ProviderRegistry {
     ] : input.userPrompt;
 
     const sendCustom = (withResponseFormat: boolean) =>
+<<<<<<< HEAD
       fetch(`${baseUrl}/chat/completions`, {
         method: 'POST',
         headers,
@@ -1504,6 +2007,29 @@ export class ProviderRegistry {
           ],
         }),
       });
+=======
+      safeLlmFetch(
+        endpointUrl,
+        {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            model: modelId,
+            ...(withResponseFormat ? { response_format: { type: 'json_object' } } : {}),
+            messages: [
+              { role: 'system', content: jsonSystemInstruction },
+              { role: 'user', content: input.userPrompt },
+            ],
+          }),
+        },
+        {
+          providerId: 'custom',
+          providerName: adapter.name,
+          modelId,
+          timeoutMs,
+        }
+      );
+>>>>>>> da709b12c20a1139bb9bb8aaa1ccf92128861162
 
     let res = await sendCustom(true);
     if (res.status === 400 || res.status === 422) {
@@ -1511,10 +2037,14 @@ export class ProviderRegistry {
     }
     if (!res.ok) {
       const errBody = await res.text();
-      throw makeStatusError(
-        `Custom endpoint error (${res.status}) at ${baseUrl}: ${errBody.slice(0, 260)}`,
-        res.status
-      );
+      throw buildHttpStatusDiagnosticError({
+        status: res.status,
+        bodyText: errBody,
+        providerId: 'custom',
+        providerName: adapter.name,
+        modelId,
+        endpointUrl,
+      });
     }
 
     const json = (await res.json()) as {

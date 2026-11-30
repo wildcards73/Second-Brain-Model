@@ -14,6 +14,7 @@ import {
   CornerDownRight,
   Lock,
   Unlock,
+  ShieldCheck,
 } from 'lucide-react';
 import {
   AiProvider,
@@ -48,6 +49,7 @@ import {
   findTagConnectionsForSingleNode,
   normalizeTag,
 } from '../utils/autoTagger';
+import type { ParsedIngestionError } from '../utils/ingestionErrorParser';
 
 export type ActiveModalType =
   | null
@@ -113,8 +115,10 @@ interface ActionModalsProps {
     parentDomainId?: string
   ) => LifeDomain | null;
   onToggleDomainScanLock?: (domainId: string) => void;
+  onToggleDomainLocalOnlyPrivacy?: (domainId: string) => void;
   onAddUpcomingItem: (time: string, title: string, domainId: string) => void;
   onRunAIQuery: (prompt: string, agent?: BrainAgent) => void;
+  onReportIngestionError?: (error: ParsedIngestionError) => void;
 }
 
 export const ActionModals: React.FC<ActionModalsProps> = ({
@@ -139,8 +143,10 @@ export const ActionModals: React.FC<ActionModalsProps> = ({
   onResetWorkspace,
   onAddDomain,
   onToggleDomainScanLock,
+  onToggleDomainLocalOnlyPrivacy,
   onAddUpcomingItem,
   onRunAIQuery,
+  onReportIngestionError,
 }) => {
   // Capture form state
   const [capTitle, setCapTitle] = useState('');
@@ -618,14 +624,33 @@ export const ActionModals: React.FC<ActionModalsProps> = ({
                             {d.scanLocked ? (
                               <>
                                 <Lock className="w-2.5 h-2.5 shrink-0" />
-                                <span>Locked</span>
+                                <span>Scan Lock</span>
                               </>
                             ) : (
                               <>
                                 <Unlock className="w-2.5 h-2.5 shrink-0" />
-                                <span>Lock</span>
+                                <span>Scan</span>
                               </>
                             )}
+                          </button>
+                        )}
+                        {onToggleDomainLocalOnlyPrivacy && (
+                          <button
+                            type="button"
+                            onClick={() => onToggleDomainLocalOnlyPrivacy(d.id)}
+                            title={
+                              d.privateLocalOnly
+                                ? 'Local-Only AI Privacy Lock enabled — blocks cloud AI on notes in this domain'
+                                : 'Restrict this domain to Local-Only AI (never send to cloud AI)'
+                            }
+                            className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-[10px] font-medium cursor-pointer whitespace-nowrap shrink-0 transition-colors ${
+                              d.privateLocalOnly
+                                ? 'border-emerald-400/55 bg-emerald-500/15 text-emerald-200 hover:bg-emerald-500/25'
+                                : 'border-slate-700 bg-[#030916] text-slate-400 hover:text-emerald-200 hover:border-emerald-500/40'
+                            }`}
+                          >
+                            <ShieldCheck className="w-2.5 h-2.5 shrink-0" />
+                            <span>{d.privateLocalOnly ? 'Local AI' : 'Cloud OK'}</span>
                           </button>
                         )}
                         {canAddChild && (
@@ -757,6 +782,7 @@ export const ActionModals: React.FC<ActionModalsProps> = ({
             onSwitchToConnectFolder={() => onSwitchModal({ type: 'connect-folder' })}
             onAddDomain={onAddDomain}
             onCommitNodes={onBatchCreateNodes}
+            onReportError={onReportIngestionError}
           />
         )}
 
@@ -772,6 +798,7 @@ export const ActionModals: React.FC<ActionModalsProps> = ({
             onRemoveConnectedFolder={onRemoveConnectedFolder}
             onAddDomain={onAddDomain}
             onCommitFolderNodes={onCommitFolderNodes}
+            onReportError={onReportIngestionError}
           />
         )}
 

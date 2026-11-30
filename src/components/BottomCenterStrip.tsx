@@ -20,6 +20,7 @@ import {
   Tags,
 } from 'lucide-react';
 import type { QuickNoteSaveResult, VaultDocSummary, VaultStatusInfo } from '../types/brain';
+import { apiFetch } from '../utils/securityClient';
 import type { LiveChatWidgetMode } from './LiveAiChatWidget';
 
 interface BottomCenterStripProps {
@@ -91,7 +92,7 @@ export const BottomCenterStrip: React.FC<BottomCenterStripProps> = ({
     }
 
     try {
-      const res = await fetch('/api/vault/quick-note', {
+      const res = await apiFetch('/api/vault/quick-note', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -128,7 +129,7 @@ export const BottomCenterStrip: React.FC<BottomCenterStripProps> = ({
   const handleUndoFiling = async () => {
     if (!lastSaved) return;
     try {
-      const res = await fetch('/api/vault/undo-filing', {
+      const res = await apiFetch('/api/vault/undo-filing', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -154,7 +155,7 @@ export const BottomCenterStrip: React.FC<BottomCenterStripProps> = ({
   const handleMoveNote = async () => {
     if (!lastSaved || !moveTargetFolder.trim()) return;
     try {
-      const res = await fetch('/api/vault/move-note', {
+      const res = await apiFetch('/api/vault/move-note', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({

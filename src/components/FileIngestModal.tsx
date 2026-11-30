@@ -12,6 +12,7 @@ import {
   Archive,
   RefreshCw,
   FolderPlus,
+  AlertCircle,
 } from 'lucide-react';
 import {
   BrainNode,
@@ -21,6 +22,7 @@ import {
   TargetCopyFormat,
 } from '../types/brain';
 import type { SelectedBackendTarget } from '../utils/aiProviderSync';
+import { apiFetch } from '../utils/securityClient';
 import {
   FileEncodingKind,
   readBrowserFilePayload,
@@ -39,6 +41,11 @@ import {
   scanFilesForDomainSuggestions,
   type SuggestedNewDomain,
 } from '../utils/domainSuggestion';
+import {
+  parseBackendErrorResponse,
+  parseClientIngestionError,
+  type ParsedIngestionError,
+} from '../utils/ingestionErrorParser';
 
 export interface StagedIngestFile {
   id: string;
@@ -87,6 +94,7 @@ interface FileIngestModalProps {
     parentDomainId?: string
   ) => LifeDomain | null;
   onCommitNodes: (items: IngestCommitItem[]) => void;
+  onReportError?: (error: ParsedIngestionError) => void;
 }
 
 const FORMAT_EXT: Record<ResolvedCopyFormat, string> = {
@@ -149,6 +157,7 @@ export const FileIngestModal: React.FC<FileIngestModalProps> = ({
   onSwitchToConnectFolder,
   onAddDomain,
   onCommitNodes,
+  onReportError,
 }) => {
   const [stagedFiles, setStagedFiles] = useState<StagedIngestFile[]>([]);
   const [defaultTargetFormat, setDefaultTargetFormat] =
@@ -157,7 +166,7 @@ export const FileIngestModal: React.FC<FileIngestModalProps> = ({
   const [isSorting, setIsSorting] = useState(false);
   const [sortProgress, setSortProgress] = useState('');
   const [isCommitting, setIsCommitting] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<ParsedIngestionError | null>(null);
   const [showPasteBox, setShowPasteBox] = useState(false);
   const [pasteName, setPasteName] = useState('');
   const [pasteContent, setPasteContent] = useState('');
@@ -166,6 +175,11 @@ export const FileIngestModal: React.FC<FileIngestModalProps> = ({
   const [customDomDesc, setCustomDomDesc] = useState('');
   const [customDomColor, setCustomDomColor] = useState('#38bdf8');
   const [customDomParentId, setCustomDomParentId] = useState('');
+
+  const reportModalError = (parsed: ParsedIngestionError) => {
+    setError(parsed);
+    onReportError?.(parsed);
+  };
 
   const defaultDomainId =
     domains.find((d) => d.id === 'learning')?.id ?? domains[0]?.id ?? '';
@@ -212,11 +226,11 @@ export const FileIngestModal: React.FC<FileIngestModalProps> = ({
           rawFile: file,
         });
       } catch (err: unknown) {
-        setError(
-          err instanceof Error
-            ? `Failed to read ${file.name}: ${err.message}`
-            : `Could not read ${file.name}.`
-        );
+        const parsed = parseClientIngestionError(err, `Failed to read ${file.name}`);
+        reportModalError({
+          ...parsed,
+          message: `Failed to read "${file.name}": ${parsed.message}`,
+        });
       }
     }
 
@@ -250,13 +264,25 @@ export const FileIngestModal: React.FC<FileIngestModalProps> = ({
   const handleAutoSort = async () => {
     if (stagedFiles.length === 0) return;
     if (activeBackendTarget && !activeBackendTarget.canExecuteViaBackend) {
-      setError(activeBackendTarget.reasonIfUnsupported || 'Selected assistant is web-only.');
+      reportModalError({
+        title: 'AI Engine Not Ready',
+        message: activeBackendTarget.reasonIfUnsupported || 'Selected assistant is web-only.',
+        troubleshootingSteps: [
+          'Select an active local or cloud AI engine in AI Router or the top bar.',
+        ],
+      });
       return;
     }
 
     setIsSorting(true);
     setError(null);
     setSortProgress('');
+
+    const isLocalEngine =
+      activeBackendTarget?.providerId === 'ollama' ||
+      activeBackendTarget?.providerId === 'custom';
+    const maxBatchFiles = isLocalEngine ? 2 : 4;
+    const maxBatchBytes = isLocalEngine ? 3 * 1024 * 1024 : 6 * 1024 * 1024;
 
     // Build payload-aware chunks so binary/multimodal files stay well within request limits
     const batches: StagedIngestFile[][] = [];
@@ -267,7 +293,7 @@ export const FileIngestModal: React.FC<FileIngestModalProps> = ({
       const weight = f.data.length;
       if (
         currentBatch.length > 0 &&
-        (currentBatch.length >= 4 || currentBytes + weight > 6 * 1024 * 1024)
+        (currentBatch.length >= maxBatchFiles || currentBytes + weight > maxBatchBytes)
       ) {
         batches.push(currentBatch);
         currentBatch = [];
@@ -287,43 +313,81 @@ export const FileIngestModal: React.FC<FileIngestModalProps> = ({
             : `Reading & Converting ${chunk.length} ${chunk.length === 1 ? 'file' : 'files'}...`
         );
 
-        const response = await fetch('/api/brain/ingest-files', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            providerId: activeBackendTarget?.providerId,
-            modelId: activeBackendTarget?.modelId,
-            customBaseUrl: activeBackendTarget?.customBaseUrl,
-            defaultTargetFormat,
-            files: chunk.map((f) => ({
-              id: f.id,
-              fileName: f.fileName,
-              mimeType: f.mimeType,
-              size: f.size,
-              encoding: f.encoding,
-              data: f.data,
-              targetFormat: f.targetFormat,
-            })),
-            domains: domains.map((d) => ({
-              id: d.id,
-              name: d.name,
-              description: d.description,
-              ...(d.parentDomainId ? { parentDomainId: d.parentDomainId } : {}),
-            })),
-            existingNodes: nodes
-              .filter((n) => n.kind !== 'core')
-              .map((n) => ({
-                id: n.id,
-                title: n.title,
-                domainId: n.domainId,
-                summary: n.summary,
+        const controller = new AbortController();
+        const timeoutTimer = window.setTimeout(() => controller.abort(), 195_000);
+        let response: Response;
+        try {
+          response = await apiFetch('/api/brain/ingest-files', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            signal: controller.signal,
+            body: JSON.stringify({
+              providerId: activeBackendTarget?.providerId,
+              modelId: activeBackendTarget?.modelId,
+              customBaseUrl: activeBackendTarget?.customBaseUrl,
+              defaultTargetFormat,
+              files: chunk.map((f) => ({
+                id: f.id,
+                fileName: f.fileName,
+                mimeType: f.mimeType,
+                size: f.size,
+                encoding: f.encoding,
+                data: f.data,
+                targetFormat: f.targetFormat,
               })),
-          }),
-        });
+              domains: domains.map((d) => ({
+                id: d.id,
+                name: d.name,
+                description: d.description,
+                ...(d.parentDomainId ? { parentDomainId: d.parentDomainId } : {}),
+              })),
+              existingNodes: nodes
+                .filter((n) => n.kind !== 'core')
+                .map((n) => ({
+                  id: n.id,
+                  title: n.title,
+                  domainId: n.domainId,
+                  summary: n.summary,
+                })),
+            }),
+          });
+        } finally {
+          window.clearTimeout(timeoutTimer);
+        }
 
-        const data = await response.json();
         if (!response.ok) {
-          setError(data.error || `Auto-sort & conversion failed (${response.status}).`);
+          const parsedErr = await parseBackendErrorResponse(
+            response,
+            'Auto-sort & conversion failed'
+          );
+          reportModalError(parsedErr);
+          return;
+        }
+
+        const rawBody = await response.text();
+        let data: {
+          sortedFiles?: Array<{
+            fileId: string;
+            title: string;
+            domainId: string;
+            suggestedNewDomain?: SuggestedNewDomain;
+            summary: string;
+            tags: string[];
+            connectToIds: string[];
+            rationale: string;
+            convertedFormat: ResolvedCopyFormat;
+            convertedFileName: string;
+            convertedContent: string;
+          }>;
+        };
+        try {
+          data = JSON.parse(rawBody);
+        } catch {
+          reportModalError({
+            title: 'Invalid Server Response',
+            message: 'File ingestion returned an unreadable non-JSON response.',
+            details: rawBody.slice(0, 160),
+          });
           return;
         }
 
@@ -369,9 +433,7 @@ export const FileIngestModal: React.FC<FileIngestModalProps> = ({
         );
       }
     } catch (err: unknown) {
-      setError(
-        err instanceof Error ? err.message : 'Unable to read and convert files.'
-      );
+      reportModalError(parseClientIngestionError(err, 'File Auto-Sort Failed'));
     } finally {
       setIsSorting(false);
       setSortProgress('');
@@ -584,9 +646,7 @@ export const FileIngestModal: React.FC<FileIngestModalProps> = ({
       onCommitNodes(committedItems);
       onClose();
     } catch (err: unknown) {
-      setError(
-        err instanceof Error ? err.message : 'Failed to store ingested file copies.'
-      );
+      reportModalError(parseClientIngestionError(err, 'Failed to Store Ingested Copies'));
     } finally {
       setIsCommitting(false);
     }
@@ -750,8 +810,48 @@ export const FileIngestModal: React.FC<FileIngestModalProps> = ({
       )}
 
       {error && (
-        <div className="rounded-lg border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-xs text-rose-200">
-          {error}
+        <div
+          role="alert"
+          className="rounded-lg border border-rose-500/45 bg-rose-500/10 px-3.5 py-2.5 text-xs text-rose-100 space-y-1.5"
+        >
+          <div className="flex items-start justify-between gap-2">
+            <div className="flex items-start gap-2 min-w-0">
+              <AlertCircle className="w-4 h-4 text-rose-300 shrink-0 mt-0.5" />
+              <div className="min-w-0">
+                <div className="font-semibold text-rose-200 flex flex-wrap items-center gap-2">
+                  <span>{error.title}</span>
+                  {error.errorCode && (
+                    <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-rose-500/20 border border-rose-400/30 text-rose-200">
+                      {error.errorCode}
+                    </span>
+                  )}
+                </div>
+                <p className="text-rose-100/95 leading-relaxed mt-0.5 break-words">
+                  {error.message}
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setError(null)}
+              className="text-rose-300/80 hover:text-white shrink-0 cursor-pointer"
+              aria-label="Dismiss ingestion error"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+          {error.details && (
+            <div className="ml-6 font-mono text-[11px] text-rose-200/80 bg-[#1a0810]/70 border border-rose-500/25 rounded px-2 py-1 break-all">
+              {error.details}
+            </div>
+          )}
+          {error.troubleshootingSteps && error.troubleshootingSteps.length > 0 && (
+            <ul className="ml-6 list-disc pl-4 space-y-0.5 text-[11px] text-rose-100/85">
+              {error.troubleshootingSteps.map((step, i) => (
+                <li key={i}>{step}</li>
+              ))}
+            </ul>
+          )}
         </div>
       )}
 

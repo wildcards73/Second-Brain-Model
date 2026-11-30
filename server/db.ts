@@ -150,6 +150,15 @@ export interface TroubleshootRevisionRow {
   applied_at: string;
 }
 
+export interface SecurityAuditEventRow {
+  id: string;
+  event_type: string;
+  severity: 'info' | 'warn' | 'critical';
+  summary: string;
+  details: string | null;
+  created_at: string;
+}
+
 export class LocalBrainDatabase {
   public readonly db: DatabaseSync;
   public readonly dataDir: string;
@@ -317,6 +326,15 @@ export class LocalBrainDatabase {
         file_existed INTEGER NOT NULL DEFAULT 1,
         reverted INTEGER NOT NULL DEFAULT 0,
         applied_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS security_audit_log (
+        id TEXT PRIMARY KEY,
+        event_type TEXT NOT NULL,
+        severity TEXT NOT NULL DEFAULT 'info',
+        summary TEXT NOT NULL,
+        details TEXT,
+        created_at TEXT NOT NULL
       );
     `);
   }
@@ -790,6 +808,54 @@ export class LocalBrainDatabase {
     return this.db
       .prepare('SELECT * FROM chat_messages WHERE session_id = ? ORDER BY created_at ASC')
       .all(sessionId) as unknown as ChatMessageRow[];
+  }
+
+  listAllChatMessagesRaw(): ChatMessageRow[] {
+    return this.db
+      .prepare('SELECT * FROM chat_messages ORDER BY created_at ASC')
+      .all() as unknown as ChatMessageRow[];
+  }
+
+  updateChatMessageCipherFields(
+    id: string,
+    content: string,
+    citationsJson: string,
+    sectionsJson: string
+  ): void {
+    this.db
+      .prepare(
+        'UPDATE chat_messages SET content = ?, citations_json = ?, sections_json = ? WHERE id = ?'
+      )
+      .run(content, citationsJson, sectionsJson, id);
+  }
+
+  recordSecurityAuditEvent(event: {
+    eventType: string;
+    severity?: 'info' | 'warn' | 'critical';
+    summary: string;
+    details?: string | null;
+  }): SecurityAuditEventRow {
+    const row: SecurityAuditEventRow = {
+      id: `sec-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      event_type: event.eventType,
+      severity: event.severity ?? 'info',
+      summary: event.summary,
+      details: event.details ?? null,
+      created_at: new Date().toISOString(),
+    };
+    this.db
+      .prepare(
+        `INSERT INTO security_audit_log (id, event_type, severity, summary, details, created_at)
+         VALUES (?, ?, ?, ?, ?, ?)`
+      )
+      .run(row.id, row.event_type, row.severity, row.summary, row.details, row.created_at);
+    return row;
+  }
+
+  listSecurityAuditEvents(limit = 50): SecurityAuditEventRow[] {
+    return this.db
+      .prepare('SELECT * FROM security_audit_log ORDER BY created_at DESC LIMIT ?')
+      .all(Math.max(1, Math.min(200, limit))) as unknown as SecurityAuditEventRow[];
   }
 
   listPlugins(): PluginRow[] {

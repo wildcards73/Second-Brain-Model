@@ -18,6 +18,8 @@ import {
   Upload,
 } from 'lucide-react';
 import type { PluginItem } from '../types/brain';
+import { triggerSafeDownload } from '../utils/fileStorage';
+import { apiFetch } from '../utils/securityClient';
 
 interface GitUpdateStatusInfo {
   gitAvailable: boolean;
@@ -88,6 +90,9 @@ export const PluginsBackupView: React.FC<PluginsBackupViewProps> = ({ onVaultCha
   const [restoreTargetPath, setRestoreTargetPath] = useState('');
   const [restoreZipBase64, setRestoreZipBase64] = useState<string>('');
   const [restoreFileName, setRestoreFileName] = useState<string>('');
+  const [restorePassword, setRestorePassword] = useState('');
+  const [encryptBackup, setEncryptBackup] = useState(true);
+  const [backupPassword, setBackupPassword] = useState('');
 
   const [updateStatus, setUpdateStatus] = useState<GitUpdateStatusInfo | null>(null);
   const [repoConnectUrl, setRepoConnectUrl] = useState('');
@@ -106,7 +111,7 @@ export const PluginsBackupView: React.FC<PluginsBackupViewProps> = ({ onVaultCha
 
   const loadPlugins = useCallback(async () => {
     try {
-      const res = await fetch('/api/plugins');
+      const res = await apiFetch('/api/plugins');
       if (!res.ok) return;
       const data = (await res.json()) as { plugins: PluginItem[] };
       setPlugins(data.plugins);
@@ -117,7 +122,7 @@ export const PluginsBackupView: React.FC<PluginsBackupViewProps> = ({ onVaultCha
 
   const loadUpdateStatus = useCallback(async () => {
     try {
-      const res = await fetch('/api/updates/status');
+      const res = await apiFetch('/api/updates/status');
       if (!res.ok) return;
       const data = (await res.json()) as { status: GitUpdateStatusInfo };
       setUpdateStatus(data.status);
@@ -142,7 +147,7 @@ export const PluginsBackupView: React.FC<PluginsBackupViewProps> = ({ onVaultCha
     setErrorMsg(null);
     setNotice(null);
     try {
-      const res = await fetch('/api/updates/connect', {
+      const res = await apiFetch('/api/updates/connect', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -171,7 +176,7 @@ export const PluginsBackupView: React.FC<PluginsBackupViewProps> = ({ onVaultCha
     setErrorMsg(null);
     setNotice(null);
     try {
-      const res = await fetch('/api/updates/check', {
+      const res = await apiFetch('/api/updates/check', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ branch: repoBranch.trim() || undefined }),
@@ -208,7 +213,7 @@ export const PluginsBackupView: React.FC<PluginsBackupViewProps> = ({ onVaultCha
     setPendingReload(false);
     setPendingRestart(false);
     try {
-      const res = await fetch('/api/updates/pull', {
+      const res = await apiFetch('/api/updates/pull', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -266,7 +271,7 @@ export const PluginsBackupView: React.FC<PluginsBackupViewProps> = ({ onVaultCha
     setRestartingServer(true);
     setErrorMsg(null);
     try {
-      const res = await fetch('/api/updates/restart', { method: 'POST' });
+      const res = await apiFetch('/api/updates/restart', { method: 'POST' });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
         setErrorMsg(
@@ -284,7 +289,7 @@ export const PluginsBackupView: React.FC<PluginsBackupViewProps> = ({ onVaultCha
           return;
         }
         try {
-          const healthRes = await fetch('/api/health', { cache: 'no-store' });
+          const healthRes = await apiFetch('/api/health', { cache: 'no-store' });
           if (healthRes.ok) {
             window.location.reload();
             return;
@@ -312,7 +317,7 @@ export const PluginsBackupView: React.FC<PluginsBackupViewProps> = ({ onVaultCha
       if (manifestText.trim()) {
         parsedManifest = JSON.parse(manifestText.trim());
       }
-      const res = await fetch('/api/plugins/preview', {
+      const res = await apiFetch('/api/plugins/preview', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -339,7 +344,7 @@ export const PluginsBackupView: React.FC<PluginsBackupViewProps> = ({ onVaultCha
     setBusy(true);
     setErrorMsg(null);
     try {
-      const res = await fetch('/api/plugins/install', {
+      const res = await apiFetch('/api/plugins/install', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -365,7 +370,7 @@ export const PluginsBackupView: React.FC<PluginsBackupViewProps> = ({ onVaultCha
   };
 
   const handleTogglePlugin = async (id: string, enabled: boolean) => {
-    const res = await fetch(`/api/plugins/${encodeURIComponent(id)}/toggle`, {
+    const res = await apiFetch(`/api/plugins/${encodeURIComponent(id)}/toggle`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ enabled }),
@@ -378,7 +383,7 @@ export const PluginsBackupView: React.FC<PluginsBackupViewProps> = ({ onVaultCha
   };
 
   const handleRemovePlugin = async (id: string) => {
-    const res = await fetch(`/api/plugins/${encodeURIComponent(id)}`, { method: 'DELETE' });
+    const res = await apiFetch(`/api/plugins/${encodeURIComponent(id)}`, { method: 'DELETE' });
     if (res.ok) {
       const data = await res.json();
       setPlugins(data.plugins as PluginItem[]);
@@ -387,9 +392,48 @@ export const PluginsBackupView: React.FC<PluginsBackupViewProps> = ({ onVaultCha
     }
   };
 
-  const handleDownloadBackup = () => {
-    window.location.href = '/api/backup/export';
-    setNotice('Exporting ZIP backup. Hidden files are excluded; vault files are copied unchanged and may contain secrets.');
+  const handleDownloadBackup = async () => {
+    setErrorMsg(null);
+    setNotice(null);
+    if (encryptBackup && backupPassword.trim().length < 8) {
+      setErrorMsg('Enter an encryption password (at least 8 characters) to create an encrypted backup ZIP.');
+      return;
+    }
+
+    setBusy(true);
+    try {
+      const res = await apiFetch('/api/backup/export', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          encrypt: encryptBackup,
+          password: encryptBackup ? backupPassword : '',
+        }),
+      });
+      if (!res.ok) {
+        const errData = (await res.json().catch(() => ({}))) as { error?: string };
+        setErrorMsg(errData.error || `Backup export failed (${res.status}).`);
+        return;
+      }
+
+      const blob = await res.blob();
+      const disposition = res.headers.get('Content-Disposition') || '';
+      const fileMatch = disposition.match(/filename="([^"]+)"/i);
+      const fileName =
+        fileMatch?.[1] ||
+        `second-brain-${encryptBackup ? 'encrypted-backup' : 'backup'}-${new Date().toISOString().slice(0, 10)}.zip`;
+      triggerSafeDownload(fileName, blob, 'application/zip');
+      setBackupPassword('');
+      setNotice(
+        encryptBackup
+          ? `Exported AES-256-GCM encrypted ZIP backup (${fileName}). Secrets scrubbed from workspace snapshot and .env excluded.`
+          : `Exported unencrypted ZIP backup (${fileName}). Hidden files like .env were excluded.`
+      );
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Backup export failed.');
+    } finally {
+      setBusy(false);
+    }
   };
 
   const handleSelectRestoreZip = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -411,12 +455,13 @@ export const PluginsBackupView: React.FC<PluginsBackupViewProps> = ({ onVaultCha
     setBusy(true);
     setErrorMsg(null);
     try {
-      const res = await fetch('/api/backup/restore', {
+      const res = await apiFetch('/api/backup/restore', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           zipBase64: restoreZipBase64,
           targetVaultPath: restoreTargetPath.trim() || undefined,
+          password: restorePassword || undefined,
         }),
       });
       const data = await res.json();
@@ -429,6 +474,7 @@ export const PluginsBackupView: React.FC<PluginsBackupViewProps> = ({ onVaultCha
       );
       setRestoreZipBase64('');
       setRestoreFileName('');
+      setRestorePassword('');
       onVaultChanged?.();
     } finally {
       setBusy(false);
@@ -654,16 +700,40 @@ export const PluginsBackupView: React.FC<PluginsBackupViewProps> = ({ onVaultCha
           </div>
           <p className="text-xs text-slate-300 leading-relaxed">
             Export a ZIP containing vault files, filing rules, source records, and chat history.
-            Hidden files such as <code>.env</code> are excluded. Vault files are copied unchanged and can contain secrets.
+            Hidden files such as <code>.env</code> are excluded. Enable AES-256-GCM encryption to
+            protect notes and conversations inside the backup archive.
           </p>
+
+          <div className="p-2.5 rounded border border-cyan-500/20 bg-[#030916] space-y-2">
+            <label className="inline-flex items-center gap-2 text-xs text-slate-200 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={encryptBackup}
+                onChange={(e) => setEncryptBackup(e.target.checked)}
+                className="accent-emerald-400"
+              />
+              <span>Encrypt Backup Archive (AES-256-GCM + scrypt)</span>
+            </label>
+            {encryptBackup && (
+              <input
+                type="password"
+                value={backupPassword}
+                onChange={(e) => setBackupPassword(e.target.value)}
+                placeholder="Backup encryption password (min 8 characters)..."
+                className="w-full px-2.5 py-1.5 rounded border border-cyan-500/30 bg-[#051022] text-xs text-white"
+              />
+            )}
+          </div>
+
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
-              onClick={handleDownloadBackup}
-              className="flex items-center gap-1.5 px-3 py-1.5 rounded bg-cyan-500 hover:bg-cyan-400 text-[#031020] font-semibold text-xs cursor-pointer"
+              disabled={busy}
+              onClick={() => void handleDownloadBackup()}
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded bg-cyan-500 hover:bg-cyan-400 text-[#031020] font-semibold text-xs cursor-pointer disabled:opacity-50"
             >
               <Download className="w-3.5 h-3.5" />
-              <span>Export ZIP Backup</span>
+              <span>{encryptBackup ? 'Export Encrypted ZIP' : 'Export ZIP Backup'}</span>
             </button>
 
             <label className="flex items-center gap-1.5 px-3 py-1.5 rounded border border-cyan-500/35 bg-[#061428] text-xs text-cyan-100 cursor-pointer">
@@ -675,6 +745,13 @@ export const PluginsBackupView: React.FC<PluginsBackupViewProps> = ({ onVaultCha
 
           {restoreZipBase64 && (
             <div className="p-2.5 rounded border border-cyan-400/35 bg-[#030916] space-y-2">
+              <input
+                type="password"
+                value={restorePassword}
+                onChange={(e) => setRestorePassword(e.target.value)}
+                placeholder="Backup decryption password (required if archive is encrypted)"
+                className="w-full px-2.5 py-1.5 rounded border border-cyan-500/30 bg-[#051022] text-xs text-white"
+              />
               <input
                 type="text"
                 value={restoreTargetPath}

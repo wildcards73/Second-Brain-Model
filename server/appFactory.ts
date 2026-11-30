@@ -8,6 +8,7 @@ import {
 import { LocalBrainDatabase } from './db.ts';
 import { VaultManager } from './vaultManager.ts';
 import {
+  ProviderDiagnosticError,
   type ProviderId,
   ProviderRegistry,
   type RetrievedPassage,
@@ -53,7 +54,15 @@ import {
   pickFolderWithOsDialog,
 } from './folderPicker.ts';
 import { GitUpdaterService } from './gitUpdater.ts';
+<<<<<<< HEAD
 import { selectTagReviewEvidence } from './tagReviewEvidence.ts';
+=======
+import {
+  type PrivacyEvaluationInput,
+  redactSensitiveText,
+  SecurityManager,
+} from './security.ts';
+>>>>>>> da709b12c20a1139bb9bb8aaa1ccf92128861162
 import type { LifeDomain } from '../src/types/brain.ts';
 import {
   getDomainDepth as getArrayDomainDepth,
@@ -108,6 +117,7 @@ export interface ServerServices {
   backup: BackupManager;
   troubleshoot: LiveTroubleshooterService;
   gitUpdater: GitUpdaterService;
+  security: SecurityManager;
 }
 
 export function createSecondBrainApp(
@@ -149,18 +159,138 @@ export function createSecondBrainApp(
     next();
   });
   app.use(express.json({ limit: '25mb' }));
+  app.use(
+    (
+      err: unknown,
+      _req: express.Request,
+      res: express.Response,
+      next: express.NextFunction
+    ) => {
+      const bodyErr = err as { type?: string; status?: number; message?: string };
+      if (bodyErr?.type === 'entity.too.large' || bodyErr?.status === 413) {
+        res.status(413).json({
+          error:
+            'Payload Too Large: The selected file batch exceeds the 25 MB request limit.',
+          errorCode: 'PAYLOAD_TOO_LARGE',
+          details: 'Request body exceeded 25 MB limit.',
+          troubleshootingSteps: [
+            'Select fewer files or remove large binary/media files from this batch.',
+            'Large videos or archives can be connected without deep multimodal upload.',
+          ],
+        });
+        return;
+      }
+      if (err instanceof SyntaxError && bodyErr?.status === 400) {
+        res.status(400).json({
+          error: 'Invalid Request Format: Request payload is not valid JSON.',
+          errorCode: 'INVALID_JSON',
+          details: bodyErr.message,
+        });
+        return;
+      }
+      next(err);
+    }
+  );
   app.use((_req, _res, next) => {
     reloadLocalEnvIfChanged(options.envFilePath);
     next();
   });
 
+  const sendStructuredRouteError = (
+    res: express.Response,
+    err: unknown,
+    fallbackMessage: string,
+    defaultStatus = 500
+  ) => {
+    if (err instanceof ProviderDiagnosticError) {
+      res.status(err.status).json({
+        error: err.message,
+        errorCode: err.errorCode,
+        details: err.details,
+        troubleshootingSteps: err.troubleshootingSteps,
+      });
+      return;
+    }
+    const errObj = err as {
+      status?: number;
+      code?: string;
+      message?: string;
+      errorCode?: string;
+      details?: string;
+      troubleshootingSteps?: string[];
+      cause?: { code?: string; message?: string };
+    };
+    const sysCode = errObj?.code || errObj?.cause?.code || '';
+    const msg = typeof errObj?.message === 'string' && errObj.message ? errObj.message : fallbackMessage;
+
+    if (sysCode === 'ENOENT' || /no such file or directory/i.test(msg)) {
+      res.status(404).json({
+        error: `Path Not Found: ${msg}`,
+        errorCode: 'PATH_NOT_FOUND',
+        details: sysCode ? `System code: ${sysCode}` : undefined,
+        troubleshootingSteps: [
+          'Verify the folder or file still exists at the selected location.',
+          'Re-select or re-scan the folder if files were moved or renamed.',
+        ],
+      });
+      return;
+    }
+
+    if (sysCode === 'EACCES' || sysCode === 'EPERM' || /permission denied/i.test(msg)) {
+      res.status(403).json({
+        error: `Permission Denied: ${msg}`,
+        errorCode: 'PERMISSION_DENIED',
+        details: sysCode ? `System code: ${sysCode}` : undefined,
+        troubleshootingSteps: [
+          'Grant read permissions for the folder/file or re-select the folder in the file picker.',
+        ],
+      });
+      return;
+    }
+
+    if (sysCode === 'ECONNREFUSED' || /ECONNREFUSED/i.test(msg)) {
+      res.status(503).json({
+        error: `LLM Connection Refused: ${msg}`,
+        errorCode: 'LLM_CONNECTION_REFUSED',
+        details: `System code: ${sysCode || 'ECONNREFUSED'}`,
+        troubleshootingSteps: [
+          'Verify your local AI server (Ollama, LM Studio, Jan, llama-server) is running.',
+        ],
+      });
+      return;
+    }
+
+    if (sysCode === 'ETIMEDOUT' || /timeout|timed out/i.test(msg)) {
+      res.status(504).json({
+        error: `LLM Connection Timeout: ${msg}`,
+        errorCode: 'LLM_TIMEOUT',
+        details: sysCode ? `System code: ${sysCode}` : undefined,
+        troubleshootingSteps: [
+          'Try analyzing fewer files per batch or switching to a smaller local model.',
+        ],
+      });
+      return;
+    }
+
+    const status = typeof errObj?.status === 'number' ? errObj.status : defaultStatus;
+    res.status(status).json({
+      error: msg,
+      ...(errObj?.errorCode ? { errorCode: errObj.errorCode } : {}),
+      ...(errObj?.details ? { details: errObj.details } : {}),
+      ...(Array.isArray(errObj?.troubleshootingSteps) && errObj.troubleshootingSteps.length > 0
+        ? { troubleshootingSteps: errObj.troubleshootingSteps }
+        : {}),
+    });
+  };
+
   const db = new LocalBrainDatabase(options.dataDir);
+  const security = new SecurityManager(db);
   const vault = new VaultManager(db);
   const providers = new ProviderRegistry(db);
   const crawler = new WebCrawlerService(db, vault);
   const youtube = new YouTubeResearchService(db, vault);
   const plugins = new PluginManager(db);
-  const backup = new BackupManager(db, vault);
+  const backup = new BackupManager(db, vault, security);
   const troubleshoot = new LiveTroubleshooterService(db, options.projectRoot);
   const gitUpdater = new GitUpdaterService({
     projectRoot: options.projectRoot,
@@ -169,6 +299,62 @@ export function createSecondBrainApp(
     archiveApiBaseForTest: options.archiveApiBaseForTest,
     archiveCodeloadBaseForTest: options.archiveCodeloadBaseForTest,
   });
+
+  const PUBLIC_OR_UNLOCK_PATHS = new Set([
+    '/health',
+    '/security/status',
+    '/security/setup',
+    '/security/unlock',
+    '/security/lock',
+  ]);
+
+  app.use('/api', (req, res, next) => {
+    if (PUBLIC_OR_UNLOCK_PATHS.has(req.path)) {
+      next();
+      return;
+    }
+    if (security.isConfigured() && !security.validateSession(req.headers.authorization)) {
+      res.status(401).json({
+        error: 'Second Brain OS is locked. Enter your Master Password to continue.',
+        errorCode: 'AUTH_LOCKED',
+        locked: true,
+      });
+      return;
+    }
+    next();
+  });
+
+  const enforceLocalOnlyPrivacyLock = async (
+    res: express.Response,
+    params: Omit<PrivacyEvaluationInput, 'providerLocality' | 'providerName'> & {
+      providerId: ProviderId;
+      customBaseUrl?: string;
+    }
+  ): Promise<{ locality: 'local' | 'remote'; providerName: string; redactSecrets: boolean } | null> => {
+    const adapter = providers.getAdapter(params.providerId);
+    const status = await adapter.inspectStatus(params.customBaseUrl);
+    const evaluation = security.evaluateLocalOnlyPrivacyLock({
+      ...params,
+      providerLocality: status.locality,
+      providerName: status.name,
+    });
+    if (!evaluation.allowed) {
+      res.status(403).json({
+        error: evaluation.reason,
+        errorCode: 'LOCAL_ONLY_PRIVACY_LOCK',
+        details: evaluation.details,
+        matchedRules: evaluation.matchedRules,
+        troubleshootingSteps: [
+          'Switch your active AI model in the top bar to Local AI (Ollama) or another local runtime.',
+          'Or adjust Local-Only Privacy Locks in Security & Privacy if you intend to allow cloud processing.',
+        ],
+      });
+      return null;
+    }
+    const redactSecrets =
+      status.locality === 'remote' && security.getPolicy().redactSecretsBeforeCloud;
+    return { locality: status.locality, providerName: status.name, redactSecrets };
+  };
 
   const assertSameOrigin = (req: express.Request, res: express.Response): boolean => {
     const origin = req.headers.origin;
@@ -290,9 +476,114 @@ export function createSecondBrainApp(
   };
 
   // ============================================================================
+  // SECURITY, MASTER PASSWORD, MFA READINESS & LOCAL-ONLY AI PRIVACY LOCKS
+  // ============================================================================
+  app.get('/api/security/status', (req, res) => {
+    res.json(security.getStatus(req.headers.authorization));
+  });
+
+  app.post('/api/security/setup', (req, res) => {
+    if (!assertSameOrigin(req, res)) return;
+    try {
+      const { password, idleTimeoutMinutes } = (req.body ?? {}) as {
+        password?: unknown;
+        idleTimeoutMinutes?: unknown;
+      };
+      const result = security.setupMasterPassword({
+        password: typeof password === 'string' ? password : '',
+        idleTimeoutMinutes:
+          typeof idleTimeoutMinutes === 'number' ? idleTimeoutMinutes : undefined,
+      });
+      res.json(result);
+    } catch (err) {
+      sendStructuredRouteError(res, err, 'Failed to set up Master Password.', 400);
+    }
+  });
+
+  app.post('/api/security/unlock', (req, res) => {
+    if (!assertSameOrigin(req, res)) return;
+    try {
+      const password = typeof req.body?.password === 'string' ? req.body.password : '';
+      const result = security.unlock(password);
+      res.json(result);
+    } catch (err) {
+      const errObj = err as { status?: number; message?: string; retryAfterSec?: number };
+      res.status(typeof errObj?.status === 'number' ? errObj.status : 401).json({
+        error: errObj?.message || 'Unlock failed.',
+        errorCode: errObj?.status === 429 ? 'RATE_LIMITED' : 'INVALID_PASSWORD',
+        ...(errObj?.retryAfterSec ? { retryAfterSec: errObj.retryAfterSec } : {}),
+      });
+    }
+  });
+
+  app.post('/api/security/lock', (req, res) => {
+    if (!assertSameOrigin(req, res)) return;
+    res.json({ status: security.lock('manual') });
+  });
+
+  app.post('/api/security/change-password', (req, res) => {
+    if (!assertSameOrigin(req, res)) return;
+    try {
+      const { currentPassword, newPassword, idleTimeoutMinutes } = (req.body ?? {}) as {
+        currentPassword?: unknown;
+        newPassword?: unknown;
+        idleTimeoutMinutes?: unknown;
+      };
+      const status = security.changeMasterPassword({
+        currentPassword: typeof currentPassword === 'string' ? currentPassword : '',
+        newPassword: typeof newPassword === 'string' ? newPassword : '',
+        idleTimeoutMinutes:
+          typeof idleTimeoutMinutes === 'number' ? idleTimeoutMinutes : undefined,
+      });
+      res.json({ status });
+    } catch (err) {
+      sendStructuredRouteError(res, err, 'Failed to update Master Password.', 400);
+    }
+  });
+
+  app.post('/api/security/timeout', (req, res) => {
+    if (!assertSameOrigin(req, res)) return;
+    const minutes = Number(req.body?.idleTimeoutMinutes);
+    if (!Number.isFinite(minutes)) {
+      res.status(400).json({ error: 'idleTimeoutMinutes is required.' });
+      return;
+    }
+    res.json({ status: security.updateIdleTimeout(minutes, req.headers.authorization) });
+  });
+
+  app.get('/api/security/policy', (_req, res) => {
+    res.json({ policy: security.getPolicy() });
+  });
+
+  app.put('/api/security/policy', (req, res) => {
+    if (!assertSameOrigin(req, res)) return;
+    const policy = security.updatePolicy((req.body ?? {}) as Record<string, unknown>);
+    res.json({ policy, status: security.getStatus(req.headers.authorization) });
+  });
+
+  app.get('/api/security/audit', (req, res) => {
+    const limit = Number(req.query.limit || 50);
+    res.json({ events: db.listSecurityAuditEvents(Number.isFinite(limit) ? limit : 50) });
+  });
+
+  app.get('/api/security/mfa-config', (req, res) => {
+    res.json({ mfa: security.getStatus(req.headers.authorization).mfa });
+  });
+
+  // ============================================================================
   // HEALTH & EXISTING SECOND BRAIN OS AI ROUTES (PRESERVED)
   // ============================================================================
-  app.get('/api/health', async (_req, res) => {
+  app.get('/api/health', async (req, res) => {
+    const securityConfigured = security.isConfigured();
+    if (securityConfigured && !security.validateSession(req.headers.authorization)) {
+      res.json({
+        ok: true,
+        locked: true,
+        securityConfigured: true,
+        telemetryEnabled: false,
+      });
+      return;
+    }
     const hasKey = Boolean(
       process.env.GEMINI_API_KEY && process.env.GEMINI_API_KEY !== 'MY_GEMINI_API_KEY'
     );
@@ -300,6 +591,9 @@ export function createSecondBrainApp(
     const ollamaStatus = await providers.getAdapter('ollama').inspectStatus();
     res.json({
       ok: true,
+      locked: false,
+      securityConfigured,
+      envMasterPasswordActive: security.getStatus(req.headers.authorization).envOverrideActive,
       aiConfigured: hasKey,
       isSampleVault: status.isSampleVault,
       vaultPath: status.vaultPath,
@@ -314,7 +608,12 @@ export function createSecondBrainApp(
     const read = (mode: string) => {
       const raw = db.getConfig(`brainWorkspace:${mode}`);
       if (!raw) return null;
-      try { return JSON.parse(raw); } catch { return null; }
+      try {
+        const plain = security.decryptTextIfEncrypted(raw);
+        return JSON.parse(plain);
+      } catch {
+        return null;
+      }
     };
     res.json({ 'my-brain': read('my-brain'), simulation: read('simulation') });
   });
@@ -327,7 +626,8 @@ export function createSecondBrainApp(
       res.status(400).json({ error: 'Invalid workspace snapshot.' });
       return;
     }
-    db.setConfig(`brainWorkspace:${mode}`, JSON.stringify(state));
+    security.syncPrivacyFlagsFromWorkspace(state);
+    db.setConfig(`brainWorkspace:${mode}`, security.encryptTextIfActive(JSON.stringify(state)));
     res.json({ ok: true });
   });
 
@@ -350,6 +650,22 @@ export function createSecondBrainApp(
       }
 
       const target = resolveBrainTaskProvider(body);
+      const rawContextNodes = Array.isArray(contextNodes) ? contextNodes : [];
+      const privacyCheck = await enforceLocalOnlyPrivacyLock(res, {
+        providerId: target.providerId,
+        customBaseUrl: target.customBaseUrl,
+        actionLabel: 'Brain Query',
+        nodes: rawContextNodes.map((n: Record<string, unknown>) => ({
+          id: typeof n?.id === 'string' ? n.id : undefined,
+          title: typeof n?.title === 'string' ? n.title : undefined,
+          domainId: typeof n?.domainId === 'string' ? n.domainId : undefined,
+          tags: Array.isArray(n?.tags) ? n.tags.map(String) : undefined,
+          privateLocalOnly: Boolean(n?.privateLocalOnly),
+        })),
+        domainIds: typeof body.domainScopeId === 'string' ? [body.domainScopeId] : [],
+        textSamples: [prompt],
+      });
+      if (!privacyCheck) return;
 
       const nodesSummary = Array.isArray(contextNodes)
         ? contextNodes
@@ -367,7 +683,7 @@ export function createSecondBrainApp(
             .join('\n')
         : '';
 
-      const systemInstruction = [
+      const rawSystemInstruction = [
         'You are the cognitive engine inside Second Brain OS, a personal knowledge graph and life operating system.',
         agentName ? `Active Agent Persona: ${String(agentName)}.` : '',
         typeof agentRole === 'string' && agentRole.trim()
@@ -391,6 +707,11 @@ export function createSecondBrainApp(
         .filter(Boolean)
         .join('\n');
 
+      const systemInstruction = privacyCheck.redactSecrets
+        ? redactSensitiveText(rawSystemInstruction)
+        : rawSystemInstruction;
+      const safePrompt = privacyCheck.redactSecrets ? redactSensitiveText(prompt) : prompt;
+
       const exec = await providers.executeStructuredJsonTask<{
         answer?: string;
         actionSteps?: string[];
@@ -400,7 +721,7 @@ export function createSecondBrainApp(
         modelId: target.modelId,
         customBaseUrl: target.customBaseUrl,
         systemInstruction,
-        userPrompt: prompt,
+        userPrompt: safePrompt,
         geminiResponseSchema: {
           type: Type.OBJECT,
           properties: {
@@ -490,7 +811,26 @@ export function createSecondBrainApp(
         domainName?: string;
         summary?: string;
         tags?: string[];
+        privateLocalOnly?: boolean;
       }>;
+      const privacyCheck = await enforceLocalOnlyPrivacyLock(res, {
+        providerId: target.providerId,
+        customBaseUrl: target.customBaseUrl,
+        actionLabel: 'Suggest Connections',
+        domains: rawDomains as Array<{ id?: string; name?: string; privateLocalOnly?: boolean }>,
+        nodes: [
+          {
+            id: typeof currentNode.id === 'string' ? currentNode.id : undefined,
+            title: currentTitle,
+            domainId: currentDomainId,
+            tags: Array.isArray(currentNode.tags) ? currentNode.tags.map(String) : [],
+            privateLocalOnly: Boolean(currentNode.privateLocalOnly),
+          },
+          ...boundedCandidates,
+        ],
+        textSamples: [currentSummary, currentContent],
+      });
+      if (!privacyCheck) return;
       const validIdSet = new Set(
         boundedCandidates.map((c) => String(c.id ?? '')).filter(Boolean)
       );
@@ -509,7 +849,7 @@ export function createSecondBrainApp(
         .map((d) => `- id="${d.id}" | name="${d.name}"`)
         .join('\n');
 
-      const prompt = [
+      const rawPrompt = [
         'Analyze the current knowledge node and do two things:',
         '1. Identify up to 5 strongest logical connections from the Candidate Unlinked Nodes (include both same-domain links and cross-domain bridges). Only select from the provided candidate node IDs. If specific sentences, bullet points, or a section inside Current Node content belongs more appropriately inside one of those existing target nodes, set `shiftExcerpt` to that exact verbatim passage from Current Node content (otherwise "").',
         '2. Identify 0 to 3 distinct new knowledge nodes (`suggestedNewNodes`) that SHOULD BE CREATED based on Current Node content — for instance, if Current Node mixes multiple topics, contains a standalone project/concept/workflow, or has information that would be clearer shifted into its own dedicated node. For each suggested new node, provide `title`, `domainId` (must be one of Available Domains), `summary`, `tags`, `reason`, and `shiftExcerpt` (the exact verbatim passage or bullet points from Current Node content to shift into the new node, or concise notes derived from it).',
@@ -528,6 +868,7 @@ export function createSecondBrainApp(
         'Candidate Unlinked Nodes:',
         candidatesText,
       ].join('\n');
+      const prompt = privacyCheck.redactSecrets ? redactSensitiveText(rawPrompt) : rawPrompt;
 
       const exec = await providers.executeStructuredJsonTask<{
         suggestions?: Array<{
@@ -645,10 +986,7 @@ export function createSecondBrainApp(
         },
       });
     } catch (err: unknown) {
-      const errorObj = err as { status?: number; message?: string };
-      res.status(typeof errorObj?.status === 'number' ? errorObj.status : 500).json({
-        error: errorObj?.message || 'Failed to suggest node connections.',
-      });
+      sendStructuredRouteError(res, err, 'Failed to suggest node connections.');
     }
   });
 
@@ -663,7 +1001,30 @@ export function createSecondBrainApp(
       }
 
       const target = resolveBrainTaskProvider(body);
-      const prompt = [
+      const privacyCheck = await enforceLocalOnlyPrivacyLock(res, {
+        providerId: target.providerId,
+        customBaseUrl: target.customBaseUrl,
+        actionLabel: 'Executive Summary',
+        nodeIds: typeof body.nodeId === 'string' ? [body.nodeId] : [],
+        domainIds: typeof body.domainId === 'string' ? [body.domainId] : [],
+        nodes:
+          typeof body.nodeId === 'string' || body.privateLocalOnly
+            ? [
+                {
+                  id: typeof body.nodeId === 'string' ? body.nodeId : undefined,
+                  title: typeof title === 'string' ? title : undefined,
+                  domainId: typeof body.domainId === 'string' ? body.domainId : undefined,
+                  tags: Array.isArray(tags) ? tags.map(String) : [],
+                  privateLocalOnly: Boolean(body.privateLocalOnly),
+                },
+              ]
+            : [],
+        tags: Array.isArray(tags) ? tags.map(String) : [],
+        textSamples: [String(summary ?? ''), String(content ?? '')],
+      });
+      if (!privacyCheck) return;
+
+      const rawPrompt = [
         'Distill the following Second Brain knowledge node into a crisp Executive Summary.',
         'Produce a brief 1-2 sentence synthesis, 3 to 5 punchy bullet-point key takeaways, and 1 concrete recommended next step.',
         '',
@@ -673,6 +1034,7 @@ export function createSecondBrainApp(
         `Current Summary: ${summary ?? ''}`,
         `Long-Form Notes & Content:\n${String(content ?? '').slice(0, 8000)}`,
       ].join('\n');
+      const prompt = privacyCheck.redactSecrets ? redactSensitiveText(rawPrompt) : rawPrompt;
 
       const exec = await providers.executeStructuredJsonTask<{
         executiveBrief?: string;
@@ -710,10 +1072,7 @@ export function createSecondBrainApp(
         },
       });
     } catch (err: unknown) {
-      const errorObj = err as { status?: number; message?: string };
-      res.status(typeof errorObj?.status === 'number' ? errorObj.status : 500).json({
-        error: errorObj?.message || 'Failed to generate executive summary.',
-      });
+      sendStructuredRouteError(res, err, 'Failed to generate executive summary.');
     }
   });
 
@@ -864,9 +1223,29 @@ export function createSecondBrainApp(
       }
 
       const target = resolveBrainTaskProvider(body);
+      const privacyCheck = await enforceLocalOnlyPrivacyLock(res, {
+        providerId: target.providerId,
+        customBaseUrl: target.customBaseUrl,
+        actionLabel: 'AI Tag Suggestions',
+        nodeIds: [currentNodeId],
+        domainIds: [currentDomainId],
+        tags: currentTags,
+        nodes: [
+          {
+            id: currentNodeId,
+            title: String(title ?? 'Untitled'),
+            domainId: currentDomainId,
+            tags: currentTags,
+            privateLocalOnly: Boolean(body.privateLocalOnly),
+          },
+        ],
+        textSamples: [String(summary ?? ''), String(content ?? '')],
+      });
+      if (!privacyCheck) return;
+
       const taxonomyHint = vocab?.taxonomy.slice(0, 20).map((t) => t.tag).join(', ');
 
-      const prompt = [
+      const rawPrompt = [
         'Analyze this Second Brain knowledge node and recommend 4 to 6 concise, high-signal tags.',
         'Format tags as short lowercase words or kebab-case phrases.',
         'Prefer reusing matching tags from Existing Graph Taxonomy when appropriate so related notes connect cleanly.',
@@ -881,6 +1260,7 @@ export function createSecondBrainApp(
       ]
         .filter(Boolean)
         .join('\n');
+      const prompt = privacyCheck.redactSecrets ? redactSensitiveText(rawPrompt) : rawPrompt;
 
       const exec = await providers.executeStructuredJsonTask<{ suggestedTags?: string[] }>({
         providerId: target.providerId,
@@ -940,10 +1320,7 @@ export function createSecondBrainApp(
         },
       });
     } catch (err: unknown) {
-      const errorObj = err as { status?: number; message?: string };
-      res.status(typeof errorObj?.status === 'number' ? errorObj.status : 500).json({
-        error: errorObj?.message || 'Failed to suggest tags.',
-      });
+      sendStructuredRouteError(res, err, 'Failed to suggest tags.');
     }
   });
 
@@ -982,15 +1359,25 @@ export function createSecondBrainApp(
           return `- id="${d.id}" | path="${pathLabel}" | depth=L${depth} (${depth >= MAX_SUBDOMAIN_DEPTH ? 'max depth' : 'can host sub-domain'}) | description="${d.description ?? ''}"`;
         })
         .join('\n');
+      const isLocalTarget = target.providerId === 'ollama' || target.providerId === 'custom';
       const nodesContext = nodeList
-        .slice(0, 60)
-        .map((n: { id?: string; title?: string; domainId?: string; summary?: string }) => `- id="${n.id}" | title="${n.title}" | domainId="${n.domainId}" | summary="${n.summary ?? ''}"`)
+        .slice(0, isLocalTarget ? 30 : 60)
+        .map((n: { id?: string; title?: string; domainId?: string; summary?: string }) => `- id="${n.id}" | title="${n.title}" | domainId="${n.domainId}" | summary="${(n.summary ?? '').slice(0, isLocalTarget ? 120 : 240)}"`)
         .join('\n');
 
       const batchInputs = files.slice(0, 8) as IncomingFilePayload[];
       const extractedFiles = await Promise.all(
         batchInputs.map((f, idx) => extractUniversalFileContent(f, idx))
       );
+
+      const privacyCheck = await enforceLocalOnlyPrivacyLock(res, {
+        providerId: target.providerId,
+        customBaseUrl: target.customBaseUrl,
+        actionLabel: 'File Ingestion',
+        domains: rawDomainList as Array<{ id?: string; name?: string; privateLocalOnly?: boolean }>,
+        textSamples: extractedFiles.map((f) => `${f.fileName}\n${f.textSummary}`),
+      });
+      if (!privacyCheck) return;
 
       const localScan = scanFilesForDomainSuggestions(
         extractedFiles.map((ef) => ({
@@ -1010,18 +1397,19 @@ export function createSecondBrainApp(
         targetFormatMap.set(fid, fmt);
       });
 
+      const excerptCap = isLocalTarget ? 3600 : 9000;
       const filesContext = extractedFiles
         .map((f) => {
           const requestedFmt = targetFormatMap.get(f.id) ?? 'auto';
           return [
             `FILE id="${f.id}" name="${f.fileName}" format="${f.formatLabel}" mime="${f.mimeType}" size=${f.size} targetFormat="${requestedFmt}"`,
-            `CONTENT / EXTRACTED DATA:\n${f.textSummary.slice(0, 9000)}`,
+            `CONTENT / EXTRACTED DATA:\n${f.textSummary.slice(0, excerptCap)}`,
             '---',
           ].join('\n');
         })
         .join('\n\n');
 
-      const prompt = [
+      const rawPrompt = [
         'Analyze, classify, and CONVERT each ingested file into a clean knowledge copy in the requested targetFormat.',
         'For each file: assign the best matching existing domainId (including nested sub-domains). If Available Domains is empty OR none of the existing domains fit well (or a dedicated sub-domain under a depth < 5 parent is needed), set domainId="__NEW__" and include suggestedNewDomain.',
         'Available Domains (Hierarchy L0=Main, up to L5 Sub-Domains):',
@@ -1033,6 +1421,7 @@ export function createSecondBrainApp(
         'Ingested Files:',
         filesContext,
       ].join('\n');
+      const prompt = privacyCheck.redactSecrets ? redactSensitiveText(rawPrompt) : rawPrompt;
 
       const inlineParts: StructuredInlinePart[] = extractedFiles
         .filter((ef) => Boolean(ef.inlinePart))
@@ -1051,7 +1440,7 @@ export function createSecondBrainApp(
           'You are the Second Brain OS Universal Ingestion & Format Conversion Engine. Classify each file into the best matching existing Life Domain or propose creating a new Life Domain / Sub-Domain (up to L5) when existing domains do not fit or none exist. Return JSON: {"sortedFiles": [{"fileId": string, "title": string, "domainId": string, "suggestedNewDomain"?: {"name": string, "description": string, "parentDomainId"?: string, "color"?: string, "reason": string}, "summary": string, "tags": string[], "connectToIds": string[], "rationale": string, "convertedFormat": "markdown"|"json"|"text"|"csv", "convertedFileName": string, "convertedContent": string}]}.',
         userPrompt: prompt,
         inlineParts,
-        maxTokens: 3000,
+        maxTokens: isLocalTarget ? 2200 : 3000,
         geminiResponseSchema: {
           type: Type.OBJECT,
           properties: {
@@ -1181,10 +1570,7 @@ export function createSecondBrainApp(
         },
       });
     } catch (err: unknown) {
-      const errorObj = err as { status?: number; message?: string };
-      res.status(typeof errorObj?.status === 'number' ? errorObj.status : 500).json({
-        error: errorObj?.message || 'Failed to ingest and convert files.',
-      });
+      sendStructuredRouteError(res, err, 'Failed to ingest and convert files.');
     }
   });
 
@@ -1222,11 +1608,22 @@ export function createSecondBrainApp(
       );
       const validFileIds = new Set(extractedFiles.map((f) => f.id));
 
+<<<<<<< HEAD
       const unsupportedImages = extractedFiles.filter((f) => f.mimeType.startsWith('image/') && f.mimeType !== 'image/svg+xml' && !f.inlinePart);
       if (unsupportedImages.length) {
         res.status(400).json({ error: `Cannot read image data for ${unsupportedImages.map((f) => f.relativePath).join(', ')}. Try a browser-supported image format or convert it to PNG or JPEG.` });
         return;
       }
+=======
+      const privacyCheck = await enforceLocalOnlyPrivacyLock(res, {
+        providerId: target.providerId,
+        customBaseUrl: target.customBaseUrl,
+        actionLabel: 'Connected Folder Analysis',
+        domains: rawDomainList as Array<{ id?: string; name?: string; privateLocalOnly?: boolean }>,
+        textSamples: extractedFiles.map((f) => `${f.fileName}\n${f.textSummary}`),
+      });
+      if (!privacyCheck) return;
+>>>>>>> da709b12c20a1139bb9bb8aaa1ccf92128861162
 
       const cleanFolderName = String(folderName ?? 'Connected Folder').trim() || 'Connected Folder';
       const cleanCriteria = String(requiredInfoCriteria ?? '').trim();
@@ -1250,15 +1647,17 @@ export function createSecondBrainApp(
           return `- id="${d.id}" | path="${pathLabel}" | depth=L${depth} (${depth >= MAX_SUBDOMAIN_DEPTH ? 'max depth' : 'can host sub-domain'}) | description="${d.description ?? ''}"`;
         })
         .join('\n');
+      const isLocalTarget = target.providerId === 'ollama' || target.providerId === 'custom';
       const nodesContext = nodeList
-        .slice(0, 60)
-        .map((n: { id?: string; title?: string; domainId?: string; summary?: string }) => `- id="${n.id}" | title="${n.title}" | domainId="${n.domainId}" | summary="${n.summary ?? ''}"`)
+        .slice(0, isLocalTarget ? 30 : 60)
+        .map((n: { id?: string; title?: string; domainId?: string; summary?: string }) => `- id="${n.id}" | title="${n.title}" | domainId="${n.domainId}" | summary="${(n.summary ?? '').slice(0, isLocalTarget ? 120 : 240)}"`)
         .join('\n');
+      const fileExcerptCap = isLocalTarget ? 2600 : 5000;
       const filesContext = extractedFiles
-        .map((f) => `FILE id="${f.id}" path="${f.relativePath}" name="${f.fileName}" format="${f.formatLabel}" mime="${f.mimeType}" size=${f.size}\nEXTRACTED CONTENT:\n${f.textSummary.slice(0, 5000)}\n---`)
+        .map((f) => `FILE id="${f.id}" path="${f.relativePath}" name="${f.fileName}" format="${f.formatLabel}" mime="${f.mimeType}" size=${f.size}\nEXTRACTED CONTENT:\n${f.textSummary.slice(0, fileExcerptCap)}\n---`)
         .join('\n\n');
 
-      const prompt = [
+      const rawPrompt = [
         `Connect and index files from the pre-existing folder "${cleanFolderName}" as lightweight file-location references.`,
         'Recommend the best matching Life Domain (including nested sub-domains) for the folder and each file. If Available Domains is empty OR existing domains do not fit well (or a new sub-domain under a depth < 5 parent fits better), set recommendedDomainId / domainId to "__NEW__" and provide suggestedNewDomain.',
         cleanCriteria ? `Required Information Criteria: "${cleanCriteria}".` : '',
@@ -1267,6 +1666,7 @@ export function createSecondBrainApp(
         'Existing Knowledge Nodes:', nodesContext || '(none)',
         'Connected Folder Files Batch:', filesContext,
       ].join('\n');
+      const prompt = privacyCheck.redactSecrets ? redactSensitiveText(rawPrompt) : rawPrompt;
 
       const inlineParts: StructuredInlinePart[] = extractedFiles
         .filter((ef) => Boolean(ef.inlinePart))
@@ -1286,7 +1686,7 @@ export function createSecondBrainApp(
           'You are the Second Brain OS Folder Reference & Intelligence Engine. Recommend an existing Life Domain or suggest creating a new Life Domain / Sub-Domain (up to L5) when existing domains do not fit or none exist. Return JSON: {"folderOverview": {"detectedTheme": string, "summary": string, "recommendedDomainId": string, "suggestedNewDomain"?: {"name": string, "description": string, "parentDomainId"?: string, "color"?: string, "reason": string}}, "analyzedFiles": [{"fileId": string, "title": string, "domainId": string, "suggestedNewDomain"?: {"name": string, "description": string, "parentDomainId"?: string, "color"?: string, "reason": string}, "summary": string, "detectedFormat": string, "tags": string[], "analysisReady": boolean, "infoAssessment": string, "connectToIds": string[], "relatedFileIds": string[], "priority": "high"|"medium"|"low", "rationale": string}]}.',
         userPrompt: prompt,
         inlineParts,
-        maxTokens: 3000,
+        maxTokens: isLocalTarget ? 2000 : 3000,
         geminiResponseSchema: {
           type: Type.OBJECT,
           properties: {
@@ -1493,6 +1893,7 @@ export function createSecondBrainApp(
         },
       });
     } catch (err: unknown) {
+<<<<<<< HEAD
       if (err instanceof SyntaxError) {
         res.status(502).json({ error: 'The selected AI model or provider returned invalid or incomplete JSON. Try a smaller batch or another model.' });
         return;
@@ -1501,6 +1902,9 @@ export function createSecondBrainApp(
       res.status(typeof errorObj?.status === 'number' ? errorObj.status : 500).json({
         error: errorObj?.message || 'Failed to analyze folder contents.',
       });
+=======
+      sendStructuredRouteError(res, err, 'Failed to analyze folder contents.');
+>>>>>>> da709b12c20a1139bb9bb8aaa1ccf92128861162
     }
   });
 
@@ -1550,6 +1954,15 @@ export function createSecondBrainApp(
       }
 
       const target = resolveBrainTaskProvider(body);
+      const privacyCheck = await enforceLocalOnlyPrivacyLock(res, {
+        providerId: target.providerId,
+        customBaseUrl: target.customBaseUrl,
+        actionLabel: 'Brain Scan',
+        domains: domainsInput as Array<{ id?: string; name?: string; privateLocalOnly?: boolean }>,
+        nodes: nodesInput as Array<{ id?: string; title?: string; domainId?: string; tags?: string[]; privateLocalOnly?: boolean }>,
+      });
+      if (!privacyCheck) return;
+
       const adapter = providers.getAdapter(target.providerId);
       const status = await adapter.inspectStatus(target.customBaseUrl);
       const resolvedModel = String(target.modelId || status.models[0]?.id || '').trim();
@@ -1863,10 +2276,7 @@ export function createSecondBrainApp(
         },
       });
     } catch (err: unknown) {
-      const errorObj = err as { status?: number; message?: string };
-      res.status(typeof errorObj?.status === 'number' ? errorObj.status : 500).json({
-        error: errorObj?.message || 'Brain Scan failed.',
-      });
+      sendStructuredRouteError(res, err, 'Brain Scan failed.');
     }
   });
 
@@ -2109,6 +2519,15 @@ export function createSecondBrainApp(
           : mergedCandidates
       ).slice(0, 35);
 
+      const privacyCheck = await enforceLocalOnlyPrivacyLock(res, {
+        providerId: target.providerId,
+        customBaseUrl: target.customBaseUrl,
+        actionLabel: 'Auto-Tag Scan',
+        domains: domainsInput as Array<{ id?: string; name?: string; privateLocalOnly?: boolean }>,
+        nodes: aiTargetCandidates,
+      });
+      if (!privacyCheck) return;
+
       if (status.locality === 'remote' && body.confirmCloudSend !== true) {
         res.status(409).json({
           requiresCloudConfirmation: true,
@@ -2274,10 +2693,7 @@ export function createSecondBrainApp(
         },
       });
     } catch (err: unknown) {
-      const errorObj = err as { status?: number; message?: string };
-      res.status(typeof errorObj?.status === 'number' ? errorObj.status : 500).json({
-        error: errorObj?.message || 'Auto-tag scan failed.',
-      });
+      sendStructuredRouteError(res, err, 'Auto-tag scan failed.');
     }
   });
 
@@ -2365,9 +2781,19 @@ export function createSecondBrainApp(
 
       const target = resolveBrainTaskProvider(body);
       const extracted = await extractUniversalFileContent(file, 0);
+      const privacyCheck = await enforceLocalOnlyPrivacyLock(res, {
+        providerId: target.providerId,
+        customBaseUrl: target.customBaseUrl,
+        actionLabel: 'Connected File Deep Analysis',
+        nodeIds: typeof file.id === 'string' ? [file.id] : [],
+        tags: Array.isArray(nodeContext?.tags) ? nodeContext.tags.map(String) : [],
+        textSamples: [extracted.textSummary],
+      });
+      if (!privacyCheck) return;
+
       const userPrompt = String(analysisPrompt ?? '').trim();
 
-      const prompt = [
+      const rawPrompt = [
         `Perform a deep on-demand analysis of the connected file opened from its tagged location.`,
         `Location: ${nodeContext?.sourceFolderName ?? 'Folder'}/${extracted.relativePath}`,
         `Format: ${extracted.formatLabel} (${extracted.mimeType})`,
@@ -2378,6 +2804,7 @@ export function createSecondBrainApp(
         'Live File Extracted Data:',
         extracted.textSummary.slice(0, 14000),
       ].join('\n');
+      const prompt = privacyCheck.redactSecrets ? redactSensitiveText(rawPrompt) : rawPrompt;
 
       const inlineParts: StructuredInlinePart[] = extracted.inlinePart
         ? [
@@ -2428,10 +2855,7 @@ export function createSecondBrainApp(
         },
       });
     } catch (err: unknown) {
-      const errorObj = err as { status?: number; message?: string };
-      res.status(typeof errorObj?.status === 'number' ? errorObj.status : 500).json({
-        error: errorObj?.message || 'Failed to analyze connected file.',
-      });
+      sendStructuredRouteError(res, err, 'Failed to analyze connected file.');
     }
   });
 
@@ -2911,7 +3335,10 @@ export function createSecondBrainApp(
   });
 
   app.get('/api/chat/sessions/:id', (req, res) => {
-    res.json({ messages: db.listChatMessages(req.params.id) });
+    const messages = db
+      .listChatMessages(req.params.id)
+      .map((m) => security.decryptChatMessageRow(m));
+    res.json({ messages });
   });
 
   app.post('/api/chat/retrieve', (req, res) => {
@@ -2962,6 +3389,15 @@ export function createSecondBrainApp(
         ? (history as Array<{ role: 'user' | 'assistant'; content: string }>).slice(-8)
         : [];
 
+      const privacyCheck = await enforceLocalOnlyPrivacyLock(res, {
+        providerId: pid,
+        customBaseUrl,
+        actionLabel: 'Ask & Chat',
+        vaultDocIds: retrieved.map((p) => p.docId).filter(Boolean),
+        textSamples: [question, ...retrieved.map((p) => p.snippet)],
+      });
+      if (!privacyCheck) return;
+
       // Enforce explicit user confirmation before sending local material to a remote/cloud endpoint
       if (status.locality === 'remote' && confirmCloudSend !== true) {
         res.status(409).json({
@@ -2990,17 +3426,24 @@ export function createSecondBrainApp(
       db.addChatMessage({
         session_id: session.id,
         role: 'user',
-        content: question,
+        content: security.encryptTextIfActive(question),
         provider_id: pid,
         model_id: resolvedModel,
-        citations_json: '[]',
-        sections_json: '{}',
+        citations_json: security.encryptTextIfActive('[]'),
+        sections_json: security.encryptTextIfActive('{}'),
       });
+
+      const outboundQuestion = privacyCheck.redactSecrets
+        ? redactSensitiveText(question)
+        : question;
+      const outboundPassages = privacyCheck.redactSecrets
+        ? retrieved.map((p) => ({ ...p, snippet: redactSensitiveText(p.snippet) }))
+        : retrieved;
 
       const result = await adapter.execute({
         modelId: resolvedModel,
-        question,
-        passages: retrieved,
+        question: outboundQuestion,
+        passages: outboundPassages,
         history: safeHistory,
         customBaseUrl,
         isAskMyNotes: Boolean(isAskMyNotes),
@@ -3022,19 +3465,26 @@ export function createSecondBrainApp(
         source_type: result.telemetry.sourceType,
       });
 
-      const assistantMsg = db.addChatMessage({
+      const citationsJsonPlain = JSON.stringify(retrieved);
+      const sectionsJsonPlain = JSON.stringify({ isAskMyNotes: Boolean(isAskMyNotes) });
+      const storedAssistantMsg = db.addChatMessage({
         session_id: session.id,
         role: 'assistant',
-        content: result.answer,
+        content: security.encryptTextIfActive(result.answer),
         provider_id: pid,
         model_id: result.modelId,
-        citations_json: JSON.stringify(retrieved),
-        sections_json: JSON.stringify({ isAskMyNotes: Boolean(isAskMyNotes) }),
+        citations_json: security.encryptTextIfActive(citationsJsonPlain),
+        sections_json: security.encryptTextIfActive(sectionsJsonPlain),
       });
 
       res.json({
         sessionId: session.id,
-        message: assistantMsg,
+        message: {
+          ...storedAssistantMsg,
+          content: result.answer,
+          citations_json: citationsJsonPlain,
+          sections_json: sectionsJsonPlain,
+        },
         answer: result.answer,
         citations: retrieved,
         telemetry: result.telemetry,
@@ -3187,6 +3637,14 @@ export function createSecondBrainApp(
       }
 
       const target = resolveBrainTaskProvider(body);
+      const privacyCheck = await enforceLocalOnlyPrivacyLock(res, {
+        providerId: target.providerId,
+        customBaseUrl: target.customBaseUrl,
+        actionLabel: 'Research Note Synthesis',
+        textSamples: records.map((r) => r.raw_text.slice(0, 2000)),
+      });
+      if (!privacyCheck) return;
+
       const adapter = providers.getAdapter(target.providerId);
       const status = await adapter.inspectStatus(target.customBaseUrl);
       const resolvedModel = String(target.modelId || status.models[0]?.id || '').trim();
@@ -3478,21 +3936,55 @@ export function createSecondBrainApp(
     res.json({ plugins: db.listPlugins(), rules: db.listFilingRules() });
   });
 
-  app.get('/api/backup/export', async (_req, res) => {
+  app.get('/api/backup/export', async (req, res) => {
     try {
-      const { buffer, fileName, fileCount } = await backup.createBackupZip();
+      const encrypt = req.query.encrypt === '1' || req.query.encrypt === 'true';
+      const { buffer, fileName, fileCount, encrypted } = await backup.createBackupZip({
+        encrypt,
+      });
       res.setHeader('Content-Type', 'application/zip');
       res.setHeader('Content-Disposition', `attachment; filename="${fileName}"`);
       res.setHeader('X-Second-Brain-Files', String(fileCount));
+      res.setHeader('X-Second-Brain-Encrypted', encrypted ? '1' : '0');
       res.send(buffer);
     } catch (err) {
-      res.status(500).json({ error: err instanceof Error ? err.message : 'Backup export failed.' });
+      sendStructuredRouteError(res, err, 'Backup export failed.');
+    }
+  });
+
+  app.post('/api/backup/export', async (req, res) => {
+    if (!assertSameOrigin(req, res)) return;
+    try {
+      const { encrypt, password, useMasterPassword } = (req.body ?? {}) as {
+        encrypt?: unknown;
+        password?: unknown;
+        useMasterPassword?: unknown;
+      };
+      const rawPassword = typeof password === 'string' ? password : '';
+      if (useMasterPassword && security.isConfigured() && !security.verifyActivePassword(rawPassword)) {
+        res.status(401).json({
+          error: 'Enter your valid Master Password to encrypt this backup.',
+          errorCode: 'INVALID_PASSWORD',
+        });
+        return;
+      }
+      const { buffer, fileName, fileCount, encrypted } = await backup.createBackupZip({
+        encrypt: Boolean(encrypt) || rawPassword.length > 0,
+        password: rawPassword || undefined,
+      });
+      res.setHeader('Content-Type', 'application/zip');
+      res.setHeader('Content-Disposition', `attachment; filename="${fileName}"`);
+      res.setHeader('X-Second-Brain-Files', String(fileCount));
+      res.setHeader('X-Second-Brain-Encrypted', encrypted ? '1' : '0');
+      res.send(buffer);
+    } catch (err) {
+      sendStructuredRouteError(res, err, 'Backup export failed.');
     }
   });
 
   app.post('/api/backup/restore', async (req, res) => {
     try {
-      const { zipBase64, targetVaultPath } = req.body ?? {};
+      const { zipBase64, targetVaultPath, password } = req.body ?? {};
       if (!zipBase64 || typeof zipBase64 !== 'string') {
         res.status(400).json({ error: 'Backup ZIP payload is required.' });
         return;
@@ -3500,10 +3992,11 @@ export function createSecondBrainApp(
       const result = await backup.restoreBackupZip({
         zipBase64,
         targetVaultPath: typeof targetVaultPath === 'string' ? targetVaultPath : undefined,
+        password: typeof password === 'string' ? password : undefined,
       });
       res.json({ result, status: vault.getVaultStatus() });
     } catch (err) {
-      res.status(400).json({ error: err instanceof Error ? err.message : 'Backup restore failed.' });
+      sendStructuredRouteError(res, err, 'Backup restore failed.', 400);
     }
   });
 
@@ -3548,6 +4041,14 @@ export function createSecondBrainApp(
       }
 
       const target = resolveBrainTaskProvider(body);
+      const privacyCheck = await enforceLocalOnlyPrivacyLock(res, {
+        providerId: target.providerId,
+        customBaseUrl: target.customBaseUrl,
+        actionLabel: 'Live Troubleshooting Chat',
+        textSamples: [question],
+      });
+      if (!privacyCheck) return;
+
       const adapter = providers.getAdapter(target.providerId);
       const status = await adapter.inspectStatus(target.customBaseUrl);
       const resolvedModel = String(target.modelId || status.models[0]?.id || '').trim();
@@ -3704,24 +4205,28 @@ export function createSecondBrainApp(
       db.addChatMessage({
         session_id: session.id,
         role: 'user',
-        content: question,
+        content: security.encryptTextIfActive(question),
         provider_id: exec.providerId,
         model_id: exec.modelId,
-        citations_json: '[]',
-        sections_json: JSON.stringify({ mode: 'troubleshoot', inspectedFiles: inspectedFiles.map((f) => f.relativePath) }),
+        citations_json: security.encryptTextIfActive('[]'),
+        sections_json: security.encryptTextIfActive(
+          JSON.stringify({ mode: 'troubleshoot', inspectedFiles: inspectedFiles.map((f) => f.relativePath) })
+        ),
       });
 
       db.addChatMessage({
         session_id: session.id,
         role: 'assistant',
-        content: rawReply,
+        content: security.encryptTextIfActive(rawReply),
         provider_id: exec.providerId,
         model_id: exec.modelId,
-        citations_json: '[]',
-        sections_json: JSON.stringify({
-          mode: 'troubleshoot',
-          proposalIds: proposals.map((p) => p.id),
-        }),
+        citations_json: security.encryptTextIfActive('[]'),
+        sections_json: security.encryptTextIfActive(
+          JSON.stringify({
+            mode: 'troubleshoot',
+            proposalIds: proposals.map((p) => p.id),
+          })
+        ),
       });
 
       res.json({
@@ -3905,5 +4410,5 @@ export function createSecondBrainApp(
     }, 250);
   });
 
-  return { app, db, vault, providers, crawler, youtube, plugins, backup, troubleshoot, gitUpdater };
+  return { app, db, vault, providers, crawler, youtube, plugins, backup, troubleshoot, gitUpdater, security };
 }

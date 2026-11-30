@@ -26,6 +26,7 @@ import type {
   LifeDomain,
 } from '../types/brain';
 import type { SelectedBackendTarget } from '../utils/aiProviderSync';
+import { apiFetch } from '../utils/securityClient';
 
 interface BrainScanModalProps {
   domains: LifeDomain[];
@@ -97,7 +98,7 @@ export const BrainScanModal: React.FC<BrainScanModalProps> = ({
       setError(null);
 
       try {
-        const res = await fetch('/api/brain/scan', {
+        const res = await apiFetch('/api/brain/scan', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
