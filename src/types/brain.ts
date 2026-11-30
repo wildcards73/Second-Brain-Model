@@ -27,6 +27,7 @@ export interface LifeDomain {
   parentDomainId?: string;
   isSubDomain?: boolean;
   scanLocked?: boolean;
+  privateLocalOnly?: boolean;
 }
 
 export interface NodeSnapshot {
@@ -88,6 +89,7 @@ export interface BrainNode {
   isSubDomainHub?: boolean;
   organizedByScanAt?: string;
   organizedDomainId?: string;
+  privateLocalOnly?: boolean;
 }
 
 export interface ConnectedFolder {
@@ -663,4 +665,44 @@ export interface AutoTagScanResponse {
     canonicalTagCount: number;
   };
   usedProvider?: UsedAiProviderMeta;
+}
+
+export interface SecurityPolicy {
+  localOnlyTags: string[];
+  localOnlyDomainIds: string[];
+  localOnlyNodeIds: string[];
+  blockAllCloudAi: boolean;
+  redactSecretsBeforeCloud: boolean;
+  requireMasterPasswordForBackups: boolean;
+}
+
+export interface MfaStatusInfo {
+  enabled: boolean;
+  method: 'none' | 'totp' | 'webauthn';
+  totpEnrolled: boolean;
+  recoveryCodesRemaining: number;
+  readyForFutureEnrollment: boolean;
+  supportedFutureMethods: Array<'totp' | 'webauthn'>;
+}
+
+export interface SecurityAuditEvent {
+  id: string;
+  event_type: string;
+  severity: 'info' | 'warn' | 'critical';
+  summary: string;
+  details: string | null;
+  created_at: string;
+}
+
+export interface SecurityStatusInfo {
+  configured: boolean;
+  locked: boolean;
+  envOverrideActive: boolean;
+  encryptedAtRest: boolean;
+  idleTimeoutMinutes: number;
+  remainingIdleSeconds: number | null;
+  failedAttempts: number;
+  lockoutRemainingSeconds: number;
+  policy: SecurityPolicy;
+  mfa: MfaStatusInfo;
 }

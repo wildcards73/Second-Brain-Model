@@ -20,6 +20,7 @@ import {
   type ManagedKeyProviderId,
   type ProviderKeyStatusMap,
 } from './ApiKeyManagerModal';
+import { apiFetch } from '../utils/securityClient';
 import {
   ActiveObjective,
   AiProvider,
@@ -155,7 +156,7 @@ export const AiRouterView: React.FC<AiRouterViewProps> = ({
 
   const loadKeyStatuses = useCallback(async () => {
     try {
-      const res = await fetch('/api/providers/keys');
+      const res = await apiFetch('/api/providers/keys');
       if (!res.ok) return;
       const data = (await res.json()) as { keys?: ProviderKeyStatusMap };
       if (data.keys) {

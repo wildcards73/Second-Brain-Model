@@ -38,6 +38,7 @@ import type {
   TroubleshootRevisionItem,
   TroubleshootRuntimeState,
 } from '../types/brain';
+import { apiFetch } from '../utils/securityClient';
 import type { SelectedBackendTarget } from '../utils/aiProviderSync';
 
 export type LiveChatWidgetMode = 'chat' | 'preview-changes' | 'troubleshoot';
@@ -166,7 +167,7 @@ export const LiveAiChatWidget: React.FC<LiveAiChatWidgetProps> = ({
 
   const loadProviders = useCallback(async () => {
     try {
-      const res = await fetch('/api/providers/status');
+      const res = await apiFetch('/api/providers/status');
       if (!res.ok) return;
       const data = (await res.json()) as { providers?: ProviderStatusItem[] };
       if (data.providers) setProviders(data.providers);
@@ -178,8 +179,8 @@ export const LiveAiChatWidget: React.FC<LiveAiChatWidgetProps> = ({
   const loadTroubleshootContext = useCallback(async () => {
     try {
       const [filesRes, propRes] = await Promise.all([
-        fetch('/api/troubleshoot/files'),
-        fetch('/api/troubleshoot/proposals'),
+        apiFetch('/api/troubleshoot/files'),
+        apiFetch('/api/troubleshoot/proposals'),
       ]);
       if (filesRes.ok) {
         const filesJson = (await filesRes.json()) as {
@@ -333,7 +334,7 @@ export const LiveAiChatWidget: React.FC<LiveAiChatWidgetProps> = ({
     if (rescanningLocal) return;
     setRescanningLocal(true);
     try {
-      const res = await fetch('/api/providers/rescan-local', {
+      const res = await apiFetch('/api/providers/rescan-local', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({}),
@@ -361,7 +362,7 @@ export const LiveAiChatWidget: React.FC<LiveAiChatWidgetProps> = ({
     }
     setLoadingSourcePath(proposal.filePath);
     try {
-      const res = await fetch(
+      const res = await apiFetch(
         `/api/troubleshoot/file?path=${encodeURIComponent(proposal.filePath)}`
       );
       if (res.ok) {
@@ -403,7 +404,7 @@ export const LiveAiChatWidget: React.FC<LiveAiChatWidgetProps> = ({
 
     try {
       if (mode === 'chat') {
-        const res = await fetch('/api/chat/send', {
+        const res = await apiFetch('/api/chat/send', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -467,7 +468,7 @@ export const LiveAiChatWidget: React.FC<LiveAiChatWidgetProps> = ({
         ]);
         setDraft('');
       } else {
-        const res = await fetch('/api/troubleshoot/chat', {
+        const res = await apiFetch('/api/troubleshoot/chat', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -572,7 +573,7 @@ export const LiveAiChatWidget: React.FC<LiveAiChatWidgetProps> = ({
     try {
       const isFrontend =
         proposal.filePath.startsWith('src/') || proposal.filePath === 'index.html';
-      const res = await fetch('/api/troubleshoot/apply', {
+      const res = await apiFetch('/api/troubleshoot/apply', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -624,7 +625,7 @@ export const LiveAiChatWidget: React.FC<LiveAiChatWidgetProps> = ({
   const handleRejectProposal = async (proposalId: string) => {
     setErrorBanner(null);
     try {
-      const res = await fetch('/api/troubleshoot/reject', {
+      const res = await apiFetch('/api/troubleshoot/reject', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ proposalId }),
@@ -646,7 +647,7 @@ export const LiveAiChatWidget: React.FC<LiveAiChatWidgetProps> = ({
     setRevertingId(revisionId);
     setErrorBanner(null);
     try {
-      const res = await fetch('/api/troubleshoot/revert', {
+      const res = await apiFetch('/api/troubleshoot/revert', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ revisionId }),
@@ -677,7 +678,7 @@ export const LiveAiChatWidget: React.FC<LiveAiChatWidgetProps> = ({
     setErrorBanner(null);
     setVerifyMessage(null);
     try {
-      const res = await fetch('/api/troubleshoot/verify', {
+      const res = await apiFetch('/api/troubleshoot/verify', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ runBuild }),
@@ -709,7 +710,7 @@ export const LiveAiChatWidget: React.FC<LiveAiChatWidgetProps> = ({
       .reverse()
       .find((m) => m.role === 'user');
     try {
-      const res = await fetch('/api/chat/save-note', {
+      const res = await apiFetch('/api/chat/save-note', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({

@@ -27,6 +27,7 @@ import type {
   VaultSearchHit,
   VaultStatusInfo,
 } from '../types/brain';
+import { apiFetch } from '../utils/securityClient';
 
 interface BrowseDirectoriesPayload {
   currentDir: string;
@@ -90,7 +91,7 @@ export const VaultSearchView: React.FC<VaultSearchViewProps> = ({
 
   const fetchVaultStatus = useCallback(async () => {
     try {
-      const res = await fetch('/api/vault/status');
+      const res = await apiFetch('/api/vault/status');
       if (!res.ok) return;
       const data = (await res.json()) as {
         status: VaultStatusInfo;
@@ -108,7 +109,7 @@ export const VaultSearchView: React.FC<VaultSearchViewProps> = ({
 
   const runSearch = useCallback(async (q: string) => {
     try {
-      const res = await fetch(`/api/vault/search?q=${encodeURIComponent(q)}`);
+      const res = await apiFetch(`/api/vault/search?q=${encodeURIComponent(q)}`);
       if (!res.ok) return;
       const data = (await res.json()) as { results: VaultSearchHit[] };
       setResults(data.results);
@@ -122,7 +123,7 @@ export const VaultSearchView: React.FC<VaultSearchViewProps> = ({
     setConflictPath(null);
     setMatchedHeadingBanner(headingHint || null);
     try {
-      const res = await fetch(`/api/vault/note?path=${encodeURIComponent(relativePath)}`);
+      const res = await apiFetch(`/api/vault/note?path=${encodeURIComponent(relativePath)}`);
       const data = await res.json();
       if (!res.ok) {
         setErrorMsg(data.error || 'Failed to read note.');
@@ -157,7 +158,7 @@ export const VaultSearchView: React.FC<VaultSearchViewProps> = ({
       setErrorMsg(null);
       setNotice(null);
       try {
-        const res = await fetch('/api/vault/open', {
+        const res = await apiFetch('/api/vault/open', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ vaultPath: cleanPath, mode }),
@@ -190,7 +191,7 @@ export const VaultSearchView: React.FC<VaultSearchViewProps> = ({
     setBrowserError(null);
     try {
       const qs = dir ? `?dir=${encodeURIComponent(dir)}` : '';
-      const res = await fetch(`/api/vault/browse-dirs${qs}`);
+      const res = await apiFetch(`/api/vault/browse-dirs${qs}`);
       const data = await res.json();
       if (!res.ok) {
         setBrowserError(data.error || 'Failed to browse folders.');
@@ -210,7 +211,7 @@ export const VaultSearchView: React.FC<VaultSearchViewProps> = ({
     setBrowserLoading(true);
     setBrowserError(null);
     try {
-      const res = await fetch('/api/vault/create-dir', {
+      const res = await apiFetch('/api/vault/create-dir', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -243,7 +244,7 @@ export const VaultSearchView: React.FC<VaultSearchViewProps> = ({
     try {
       const initialDir =
         status && !status.isSampleVault ? status.vaultPath : undefined;
-      const res = await fetch('/api/vault/pick-folder', {
+      const res = await apiFetch('/api/vault/pick-folder', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ mode, initialDir }),
@@ -281,7 +282,7 @@ export const VaultSearchView: React.FC<VaultSearchViewProps> = ({
     setBusy(true);
     setErrorMsg(null);
     try {
-      await fetch('/api/vault/sample', { method: 'POST' });
+      await apiFetch('/api/vault/sample', { method: 'POST' });
       setNotice('Loaded fictional sample vault (no real user data touched).');
       await fetchVaultStatus();
       await runSearch('');
@@ -295,7 +296,7 @@ export const VaultSearchView: React.FC<VaultSearchViewProps> = ({
     setBusy(true);
     setErrorMsg(null);
     try {
-      const res = await fetch(`/api/vault/${kind}-index`, { method: 'POST' });
+      const res = await apiFetch(`/api/vault/${kind}-index`, { method: 'POST' });
       const data = await res.json();
       const s = data.summary;
       setNotice(
@@ -317,7 +318,7 @@ export const VaultSearchView: React.FC<VaultSearchViewProps> = ({
     setErrorMsg(null);
     setConflictPath(null);
     try {
-      const res = await fetch('/api/vault/note', {
+      const res = await apiFetch('/api/vault/note', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -356,7 +357,7 @@ export const VaultSearchView: React.FC<VaultSearchViewProps> = ({
   };
 
   const handleToggleAutoCreate = async (checked: boolean) => {
-    await fetch('/api/vault/config', {
+    await apiFetch('/api/vault/config', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ autoCreateFolders: checked }),
@@ -367,7 +368,7 @@ export const VaultSearchView: React.FC<VaultSearchViewProps> = ({
   const handleAddRule = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newRulePattern.trim() || !newRuleFolder.trim()) return;
-    await fetch('/api/vault/rules', {
+    await apiFetch('/api/vault/rules', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -382,7 +383,7 @@ export const VaultSearchView: React.FC<VaultSearchViewProps> = ({
   };
 
   const handleDeleteRule = async (id: string) => {
-    await fetch(`/api/vault/rules/${encodeURIComponent(id)}`, { method: 'DELETE' });
+    await apiFetch(`/api/vault/rules/${encodeURIComponent(id)}`, { method: 'DELETE' });
     await fetchVaultStatus();
   };
 

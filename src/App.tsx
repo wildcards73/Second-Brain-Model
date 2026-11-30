@@ -1,11 +1,13 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import {
+  AlertCircle,
   Brain,
   Eraser,
   FlaskConical,
   Maximize2,
   Minimize2,
   RotateCcw,
+  X,
 } from 'lucide-react';
 import {
   createBlankBrainState,
@@ -31,11 +33,20 @@ import {
   MapViewMode,
   NodeSnapshot,
   ProviderStatusItem,
+  SecurityStatusInfo,
   UserProfile,
   VaultDocSummary,
   VaultStatusInfo,
   WorkspaceMode,
 } from './types/brain';
+import { SecurityLockScreen } from './components/SecurityLockScreen';
+import { SecurityModal } from './components/SecurityModal';
+import {
+  apiFetch,
+  clearAllBrowserSecrets,
+  installAuthenticatedFetch,
+  purgePlaintextWorkspaceStorage,
+} from './utils/securityClient';
 import { TopHeader } from './components/TopHeader';
 import { LeftSidebar } from './components/LeftSidebar';
 import { KnowledgeMapCanvas } from './components/KnowledgeMapCanvas';
@@ -84,6 +95,10 @@ import {
   generateUniqueDomainId,
   slugifyDomainName,
 } from './utils/domainSuggestion';
+import {
+  parseClientIngestionError,
+  type ParsedIngestionError,
+} from './utils/ingestionErrorParser';
 
 const LEGACY_STORAGE_KEY = 'second-brain-os-v1';
 const WORKSPACE_MODE_KEY = 'second-brain-os-workspace-mode-v1';
@@ -177,6 +192,14 @@ export default function App() {
   const [sampleBannerDismissed, setSampleBannerDismissed] = useState(false);
   const [liveChatOpen, setLiveChatOpen] = useState(false);
   const [liveChatMode, setLiveChatMode] = useState<LiveChatWidgetMode>('chat');
+  const [ingestionErrorToast, setIngestionErrorToast] =
+    useState<ParsedIngestionError | null>(null);
+  const [securityReady, setSecurityReady] = useState(false);
+  const [securityStatus, setSecurityStatus] = useState<SecurityStatusInfo | null>(null);
+  const [lockReason, setLockReason] = useState<'manual' | 'idle-timeout' | 'startup' | null>(null);
+  const [securityModalOpen, setSecurityModalOpen] = useState(false);
+  const securityConfiguredRef = useRef(false);
+  securityConfiguredRef.current = Boolean(securityStatus?.configured);
 
   const applyProviderStatusPayload = useCallback(
     (data: {
@@ -213,7 +236,7 @@ export default function App() {
 
   const loadBackendProviders = useCallback(async () => {
     try {
-      const res = await fetch('/api/providers/status');
+      const res = await apiFetch('/api/providers/status');
       if (!res.ok) return;
       const data = (await res.json()) as {
         providers: ProviderStatusItem[];
@@ -228,7 +251,7 @@ export default function App() {
 
   const rescanLocalModels = useCallback(async () => {
     try {
-      const res = await fetch('/api/providers/rescan-local', {
+      const res = await apiFetch('/api/providers/rescan-local', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({}),
@@ -245,13 +268,96 @@ export default function App() {
     }
   }, [applyProviderStatusPayload]);
 
+  const isVaultLocked = Boolean(securityStatus?.configured && securityStatus?.locked);
+
   useEffect(() => {
+    installAuthenticatedFetch(() => {
+      clearAllBrowserSecrets();
+      purgePlaintextWorkspaceStorage();
+      serverSnapshots.current = {};
+      initialVaultSyncedRef.current = false;
+      setWorkspaceRestored(false);
+      setBrain(createBlankBrainState());
+      setSelectedNodeId(null);
+      setActiveModal(null);
+      setSecurityModalOpen(false);
+      setLiveChatOpen(false);
+      setLockReason('idle-timeout');
+      setSecurityStatus((prev) => (prev ? { ...prev, locked: true } : prev));
+    });
+
+    let cancelled = false;
+    const probeSecurity = async () => {
+      try {
+        const res = await apiFetch('/api/security/status');
+        if (res.ok) {
+          const st = (await res.json()) as SecurityStatusInfo;
+          if (cancelled) return;
+          setSecurityStatus(st);
+          if (st.configured) {
+            purgePlaintextWorkspaceStorage();
+            if (st.locked) {
+              setLockReason('startup');
+              setBrain(createBlankBrainState());
+            }
+          }
+        }
+      } catch {
+        // Offline/startup fallback
+      } finally {
+        if (!cancelled) setSecurityReady(true);
+      }
+    };
+    void probeSecurity();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!securityReady || !securityStatus?.configured || securityStatus.locked) return;
+    if (securityStatus.idleTimeoutMinutes <= 0) return;
+    const timer = window.setInterval(() => {
+      void (async () => {
+        try {
+          const res = await apiFetch('/api/security/status');
+          if (!res.ok) return;
+          const next = (await res.json()) as SecurityStatusInfo;
+          setSecurityStatus(next);
+          if (next.locked) {
+            clearAllBrowserSecrets();
+            purgePlaintextWorkspaceStorage();
+            serverSnapshots.current = {};
+            initialVaultSyncedRef.current = false;
+            setWorkspaceRestored(false);
+            setBrain(createBlankBrainState());
+            setSelectedNodeId(null);
+            setActiveModal(null);
+            setSecurityModalOpen(false);
+            setLiveChatOpen(false);
+            setLockReason('idle-timeout');
+          }
+        } catch {
+          // ignore transient poll failure
+        }
+      })();
+    }, 30_000);
+    return () => window.clearInterval(timer);
+  }, [
+    securityReady,
+    securityStatus?.configured,
+    securityStatus?.locked,
+    securityStatus?.idleTimeoutMinutes,
+  ]);
+
+  useEffect(() => {
+    if (!securityReady || isVaultLocked) return;
     void loadBackendProviders();
-  }, [loadBackendProviders]);
+  }, [loadBackendProviders, securityReady, isVaultLocked]);
 
   const syncVaultToMap = useCallback(async () => {
     try {
-      const res = await fetch('/api/vault/status');
+      const res = await apiFetch('/api/vault/status');
       if (!res.ok) return;
       const data = (await res.json()) as {
         status: VaultStatusInfo;
@@ -327,10 +433,11 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    if (!securityReady || isVaultLocked || workspaceRestored) return;
     let cancelled = false;
     const restore = async () => {
       try {
-        const response = await fetch('/api/brain/workspaces');
+        const response = await apiFetch('/api/brain/workspaces');
         if (!response.ok) throw new Error('Unable to load saved workspaces');
         const snapshots = await response.json() as Partial<Record<WorkspaceMode, BrainState | null>>;
         for (const mode of ['my-brain', 'simulation'] as const) {
@@ -342,11 +449,13 @@ export default function App() {
         if (cancelled) return;
         const mode = loadInitialWorkspaceMode();
         let localExists = false;
-        try {
-          const raw = localStorage.getItem(getStorageKeyForMode(mode));
-          const saved = raw ? JSON.parse(raw) : null;
-          localExists = Boolean(saved && Array.isArray(saved.nodes) && saved.profile);
-        } catch { /* use server copy */ }
+        if (!securityConfiguredRef.current) {
+          try {
+            const raw = localStorage.getItem(getStorageKeyForMode(mode));
+            const saved = raw ? JSON.parse(raw) : null;
+            localExists = Boolean(saved && Array.isArray(saved.nodes) && saved.profile);
+          } catch { /* use server copy */ }
+        }
         if (!localExists && serverSnapshots.current[mode]) setBrain(serverSnapshots.current[mode]!);
         setWorkspaceRestored(true);
       } catch {
@@ -355,7 +464,7 @@ export default function App() {
     };
     void restore();
     return () => { cancelled = true; };
-  }, []);
+  }, [securityReady, isVaultLocked, workspaceRestored]);
 
   useEffect(() => {
     if (initialVaultSyncedRef.current) return;
@@ -363,7 +472,7 @@ export default function App() {
     initialVaultSyncedRef.current = true;
     const initWorkspaceVault = async () => {
       try {
-        await fetch(workspaceMode === 'simulation' ? '/api/vault/sample' : '/api/vault/blank', {
+        await apiFetch(workspaceMode === 'simulation' ? '/api/vault/sample' : '/api/vault/blank', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ reset: false }),
@@ -392,9 +501,13 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    if (!workspaceRestored) return;
+    if (!workspaceRestored || isVaultLocked) return;
     try {
-      localStorage.setItem(getStorageKeyForMode(workspaceMode), JSON.stringify(brain));
+      if (securityConfiguredRef.current) {
+        purgePlaintextWorkspaceStorage();
+      } else {
+        localStorage.setItem(getStorageKeyForMode(workspaceMode), JSON.stringify(brain));
+      }
       localStorage.setItem(WORKSPACE_MODE_KEY, workspaceMode);
     } catch {
       // The server copy is still saved when browser storage is unavailable.
@@ -403,14 +516,14 @@ export default function App() {
     const snapshot = brain;
     const mode = workspaceMode;
     saveQueue.current = saveQueue.current.catch(() => {}).then(async () => {
-        const response = await fetch(`/api/brain/workspaces/${mode}`, {
+        const response = await apiFetch(`/api/brain/workspaces/${mode}`, {
           method: 'PUT', headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ state: snapshot }),
         });
         if (!response.ok) throw new Error('Save failed');
         setSaveError(null);
     }).catch(() => setSaveError('Could not save the brain to the local server. Check the server connection.'));
-  }, [brain, workspaceMode, workspaceRestored]);
+  }, [brain, workspaceMode, workspaceRestored, isVaultLocked]);
 
   const handleSwitchWorkspaceMode = useCallback(
     async (nextMode: WorkspaceMode) => {
@@ -419,14 +532,20 @@ export default function App() {
       setConfirmingBlankStart(false);
 
       try {
-        localStorage.setItem(getStorageKeyForMode(workspaceMode), JSON.stringify(brain));
+        if (securityConfiguredRef.current) {
+          purgePlaintextWorkspaceStorage();
+        } else {
+          localStorage.setItem(getStorageKeyForMode(workspaceMode), JSON.stringify(brain));
+        }
         localStorage.setItem(WORKSPACE_MODE_KEY, nextMode);
       } catch {
         // ignore
       }
 
       let hasLocalTarget = false;
-      try { hasLocalTarget = Boolean(localStorage.getItem(getStorageKeyForMode(nextMode))); } catch { /* use server copy */ }
+      if (!securityConfiguredRef.current) {
+        try { hasLocalTarget = Boolean(localStorage.getItem(getStorageKeyForMode(nextMode))); } catch { /* use server copy */ }
+      }
       const loadedTarget = hasLocalTarget ? loadBrainForMode(nextMode) : (serverSnapshots.current[nextMode] ?? loadBrainForMode(nextMode));
       const nextState: BrainState = {
         ...loadedTarget,
@@ -445,7 +564,7 @@ export default function App() {
       setOpenVaultPath(null);
 
       try {
-        await fetch(nextMode === 'simulation' ? '/api/vault/sample' : '/api/vault/blank', {
+        await apiFetch(nextMode === 'simulation' ? '/api/vault/sample' : '/api/vault/blank', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ reset: false }),
@@ -478,7 +597,7 @@ export default function App() {
       setIsSwitchingWorkspace(true);
 
       // Save simulation edits before switching away if currently in Simulation
-      if (workspaceMode === 'simulation') {
+      if (workspaceMode === 'simulation' && !securityConfiguredRef.current) {
         try {
           localStorage.setItem(SIMULATION_STORAGE_KEY, JSON.stringify(brain));
         } catch {
@@ -495,7 +614,11 @@ export default function App() {
       });
 
       try {
-        localStorage.setItem(MY_BRAIN_STORAGE_KEY, JSON.stringify(blank));
+        if (securityConfiguredRef.current) {
+          purgePlaintextWorkspaceStorage();
+        } else {
+          localStorage.setItem(MY_BRAIN_STORAGE_KEY, JSON.stringify(blank));
+        }
         localStorage.setItem(WORKSPACE_MODE_KEY, 'my-brain');
       } catch {
         // ignore
@@ -509,7 +632,7 @@ export default function App() {
       setCenterTab('knowledge-map');
 
       try {
-        await fetch('/api/vault/blank', {
+        await apiFetch('/api/vault/blank', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ reset: true }),
@@ -536,7 +659,11 @@ export default function App() {
     };
 
     try {
-      localStorage.setItem(SIMULATION_STORAGE_KEY, JSON.stringify(freshSim));
+      if (securityConfiguredRef.current) {
+        purgePlaintextWorkspaceStorage();
+      } else {
+        localStorage.setItem(SIMULATION_STORAGE_KEY, JSON.stringify(freshSim));
+      }
       localStorage.setItem(WORKSPACE_MODE_KEY, 'simulation');
     } catch {
       // ignore
@@ -549,7 +676,7 @@ export default function App() {
     setOpenVaultPath(null);
 
     try {
-      await fetch('/api/vault/sample', {
+      await apiFetch('/api/vault/sample', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ reset: true }),
@@ -894,7 +1021,7 @@ export default function App() {
     });
     appendActivity('Updated Node', updated.title, 'Knowledge Graph', updated.id);
     if (updated.vaultRelativePath) {
-      void fetch('/api/vault/note', {
+      void apiFetch('/api/vault/note', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -1079,7 +1206,7 @@ export default function App() {
     const vaultSyncs: Promise<unknown>[] = [];
     if (updatedSource.vaultRelativePath && payload.mode === 'move' && stripResult.removed) {
       vaultSyncs.push(
-        fetch('/api/vault/note', {
+        apiFetch('/api/vault/note', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -1095,7 +1222,7 @@ export default function App() {
     }
     if (updatedTarget.vaultRelativePath) {
       vaultSyncs.push(
-        fetch('/api/vault/note', {
+        apiFetch('/api/vault/note', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -1285,7 +1412,7 @@ export default function App() {
     });
 
     if (currentSource?.vaultRelativePath && stripResult.removed) {
-      void fetch('/api/vault/note', {
+      void apiFetch('/api/vault/note', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -1611,16 +1738,45 @@ export default function App() {
     }
   };
 
+  const handleToggleDomainLocalOnlyPrivacy = (domainId: string) => {
+    const targetDom = latestDomainsRef.current.find((d) => d.id === domainId);
+    const nextPrivate = !targetDom?.privateLocalOnly;
+    latestDomainsRef.current = latestDomainsRef.current.map((d) =>
+      d.id === domainId ? { ...d, privateLocalOnly: nextPrivate } : d
+    );
+    setBrain((prev) => ({
+      ...prev,
+      domains: prev.domains.map((d) =>
+        d.id === domainId ? { ...d, privateLocalOnly: !d.privateLocalOnly } : d
+      ),
+    }));
+    if (targetDom) {
+      appendActivity(
+        nextPrivate ? 'Domain Local-Only Privacy Lock Enabled' : 'Domain Cloud AI Allowed',
+        `${targetDom.name} (${nextPrivate ? 'restricted to local AI only' : 'cloud AI permitted'})`,
+        'Security'
+      );
+    }
+  };
+
   const handleBatchCreateNodes = (items: IngestCommitItem[]) => {
-    if (items.length === 0) return;
-    const timestamp = Date.now();
-    let lastCreatedId: string | null = null;
+    if (!Array.isArray(items) || items.length === 0) {
+      setIngestionErrorToast({
+        title: 'File Ingestion Error',
+        message: 'No staged files were provided to ingest.',
+      });
+      return;
+    }
+    try {
+      setIngestionErrorToast(null);
+      const timestamp = Date.now();
+      let lastCreatedId: string | null = null;
 
-    setBrain((prev) => {
-      let currentNodes = [...prev.nodes];
-      const addedNodes: BrainNode[] = [];
+      setBrain((prev) => {
+        let currentNodes = [...prev.nodes];
+        const addedNodes: BrainNode[] = [];
 
-      const batchVocab = buildCanonicalTagVocabulary(currentNodes);
+        const batchVocab = buildCanonicalTagVocabulary(currentNodes);
 
       items.forEach((payload, index) => {
         const newId = `node-${timestamp}-${index}`;
@@ -1755,28 +1911,41 @@ export default function App() {
       };
     });
 
-    if (lastCreatedId) {
-      setCenterTab('knowledge-map');
-      setSelectedNodeId(lastCreatedId);
+      if (lastCreatedId) {
+        setCenterTab('knowledge-map');
+        setSelectedNodeId(lastCreatedId);
+      }
+    } catch (err: unknown) {
+      setIngestionErrorToast(
+        parseClientIngestionError(err, 'File Ingestion Failed')
+      );
     }
   };
 
   const handleCommitFolderNodes = (payload: FolderCommitPayload) => {
-    const { folder, items } = payload;
-    if (items.length === 0) return;
+    const { folder, items } = payload ?? {};
+    if (!folder?.id || !Array.isArray(items) || items.length === 0) {
+      setIngestionErrorToast({
+        title: 'Folder Ingestion Error',
+        message: 'No valid folder or selected files were provided to connect.',
+      });
+      return;
+    }
 
-    const timestamp = Date.now();
-    const fileIdToNodeId = new Map<string, string>();
-    items.forEach((item, index) => {
-      fileIdToNodeId.set(item.fileId, `node-${timestamp}-${index}`);
-    });
-    const firstCreatedId = fileIdToNodeId.get(items[0].fileId) ?? null;
+    try {
+      setIngestionErrorToast(null);
+      const timestamp = Date.now();
+      const fileIdToNodeId = new Map<string, string>();
+      items.forEach((item, index) => {
+        fileIdToNodeId.set(item.fileId, `node-${timestamp}-${index}`);
+      });
+      const firstCreatedId = fileIdToNodeId.get(items[0].fileId) ?? null;
 
-    setBrain((prev) => {
-      let currentNodes = [...prev.nodes];
-      const addedNodes: BrainNode[] = [];
+      setBrain((prev) => {
+        let currentNodes = [...prev.nodes];
+        const addedNodes: BrainNode[] = [];
 
-      const folderVocab = buildCanonicalTagVocabulary(currentNodes);
+        const folderVocab = buildCanonicalTagVocabulary(currentNodes);
 
       items.forEach((item, index) => {
         const newId = fileIdToNodeId.get(item.fileId)!;
@@ -1957,9 +2126,14 @@ export default function App() {
       };
     });
 
-    if (firstCreatedId) {
-      setCenterTab('knowledge-map');
-      setSelectedNodeId(firstCreatedId);
+      if (firstCreatedId) {
+        setCenterTab('knowledge-map');
+        setSelectedNodeId(firstCreatedId);
+      }
+    } catch (err: unknown) {
+      setIngestionErrorToast(
+        parseClientIngestionError(err, 'Folder Ingestion Failed')
+      );
     }
   };
 
@@ -2170,7 +2344,7 @@ export default function App() {
           )
         : brain.nodes;
 
-      const response = await fetch('/api/brain/query', {
+      const response = await apiFetch('/api/brain/query', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -2186,8 +2360,12 @@ export default function App() {
           providerId: explicitTarget.providerId,
           modelId: explicitTarget.modelId,
           customBaseUrl: explicitTarget.customBaseUrl,
+          domainScopeId: options?.domainScopeId,
           mission: brain.profile.missionTitle,
           contextNodes: scopedNodes.map((n) => ({
+            id: n.id,
+            domainId: n.domainId,
+            privateLocalOnly: Boolean(n.privateLocalOnly),
             title: n.title,
             domain: brain.domains.find((d) => d.id === n.domainId)?.name ?? n.domainId,
             summary: n.summary,
@@ -2282,7 +2460,7 @@ export default function App() {
     connectionMoves: BrainScanConnectionMove[] = [],
     autoLockCreatedSubDomains = false
   ) => {
-    const res = await fetch('/api/brain/scan/apply', {
+    const res = await apiFetch('/api/brain/scan/apply', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -2332,7 +2510,7 @@ export default function App() {
       linkUpdates.some((l) => Boolean(l.sourceVaultRelativePath || l.targetVaultRelativePath));
 
     if (hasVaultUpdates) {
-      const res = await fetch('/api/brain/auto-tag/apply', {
+      const res = await apiFetch('/api/brain/auto-tag/apply', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ tagUpdates, linkUpdates }),
@@ -2486,6 +2664,67 @@ export default function App() {
     setCenterTab('vault-search');
   };
 
+  const handleLockNow = useCallback(async () => {
+    setSecurityModalOpen(false);
+    setActiveModal(null);
+    setSelectedNodeId(null);
+    setLiveChatOpen(false);
+    try {
+      const res = await apiFetch('/api/security/lock', { method: 'POST' });
+      const data = (await res.json().catch(() => ({}))) as { status?: SecurityStatusInfo };
+      if (data.status) {
+        setSecurityStatus(data.status);
+      } else {
+        setSecurityStatus((prev) => (prev ? { ...prev, locked: true } : prev));
+      }
+    } catch {
+      setSecurityStatus((prev) => (prev ? { ...prev, locked: true } : prev));
+    }
+    clearAllBrowserSecrets();
+    purgePlaintextWorkspaceStorage();
+    serverSnapshots.current = {};
+    initialVaultSyncedRef.current = false;
+    setWorkspaceRestored(false);
+    setBrain(createBlankBrainState());
+    setLockReason('manual');
+  }, []);
+
+  const handleUnlocked = useCallback(
+    async ({ status }: { token?: string; status: SecurityStatusInfo }) => {
+      purgePlaintextWorkspaceStorage();
+      setSecurityStatus(status);
+      setLockReason(null);
+      initialVaultSyncedRef.current = false;
+      setWorkspaceRestored(false);
+    },
+    []
+  );
+
+  const handleSecurityStatusUpdated = useCallback(async (nextStatus: SecurityStatusInfo) => {
+    setSecurityStatus(nextStatus);
+    if (nextStatus.configured) {
+      purgePlaintextWorkspaceStorage();
+    }
+  }, []);
+
+  if (!securityReady) {
+    return (
+      <div className="min-h-screen bg-[#030812] text-slate-100 p-8">
+        Initializing Second Brain OS…
+      </div>
+    );
+  }
+
+  if (securityStatus?.configured && securityStatus.locked) {
+    return (
+      <SecurityLockScreen
+        status={securityStatus}
+        lockReason={lockReason}
+        onUnlocked={handleUnlocked}
+      />
+    );
+  }
+
   if (!workspaceRestored) {
     return <div className="min-h-screen bg-[#030812] text-slate-100 p-8">{saveError ?? 'Restoring your brain…'}</div>;
   }
@@ -2530,6 +2769,9 @@ export default function App() {
         onSelectProvider={handleSelectProvider}
         onOpenAiRouter={() => setCenterTab('ai-router')}
         onRescanLocalModels={rescanLocalModels}
+        securityStatus={securityStatus}
+        onOpenSecurity={() => setSecurityModalOpen(true)}
+        onLockNow={() => void handleLockNow()}
       />
 
       {/* Workspace Mode Tabs: My Brain (Blank-Startable) vs Simulation (Testing Sandbox) */}
@@ -2920,6 +3162,7 @@ export default function App() {
         }}
         onAddDomain={handleAddDomain}
         onToggleDomainScanLock={handleToggleDomainScanLock}
+        onToggleDomainLocalOnlyPrivacy={handleToggleDomainLocalOnlyPrivacy}
         onAddUpcomingItem={(time, title, domainId) => {
           setBrain((prev) => ({
             ...prev,
@@ -2937,7 +3180,57 @@ export default function App() {
           appendActivity('Scheduled Block', `${time} · ${title}`, 'Schedule');
         }}
         onRunAIQuery={handleRunAIQuery}
+        onReportIngestionError={(err) => setIngestionErrorToast(err)}
       />
+
+      {/* Global Folder / File Ingestion Error Toast */}
+      {ingestionErrorToast && (
+        <div
+          role="alert"
+          aria-live="assertive"
+          className="fixed bottom-4 right-4 z-[70] w-full max-w-md rounded-xl border border-rose-500/55 bg-[#120710]/95 shadow-2xl shadow-rose-950/50 px-4 py-3 text-xs text-rose-100 backdrop-blur-md space-y-1.5"
+        >
+          <div className="flex items-start justify-between gap-2">
+            <div className="flex items-start gap-2 min-w-0">
+              <AlertCircle className="w-4 h-4 text-rose-300 shrink-0 mt-0.5" />
+              <div className="min-w-0">
+                <div className="font-semibold text-rose-200 flex flex-wrap items-center gap-2">
+                  <span>{ingestionErrorToast.title}</span>
+                  {ingestionErrorToast.errorCode && (
+                    <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-rose-500/20 border border-rose-400/35 text-rose-200">
+                      {ingestionErrorToast.errorCode}
+                    </span>
+                  )}
+                </div>
+                <p className="text-rose-100/95 leading-relaxed mt-0.5 break-words">
+                  {ingestionErrorToast.message}
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setIngestionErrorToast(null)}
+              className="text-rose-300/80 hover:text-white shrink-0 cursor-pointer"
+              aria-label="Dismiss ingestion error toast"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+          {ingestionErrorToast.details && (
+            <div className="ml-6 font-mono text-[11px] text-rose-200/80 bg-[#1c0a14] border border-rose-500/25 rounded px-2 py-1 break-all">
+              {ingestionErrorToast.details}
+            </div>
+          )}
+          {ingestionErrorToast.troubleshootingSteps &&
+            ingestionErrorToast.troubleshootingSteps.length > 0 && (
+              <ul className="ml-6 list-disc pl-4 space-y-0.5 text-[11px] text-rose-100/85">
+                {ingestionErrorToast.troubleshootingSteps.slice(0, 3).map((step, i) => (
+                  <li key={i}>{step}</li>
+                ))}
+              </ul>
+            )}
+        </div>
+      )}
 
       {/* Global Live AI Chat & Approval-Gated Program Troubleshooter */}
       <LiveAiChatWidget
@@ -2953,6 +3246,18 @@ export default function App() {
         onChangeMode={(nextMode) => setLiveChatMode(nextMode)}
         onSelectBackendEngine={handleSelectBackendEngine}
         onVaultChanged={() => void syncVaultToMap()}
+      />
+
+      {/* Security, Master Password & Local-Only AI Privacy Locks Modal */}
+      <SecurityModal
+        isOpen={securityModalOpen}
+        onClose={() => setSecurityModalOpen(false)}
+        status={securityStatus}
+        domains={brain.domains}
+        nodes={brain.nodes}
+        onStatusUpdated={handleSecurityStatusUpdated}
+        onToggleDomainLocalOnlyPrivacy={handleToggleDomainLocalOnlyPrivacy}
+        onLockNow={handleLockNow}
       />
     </div>
   );

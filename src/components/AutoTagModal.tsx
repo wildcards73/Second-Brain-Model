@@ -17,6 +17,7 @@ import type {
   LifeDomain,
 } from '../types/brain';
 import type { SelectedBackendTarget } from '../utils/aiProviderSync';
+import { apiFetch } from '../utils/securityClient';
 import { normalizeTag } from '../utils/autoTagger';
 
 export interface AutoTagUpdateItem {
@@ -92,7 +93,7 @@ export const AutoTagModal: React.FC<AutoTagModalProps> = ({
       setError(null);
 
       try {
-        const res = await fetch('/api/brain/auto-tag', {
+        const res = await apiFetch('/api/brain/auto-tag', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({

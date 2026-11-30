@@ -25,6 +25,7 @@ import type {
   ViewerCommentItem,
 } from '../types/brain';
 import type { SelectedBackendTarget } from '../utils/aiProviderSync';
+import { apiFetch } from '../utils/securityClient';
 
 interface SourcesResearchViewProps {
   activeBackendTarget?: SelectedBackendTarget;
@@ -108,7 +109,7 @@ export const SourcesResearchView: React.FC<SourcesResearchViewProps> = ({
 
   const loadSources = useCallback(async () => {
     try {
-      const res = await fetch('/api/sources');
+      const res = await apiFetch('/api/sources');
       if (!res.ok) return;
       const data = (await res.json()) as { sources: SourceRecordItem[] };
       setSources(data.sources);
@@ -131,7 +132,7 @@ export const SourcesResearchView: React.FC<SourcesResearchViewProps> = ({
     let cancelled = false;
     const poll = async () => {
       try {
-        const res = await fetch(`/api/sources/web/crawl/${encodeURIComponent(activeJob.id)}`);
+        const res = await apiFetch(`/api/sources/web/crawl/${encodeURIComponent(activeJob.id)}`);
         if (!res.ok || cancelled) return;
         const data = (await res.json()) as {
           job: CrawlJobItem;
@@ -216,7 +217,7 @@ export const SourcesResearchView: React.FC<SourcesResearchViewProps> = ({
       return;
     }
     try {
-      const res = await fetch('/api/sources/web/check-existing', {
+      const res = await apiFetch('/api/sources/web/check-existing', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ url: urlVal.trim() }),
@@ -247,7 +248,7 @@ export const SourcesResearchView: React.FC<SourcesResearchViewProps> = ({
     setShowSkippedDetails(false);
 
     try {
-      const res = await fetch('/api/sources/web/crawl', {
+      const res = await apiFetch('/api/sources/web/crawl', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -293,7 +294,7 @@ export const SourcesResearchView: React.FC<SourcesResearchViewProps> = ({
 
   const handleCancelCrawl = async () => {
     if (!activeJob) return;
-    const res = await fetch(`/api/sources/web/crawl/${encodeURIComponent(activeJob.id)}/cancel`, {
+    const res = await apiFetch(`/api/sources/web/crawl/${encodeURIComponent(activeJob.id)}/cancel`, {
       method: 'POST',
     });
     const data = await res.json();
@@ -312,7 +313,7 @@ export const SourcesResearchView: React.FC<SourcesResearchViewProps> = ({
     setCloudSynthPreview(null);
 
     try {
-      const res = await fetch('/api/sources/synthesize-notes', {
+      const res = await apiFetch('/api/sources/synthesize-notes', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -362,7 +363,7 @@ export const SourcesResearchView: React.FC<SourcesResearchViewProps> = ({
     setErrorMsg(null);
     setNotice(null);
     try {
-      const res = await fetch('/api/sources/youtube', {
+      const res = await apiFetch('/api/sources/youtube', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -408,7 +409,7 @@ export const SourcesResearchView: React.FC<SourcesResearchViewProps> = ({
     setBusySourceAction(true);
     setErrorMsg(null);
     try {
-      const res = await fetch(`/api/sources/${encodeURIComponent(sourceId)}/check-updates`, {
+      const res = await apiFetch(`/api/sources/${encodeURIComponent(sourceId)}/check-updates`, {
         method: 'POST',
       });
       const data = await res.json();
@@ -427,7 +428,7 @@ export const SourcesResearchView: React.FC<SourcesResearchViewProps> = ({
   const handleResolveDiff = async (sourceId: string, decision: 'accept' | 'dismiss') => {
     setBusySourceAction(true);
     try {
-      const res = await fetch(`/api/sources/${encodeURIComponent(sourceId)}/resolve-diff`, {
+      const res = await apiFetch(`/api/sources/${encodeURIComponent(sourceId)}/resolve-diff`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ decision }),
@@ -448,7 +449,7 @@ export const SourcesResearchView: React.FC<SourcesResearchViewProps> = ({
 
   const handleSaveCardAnnotation = async (sourceId: string, cardId: string) => {
     const text = annotationDrafts[cardId] ?? '';
-    const res = await fetch(
+    const res = await apiFetch(
       `/api/sources/${encodeURIComponent(sourceId)}/cards/${encodeURIComponent(cardId)}`,
       {
         method: 'PATCH',
@@ -465,7 +466,7 @@ export const SourcesResearchView: React.FC<SourcesResearchViewProps> = ({
   const handleGenerateCardsLater = async (sourceId: string) => {
     setBusySourceAction(true);
     try {
-      const res = await fetch(`/api/sources/${encodeURIComponent(sourceId)}/generate-cards`, {
+      const res = await apiFetch(`/api/sources/${encodeURIComponent(sourceId)}/generate-cards`, {
         method: 'POST',
       });
       if (res.ok) {
@@ -481,7 +482,7 @@ export const SourcesResearchView: React.FC<SourcesResearchViewProps> = ({
     if (!selectedSource || !revisedTranscriptDraft.trim()) return;
     setBusySourceAction(true);
     try {
-      const res = await fetch(
+      const res = await apiFetch(
         `/api/sources/youtube/${encodeURIComponent(selectedSource.id)}/revise-transcript`,
         {
           method: 'POST',
@@ -506,7 +507,7 @@ export const SourcesResearchView: React.FC<SourcesResearchViewProps> = ({
     if (!selectedSource) return;
     setBusySourceAction(true);
     try {
-      const res = await fetch(
+      const res = await apiFetch(
         `/api/sources/youtube/${encodeURIComponent(selectedSource.id)}/accept-transcript`,
         { method: 'POST' }
       );

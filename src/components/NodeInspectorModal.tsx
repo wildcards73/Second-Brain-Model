@@ -42,6 +42,7 @@ import {
   normalizeTag,
 } from '../utils/autoTagger';
 import type { SelectedBackendTarget } from '../utils/aiProviderSync';
+import { apiFetch } from '../utils/securityClient';
 import { NodeRelationshipMap } from './NodeRelationshipMap';
 import {
   getConvertedMimeType,
@@ -161,6 +162,7 @@ export const NodeInspectorModal: React.FC<NodeInspectorModalProps> = ({
   const [content, setContent] = useState('');
   const [tagsText, setTagsText] = useState('');
   const [customColor, setCustomColor] = useState<string>('');
+  const [privateLocalOnly, setPrivateLocalOnly] = useState(false);
   const [linkSearch, setLinkSearch] = useState('');
   const [suggestingLinks, setSuggestingLinks] = useState(false);
   const [suggestions, setSuggestions] = useState<ConnectionSuggestion[]>([]);
@@ -223,6 +225,7 @@ export const NodeInspectorModal: React.FC<NodeInspectorModalProps> = ({
       setContent(node.content);
       setTagsText(joinedTags);
       setCustomColor(node.customColor ?? '');
+      setPrivateLocalOnly(Boolean(node.privateLocalOnly));
       setLinkSearch('');
       setSuggestions([]);
       setSuggestedNewNodes([]);
@@ -260,6 +263,7 @@ export const NodeInspectorModal: React.FC<NodeInspectorModalProps> = ({
       if (prev.customColor !== (node.customColor ?? '')) {
         setCustomColor(node.customColor ?? '');
       }
+      setPrivateLocalOnly(Boolean(node.privateLocalOnly));
     }
 
     prevNodeRef.current = {
@@ -279,6 +283,7 @@ export const NodeInspectorModal: React.FC<NodeInspectorModalProps> = ({
     node?.title,
     node?.domainId,
     node?.customColor,
+    node?.privateLocalOnly,
   ]);
 
   const parsedCurrentTags = tagsText.split(',').map((t) => t.trim()).filter(Boolean);
@@ -333,14 +338,18 @@ export const NodeInspectorModal: React.FC<NodeInspectorModalProps> = ({
     setShiftFeedbackMap({});
 
     try {
-      const response = await fetch('/api/brain/suggest-connections', {
+      const response = await apiFetch('/api/brain/suggest-connections', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           providerId: activeBackendTarget?.providerId,
           modelId: activeBackendTarget?.modelId,
           customBaseUrl: activeBackendTarget?.customBaseUrl,
-          domains: domains.map((d) => ({ id: d.id, name: d.name })),
+          domains: domains.map((d) => ({
+            id: d.id,
+            name: d.name,
+            privateLocalOnly: Boolean(d.privateLocalOnly),
+          })),
           currentNode: {
             id: node.id,
             title: title.trim() || node.title,
@@ -348,6 +357,7 @@ export const NodeInspectorModal: React.FC<NodeInspectorModalProps> = ({
             domainName: domains.find((d) => d.id === domainId)?.name ?? domainId,
             summary: summary.trim(),
             content: content.trim(),
+            privateLocalOnly,
             tags: tagsText
               .split(',')
               .map((t) => t.trim())
@@ -473,13 +483,16 @@ export const NodeInspectorModal: React.FC<NodeInspectorModalProps> = ({
     setExecSummaryProvider(null);
 
     try {
-      const response = await fetch('/api/brain/executive-summary', {
+      const response = await apiFetch('/api/brain/executive-summary', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           providerId: activeBackendTarget?.providerId,
           modelId: activeBackendTarget?.modelId,
           customBaseUrl: activeBackendTarget?.customBaseUrl,
+          nodeId: node.id,
+          domainId,
+          privateLocalOnly,
           title: title.trim() || node.title,
           domainName: domains.find((d) => d.id === domainId)?.name ?? domainId,
           summary: summary.trim(),
@@ -569,7 +582,7 @@ export const NodeInspectorModal: React.FC<NodeInspectorModalProps> = ({
     setHasSearchedTags(false);
 
     try {
-      const response = await fetch('/api/brain/suggest-tags', {
+      const response = await apiFetch('/api/brain/suggest-tags', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -578,13 +591,18 @@ export const NodeInspectorModal: React.FC<NodeInspectorModalProps> = ({
           customBaseUrl: activeBackendTarget?.customBaseUrl,
           nodeId: node?.id,
           domainId,
+          privateLocalOnly,
           links: node?.links ?? [],
           title: title.trim() || node?.title,
           domainName: domains.find((d) => d.id === domainId)?.name ?? domainId,
           summary: summary.trim(),
           content: content.trim(),
           existingTags: parsedCurrentTags,
-          domains: domains.map((d) => ({ id: d.id, name: d.name })),
+          domains: domains.map((d) => ({
+            id: d.id,
+            name: d.name,
+            privateLocalOnly: Boolean(d.privateLocalOnly),
+          })),
           candidateNodes: allNodes
             .filter((n) => n.kind !== 'core' && n.kind !== 'hub')
             .slice(0, 80)
@@ -699,7 +717,7 @@ export const NodeInspectorModal: React.FC<NodeInspectorModalProps> = ({
         liveFile,
         node.sourcePath || liveFile.name
       );
-      const response = await fetch('/api/brain/analyze-connected-file', {
+      const response = await apiFetch('/api/brain/analyze-connected-file', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -716,6 +734,9 @@ export const NodeInspectorModal: React.FC<NodeInspectorModalProps> = ({
             data: payload.data,
           },
           nodeContext: {
+            id: node.id,
+            domainId,
+            privateLocalOnly,
             title: title.trim() || node.title,
             domainName: domains.find((d) => d.id === domainId)?.name ?? domainId,
             summary: summary.trim(),
@@ -839,6 +860,7 @@ export const NodeInspectorModal: React.FC<NodeInspectorModalProps> = ({
       content: content.trim(),
       tags: nextTags,
       customColor: customColor || undefined,
+      privateLocalOnly,
       analysisReady: isConnectedRef ? nextReady : node.analysisReady,
       updatedAt: 'Just now',
     });
@@ -1159,6 +1181,25 @@ export const NodeInspectorModal: React.FC<NodeInspectorModalProps> = ({
               </label>
             </div>
           </div>
+
+          {/* Local-Only AI Privacy Lock */}
+          <label className="flex items-start gap-2.5 rounded-lg border border-cyan-500/25 bg-[#061327]/70 px-3 py-2.5 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={privateLocalOnly}
+              onChange={(e) => setPrivateLocalOnly(e.target.checked)}
+              className="mt-0.5 accent-emerald-400"
+            />
+            <div className="min-w-0">
+              <div className="text-[11px] font-semibold text-white flex items-center gap-1.5">
+                <ShieldCheck className="w-3.5 h-3.5 text-emerald-300 shrink-0" />
+                <span>Local-Only AI Privacy Lock</span>
+              </div>
+              <div className="text-[10px] text-slate-400 leading-snug mt-0.5">
+                Blocks cloud AI providers (Gemini, OpenAI, Anthropic) from analyzing or summarizing this note.
+              </div>
+            </div>
+          </label>
 
           {tagSuggestionError && (
             <div className="rounded-lg border border-rose-500/35 bg-rose-500/10 px-3 py-2 text-[11px] text-rose-200">

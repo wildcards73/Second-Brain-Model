@@ -29,6 +29,7 @@ import type {
   RetrievedPassageItem,
   UsageSummaryInfo,
 } from '../types/brain';
+import { apiFetch } from '../utils/securityClient';
 
 interface ChatMessageEntry {
   id: string;
@@ -199,7 +200,7 @@ export const AskChatView: React.FC<AskChatViewProps> = ({
 
   const loadProviders = useCallback(async () => {
     try {
-      const res = await fetch('/api/providers/status');
+      const res = await apiFetch('/api/providers/status');
       if (!res.ok) return;
       const data = (await res.json()) as {
         providers: ProviderStatusItem[];
@@ -227,7 +228,7 @@ export const AskChatView: React.FC<AskChatViewProps> = ({
     if (rescanningLocal) return;
     setRescanningLocal(true);
     try {
-      const res = await fetch('/api/providers/rescan-local', {
+      const res = await apiFetch('/api/providers/rescan-local', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({}),
@@ -246,7 +247,7 @@ export const AskChatView: React.FC<AskChatViewProps> = ({
 
   const loadUsage = useCallback(async (pid: BackendProviderId, mid: string) => {
     try {
-      const res = await fetch(
+      const res = await apiFetch(
         `/api/providers/usage?providerId=${encodeURIComponent(pid)}&modelId=${encodeURIComponent(mid)}`
       );
       if (!res.ok) return;
@@ -312,7 +313,7 @@ export const AskChatView: React.FC<AskChatViewProps> = ({
     try {
       const nextModel = (manualModelInput.trim() || selectedModelId).trim();
       const nextUrl = customBaseUrl.trim();
-      const res = await fetch('/api/providers/custom-config', {
+      const res = await apiFetch('/api/providers/custom-config', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -349,7 +350,7 @@ export const AskChatView: React.FC<AskChatViewProps> = ({
     }));
 
     try {
-      const res = await fetch('/api/chat/send', {
+      const res = await apiFetch('/api/chat/send', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -438,7 +439,7 @@ export const AskChatView: React.FC<AskChatViewProps> = ({
       return;
     }
     try {
-      const res = await fetch('/api/chat/retrieve', {
+      const res = await apiFetch('/api/chat/retrieve', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ question }),
@@ -471,7 +472,7 @@ export const AskChatView: React.FC<AskChatViewProps> = ({
       .find((m) => m.role === 'user');
 
     try {
-      const res = await fetch('/api/chat/save-note', {
+      const res = await apiFetch('/api/chat/save-note', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({

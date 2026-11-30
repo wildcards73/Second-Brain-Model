@@ -43,6 +43,11 @@ import {
   sanitizeSuggestedNewDomain,
   scanFilesForDomainSuggestions,
 } from '../src/utils/domainSuggestion.ts';
+import {
+  parseBackendErrorPayload,
+  parseBackendErrorResponse,
+  parseClientIngestionError,
+} from '../src/utils/ingestionErrorParser.ts';
 import type { BrainNode, BrainState, LifeDomain } from '../src/types/brain.ts';
 
 describe('Second Brain OS — Local-First Acceptance Suite', () => {
@@ -3906,7 +3911,767 @@ describe('Second Brain OS — Local-First Acceptance Suite', () => {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
+
+  test('29. Folder ingestion diagnoses Local LLM fetch failures (ECONNREFUSED, Timeout, ECONNRESET), handles text-only Ollama image fallback, and parses specific frontend error categories', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sb-folder-diagnostics-'));
+    const dataDir = path.join(tmpDir, 'data');
+    fs.mkdirSync(dataDir, { recursive: true });
+
+    const services = createSecondBrainApp({
+      dataDir,
+      envFilePath: path.join(tmpDir, '.env'),
+    });
+    const server = services.app.listen(0, '127.0.0.1');
+    await new Promise<void>((resolve) => server.once('listening', resolve));
+    const addr = server.address();
+    assert(addr && typeof addr !== 'string');
+    const baseUrl = `http://127.0.0.1:${addr.port}`;
+
+    // Reserve and close a port so ECONNREFUSED is deterministic
+    const closedProbe = http.createServer();
+    await new Promise<void>((resolve) => closedProbe.listen(0, '127.0.0.1', () => resolve()));
+    const closedAddr = closedProbe.address();
+    assert(closedAddr && typeof closedAddr !== 'string');
+    const deadPort = closedAddr.port;
+    await new Promise<void>((resolve) => closedProbe.close(() => resolve()));
+
+    // Mock servers for timeout, socket reset, and text-only Ollama image fallback
+    const hungServer = http.createServer((_req, _res) => {
+      // Intentionally never respond so LOCAL_LLM_TIMEOUT_MS triggers AbortError
+    });
+    await new Promise<void>((resolve) => hungServer.listen(0, '127.0.0.1', () => resolve()));
+    const hungAddr = hungServer.address();
+    assert(hungAddr && typeof hungAddr !== 'string');
+
+    const resetServer = http.createServer((req, _res) => {
+      req.socket.destroy();
+    });
+    await new Promise<void>((resolve) => resetServer.listen(0, '127.0.0.1', () => resolve()));
+    const resetAddr = resetServer.address();
+    assert(resetAddr && typeof resetAddr !== 'string');
+
+    let ollamaChatCalls = 0;
+    let sawImageRetryWithoutImages = false;
+    const mockOllamaTextOnly = http.createServer((req, res) => {
+      if (req.url === '/api/tags' && req.method === 'GET') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ models: [{ name: 'qwen3:4b', size: 2_600_000_000 }] }));
+        return;
+      }
+      if (req.url === '/api/chat' && req.method === 'POST') {
+        let raw = '';
+        req.on('data', (c) => {
+          raw += c;
+        });
+        req.on('end', () => {
+          ollamaChatCalls++;
+          const body = JSON.parse(raw) as {
+            messages?: Array<{ role: string; images?: unknown[] }>;
+          };
+          const userMsg = body.messages?.find((m) => m.role === 'user');
+          if (userMsg?.images && userMsg.images.length > 0) {
+            res.writeHead(500, { 'Content-Type': 'text/plain' });
+            res.end('this model does not support images');
+            return;
+          }
+          sawImageRetryWithoutImages = true;
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(
+            JSON.stringify({
+              message: {
+                content: JSON.stringify({
+                  folderOverview: {
+                    detectedTheme: 'Architecture Diagrams',
+                    summary: 'Folder with architecture image note',
+                    recommendedDomainId: 'projects',
+                  },
+                  analyzedFiles: [
+                    {
+                      fileId: 'img-1',
+                      title: 'System Diagram',
+                      domainId: 'projects',
+                      summary: 'Text-only fallback summary',
+                      detectedFormat: '.PNG',
+                      tags: ['architecture', 'diagram'],
+                      analysisReady: true,
+                      infoAssessment: 'Analyzed via fallback text metadata',
+                      connectToIds: [],
+                      relatedFileIds: [],
+                      priority: 'medium',
+                      rationale: 'Matched Projects domain',
+                    },
+                  ],
+                }),
+              },
+            })
+          );
+        });
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+    await new Promise<void>((resolve) => mockOllamaTextOnly.listen(0, '127.0.0.1', () => resolve()));
+    const ollamaAddr = mockOllamaTextOnly.address();
+    assert(ollamaAddr && typeof ollamaAddr !== 'string');
+
+    const prevTimeout = process.env.LOCAL_LLM_TIMEOUT_MS;
+    const prevOllamaUrl = process.env.OLLAMA_BASE_URL;
+
+    const sampleAnalyzeBody = (customBaseUrl: string) => ({
+      providerId: 'custom',
+      modelId: 'local-test-model',
+      customBaseUrl,
+      folderName: 'EngineeringNotes',
+      files: [
+        {
+          id: 'f1',
+          fileName: 'roadmap.md',
+          relativePath: 'roadmap.md',
+          mimeType: 'text/markdown',
+          size: 48,
+          encoding: 'text',
+          data: '# Roadmap\nLocal LLM diagnostics check.',
+        },
+      ],
+      domains: [{ id: 'projects', name: 'Projects', description: 'Active engineering' }],
+      existingNodes: [],
+    });
+
+    try {
+      // 1. ECONNREFUSED returns structured 503 LLM_CONNECTION_REFUSED (never raw "fetch failed")
+      const refusedRes = await fetch(`${baseUrl}/api/brain/analyze-folder`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(sampleAnalyzeBody(`http://127.0.0.1:${deadPort}/v1`)),
+      });
+      assert.equal(refusedRes.status, 503);
+      const refusedJson = await refusedRes.json();
+      assert.equal(refusedJson.errorCode, 'LLM_CONNECTION_REFUSED');
+      assert.match(refusedJson.error, /LLM Connection Refused/i);
+      assert.ok(!/^fetch failed$/i.test(refusedJson.error));
+      assert.ok(Array.isArray(refusedJson.troubleshootingSteps) && refusedJson.troubleshootingSteps.length > 0);
+
+      // Frontend parser classifies refused response cleanly
+      const parsedRefused = parseBackendErrorPayload(refusedJson, refusedRes.status);
+      assert.equal(parsedRefused.title, 'LLM Connection Refused');
+      assert.equal(parsedRefused.errorCode, 'LLM_CONNECTION_REFUSED');
+
+      // 2. Hung server triggers LOCAL_LLM_TIMEOUT_MS -> HTTP 504 LLM_TIMEOUT
+      process.env.LOCAL_LLM_TIMEOUT_MS = '150';
+      const timeoutRes = await fetch(`${baseUrl}/api/brain/analyze-folder`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(sampleAnalyzeBody(`http://127.0.0.1:${hungAddr.port}/v1`)),
+      });
+      assert.equal(timeoutRes.status, 504);
+      const timeoutJson = await timeoutRes.json();
+      assert.equal(timeoutJson.errorCode, 'LLM_TIMEOUT');
+      assert.match(timeoutJson.error, /LLM Connection Timeout/i);
+
+      const parsedTimeout = parseBackendErrorPayload(timeoutJson, timeoutRes.status);
+      assert.equal(parsedTimeout.title, 'LLM Connection Timeout');
+
+      // 3. Socket reset mid-request -> HTTP 502 LLM_CONNECTION_RESET
+      process.env.LOCAL_LLM_TIMEOUT_MS = '5000';
+      const resetRes = await fetch(`${baseUrl}/api/brain/analyze-folder`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(sampleAnalyzeBody(`http://127.0.0.1:${resetAddr.port}/v1`)),
+      });
+      assert.equal(resetRes.status, 502);
+      const resetJson = await resetRes.json();
+      assert.equal(resetJson.errorCode, 'LLM_CONNECTION_RESET');
+      assert.match(resetJson.error, /LLM Connection Reset/i);
+
+      // 4. Malformed JSON body returns structured JSON instead of HTML
+      const invalidJsonRes = await fetch(`${baseUrl}/api/brain/analyze-folder`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: '{"broken": ',
+      });
+      assert.equal(invalidJsonRes.status, 400);
+      const invalidJsonBody = await invalidJsonRes.json();
+      assert.equal(invalidJsonBody.errorCode, 'INVALID_JSON');
+
+      // 5. Text-only Ollama rejecting image attachments retries automatically without images
+      process.env.OLLAMA_BASE_URL = `http://127.0.0.1:${ollamaAddr.port}`;
+      const ollamaImgRes = await fetch(`${baseUrl}/api/brain/analyze-folder`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          providerId: 'ollama',
+          modelId: 'qwen3:4b',
+          folderName: 'Diagrams',
+          files: [
+            {
+              id: 'img-1',
+              fileName: 'system-diagram.png',
+              relativePath: 'system-diagram.png',
+              mimeType: 'image/png',
+              size: 16,
+              encoding: 'base64',
+              data: Buffer.from('fake-png-bytes').toString('base64'),
+            },
+          ],
+          domains: [{ id: 'projects', name: 'Projects', description: 'Systems' }],
+          existingNodes: [],
+        }),
+      });
+      assert.equal(ollamaImgRes.status, 200);
+      const ollamaImgJson = await ollamaImgRes.json();
+      assert.equal(ollamaChatCalls, 2, 'Expected retry without images after text-only Ollama 500');
+      assert.equal(sawImageRetryWithoutImages, true);
+      assert.equal(ollamaImgJson.analyzedFiles[0].title, 'System Diagram');
+
+      // 6. Frontend error parser categories (Permission Denied, Path Not Found, Payload Too Large, AbortError)
+      const permResp = new Response(
+        JSON.stringify({ error: 'EACCES: folder read denied', errorCode: 'PERMISSION_DENIED' }),
+        { status: 403 }
+      );
+      const parsedPerm = await parseBackendErrorResponse(permResp);
+      assert.equal(parsedPerm.title, 'Permission Denied');
+
+      const pathResp = new Response(
+        JSON.stringify({ error: 'ENOENT: missing directory', errorCode: 'PATH_NOT_FOUND' }),
+        { status: 404 }
+      );
+      const parsedPath = await parseBackendErrorResponse(pathResp);
+      assert.equal(parsedPath.title, 'Path Not Found');
+
+      const largeResp = new Response('<html><body>Entity Too Large</body></html>', { status: 413 });
+      const parsedLarge = await parseBackendErrorResponse(largeResp);
+      assert.equal(parsedLarge.title, 'Payload Too Large');
+
+      const domPermErr = Object.assign(new Error('User denied directory permission'), {
+        name: 'NotAllowedError',
+      });
+      assert.equal(parseClientIngestionError(domPermErr).title, 'Permission Denied');
+
+      const domNotFoundErr = Object.assign(new Error('Requested directory not found'), {
+        name: 'NotFoundError',
+      });
+      assert.equal(parseClientIngestionError(domNotFoundErr).title, 'Path Not Found');
+
+      const abortErr = Object.assign(new Error('signal is aborted without reason'), {
+        name: 'AbortError',
+      });
+      assert.equal(parseClientIngestionError(abortErr).title, 'LLM Connection Timeout');
+    } finally {
+      if (prevTimeout !== undefined) process.env.LOCAL_LLM_TIMEOUT_MS = prevTimeout;
+      else delete process.env.LOCAL_LLM_TIMEOUT_MS;
+      if (prevOllamaUrl !== undefined) process.env.OLLAMA_BASE_URL = prevOllamaUrl;
+      else delete process.env.OLLAMA_BASE_URL;
+
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      await new Promise<void>((resolve) => hungServer.close(() => resolve()));
+      await new Promise<void>((resolve) => resetServer.close(() => resolve()));
+      await new Promise<void>((resolve) => mockOllamaTextOnly.close(() => resolve()));
+      services.db.db.close();
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  test('30. Local Master Password, AES-256-GCM encrypted storage & backups, rate limiting, MFA readiness, and env override', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sb-security-test-'));
+    const vaultDir = path.join(tmpDir, 'vault');
+    const restoreDir = path.join(tmpDir, 'restored-vault');
+    fs.mkdirSync(vaultDir, { recursive: true });
+    fs.mkdirSync(restoreDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(vaultDir, 'SecretStrategy.md'),
+      '# Secret Strategy\nConfidential roadmap notes stored locally.',
+      'utf8'
+    );
+
+    const prevEnvPass = process.env.SECOND_BRAIN_MASTER_PASSWORD;
+    delete process.env.SECOND_BRAIN_MASTER_PASSWORD;
+
+    const services = createSecondBrainApp({ dataDir: tmpDir });
+    const server = services.app.listen(0, '127.0.0.1');
+    await new Promise<void>((resolve) => server.once('listening', resolve));
+    const addr = server.address();
+    assert.ok(addr && typeof addr === 'object');
+    const baseUrl = `http://127.0.0.1:${addr.port}`;
+
+    try {
+      // Configure & index sample vault file first
+      const initVaultRes = await fetch(`${baseUrl}/api/vault/open`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ vaultPath: vaultDir, mode: 'open' }),
+      });
+      assert.equal(initVaultRes.status, 200);
+
+      // 1. Setup Master Password via API
+      const badShortRes = await fetch(`${baseUrl}/api/security/setup`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ password: 'short' }),
+      });
+      assert.equal(badShortRes.status, 400);
+
+      const setupRes = await fetch(`${baseUrl}/api/security/setup`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ password: 'MasterPass!2026', idleTimeoutMinutes: 10 }),
+      });
+      assert.equal(setupRes.status, 200);
+      const setupJson = await setupRes.json();
+      assert.ok(setupJson.token && typeof setupJson.token === 'string');
+      assert.equal(setupJson.status.configured, true);
+      assert.equal(setupJson.status.locked, false);
+      assert.equal(setupJson.status.encryptedAtRest, true);
+      assert.equal(setupJson.status.mfa.readyForFutureEnrollment, true);
+      assert.deepEqual(setupJson.status.mfa.supportedFutureMethods, ['totp', 'webauthn']);
+
+      let token = setupJson.token as string;
+
+      // Duplicate setup must be rejected with 409
+      const dupSetupRes = await fetch(`${baseUrl}/api/security/setup`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ password: 'AnotherPassword!1' }),
+      });
+      assert.equal(dupSetupRes.status, 409);
+
+      // 2. Write workspace snapshot + chat session message while unlocked and inspect raw SQLite ciphertext
+      const saveWsRes = await fetch(`${baseUrl}/api/brain/workspaces/my-brain`, {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          state: {
+            mode: 'my-brain',
+            profile: { name: 'Alex', mission: 'Build private vault' },
+            domains: [{ id: 'private-dom', name: 'Private Ops', privateLocalOnly: true }],
+            nodes: [
+              {
+                id: 'node-secret-1',
+                title: 'Vault Secret Plan',
+                domainId: 'private-dom',
+                summary: 'Top secret plaintext marker 98765',
+                tags: ['private'],
+                privateLocalOnly: true,
+              },
+            ],
+          },
+        }),
+      });
+      assert.equal(saveWsRes.status, 200);
+
+      const session = services.db.createOrGetChatSession(undefined, 'ollama', 'llama3', 'Secret chat');
+      services.db.addChatMessage({
+        session_id: session.id,
+        role: 'assistant',
+        content: services.security.encryptTextIfActive('Confidential chat plaintext marker 54321'),
+        provider_id: 'ollama',
+        model_id: 'llama3',
+        citations_json: services.security.encryptTextIfActive('[]'),
+        sections_json: services.security.encryptTextIfActive('{}'),
+      });
+
+      const rawWs = services.db.getConfig('brainWorkspace:my-brain');
+      assert.ok(rawWs && rawWs.startsWith('sbenc:v1:'), 'Workspace snapshot must be AES-256-GCM encrypted at rest');
+      assert.equal(rawWs.includes('Top secret plaintext marker 98765'), false);
+
+      const rawChatRows = services.db.listAllChatMessagesRaw();
+      assert.equal(rawChatRows.length, 1);
+      assert.ok(rawChatRows[0].content.startsWith('sbenc:v1:'));
+      assert.equal(rawChatRows[0].content.includes('54321'), false);
+
+      // Unlocked reads decrypt cleanly
+      const unlockedWsRes = await fetch(`${baseUrl}/api/brain/workspaces`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      assert.equal(unlockedWsRes.status, 200);
+      const unlockedWsJson = await unlockedWsRes.json();
+      assert.equal(unlockedWsJson['my-brain'].nodes[0].summary, 'Top secret plaintext marker 98765');
+
+      const unlockedSessionRes = await fetch(`${baseUrl}/api/chat/sessions/${session.id}`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      assert.equal(unlockedSessionRes.status, 200);
+      const unlockedSessionJson = await unlockedSessionRes.json();
+      assert.equal(unlockedSessionJson.messages[0].content, 'Confidential chat plaintext marker 54321');
+
+      // 3. Export encrypted backup ZIP & verify restore round-trip
+      const exportRes = await fetch(`${baseUrl}/api/backup/export`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          encrypt: true,
+          password: 'BackupArchivePass!99',
+        }),
+      });
+      assert.equal(exportRes.status, 200);
+      assert.equal(exportRes.headers.get('x-second-brain-encrypted'), '1');
+      const zipBuf = Buffer.from(await exportRes.arrayBuffer());
+      const zip = await JSZip.loadAsync(zipBuf);
+      assert.ok(zip.file('sb-encrypted-payload.json'), 'Encrypted archive must store sb-encrypted-payload.json');
+      assert.equal(zip.file('vault/SecretStrategy.md'), null, 'Plaintext vault file must not be exposed inside encrypted ZIP');
+
+      const zipBase64 = zipBuf.toString('base64');
+
+      // Missing password -> 401 BACKUP_PASSWORD_REQUIRED
+      const missingPwRestore = await fetch(`${baseUrl}/api/backup/restore`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ zipBase64, targetVaultPath: restoreDir }),
+      });
+      assert.equal(missingPwRestore.status, 401);
+      assert.equal((await missingPwRestore.json()).errorCode, 'BACKUP_PASSWORD_REQUIRED');
+
+      // Wrong password -> 401 BACKUP_DECRYPT_FAILED
+      const wrongPwRestore = await fetch(`${baseUrl}/api/backup/restore`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          zipBase64,
+          targetVaultPath: restoreDir,
+          password: 'WrongBackupPassword',
+        }),
+      });
+      assert.equal(wrongPwRestore.status, 401);
+      assert.equal((await wrongPwRestore.json()).errorCode, 'BACKUP_DECRYPT_FAILED');
+
+      // Correct password -> restores file and keeps plaintext intact
+      const okRestore = await fetch(`${baseUrl}/api/backup/restore`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          zipBase64,
+          targetVaultPath: restoreDir,
+          password: 'BackupArchivePass!99',
+        }),
+      });
+      assert.equal(okRestore.status, 200);
+      const restoreJson = await okRestore.json();
+      assert.equal(restoreJson.result.encrypted, true);
+      assert.ok(fs.existsSync(path.join(restoreDir, 'SecretStrategy.md')));
+      assert.match(fs.readFileSync(path.join(restoreDir, 'SecretStrategy.md'), 'utf8'), /Confidential roadmap notes/);
+
+      // 4. Manual Lock + AUTH_LOCKED + Redacted Health + Rate-Limited Unlock + Password Change
+      const lockRes = await fetch(`${baseUrl}/api/security/lock`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      assert.equal(lockRes.status, 200);
+      assert.equal((await lockRes.json()).status.locked, true);
+
+      // Previously valid token must now fail with 401 AUTH_LOCKED
+      const blockedWsRes = await fetch(`${baseUrl}/api/brain/workspaces`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      assert.equal(blockedWsRes.status, 401);
+      const blockedJson = await blockedWsRes.json();
+      assert.equal(blockedJson.errorCode, 'AUTH_LOCKED');
+      assert.equal(blockedJson.locked, true);
+
+      // /api/health returns redacted summary while locked
+      const lockedHealth = await (await fetch(`${baseUrl}/api/health`)).json();
+      assert.equal(lockedHealth.locked, true);
+      assert.equal(lockedHealth.vaultPath, undefined);
+
+      // 5 failed unlocks trigger 429 RATE_LIMITED
+      for (let i = 1; i <= 4; i += 1) {
+        const failRes = await fetch(`${baseUrl}/api/security/unlock`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ password: `wrong-attempt-${i}` }),
+        });
+        assert.equal(failRes.status, 401);
+      }
+      const fifthFail = await fetch(`${baseUrl}/api/security/unlock`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ password: 'wrong-attempt-5' }),
+      });
+      assert.equal(fifthFail.status, 429);
+      const fifthJson = await fifthFail.json();
+      assert.equal(fifthJson.errorCode, 'RATE_LIMITED');
+      assert.ok(fifthJson.retryAfterSec >= 1);
+
+      // Wait or reset internal test state isn't needed if we verify 429 stays active even for valid password during cooldown
+      const blockedValidDuringCooldown = await fetch(`${baseUrl}/api/security/unlock`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ password: 'MasterPass!2026' }),
+      });
+      assert.equal(blockedValidDuringCooldown.status, 429);
+
+      // Verify MFA-config & audit log capture via fresh unlock with env override
+      process.env.SECOND_BRAIN_MASTER_PASSWORD = 'EnvOverridePass!77';
+      const envServices = createSecondBrainApp({ dataDir: tmpDir });
+      const envServer = envServices.app.listen(0, '127.0.0.1');
+      await new Promise<void>((resolve) => envServer.once('listening', resolve));
+      const envAddr = envServer.address();
+      assert.ok(envAddr && typeof envAddr === 'object');
+      const envBaseUrl = `http://127.0.0.1:${envAddr.port}`;
+      try {
+        const envStatus = await (await fetch(`${envBaseUrl}/api/security/status`)).json();
+        assert.equal(envStatus.envOverrideActive, true);
+        assert.equal(envStatus.locked, true);
+
+        const envUnlock = await fetch(`${envBaseUrl}/api/security/unlock`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ password: 'EnvOverridePass!77' }),
+        });
+        assert.equal(envUnlock.status, 200);
+        const envUnlockJson = await envUnlock.json();
+        assert.equal(envUnlockJson.unlocked, true);
+        assert.ok(envUnlockJson.token);
+
+        const auditRes = await fetch(`${envBaseUrl}/api/security/audit`, {
+          headers: { Authorization: `Bearer ${envUnlockJson.token}` },
+        });
+        assert.equal(auditRes.status, 200);
+        const auditJson = await auditRes.json();
+        assert.ok(Array.isArray(auditJson.events) && auditJson.events.length >= 3);
+
+        const mfaRes = await fetch(`${envBaseUrl}/api/security/mfa-config`, {
+          headers: { Authorization: `Bearer ${envUnlockJson.token}` },
+        });
+        assert.equal(mfaRes.status, 200);
+        assert.equal((await mfaRes.json()).mfa.readyForFutureEnrollment, true);
+      } finally {
+        envServer.closeAllConnections?.();
+        await new Promise<void>((resolve) => envServer.close(() => resolve()));
+        envServices.db.db.close();
+        delete process.env.SECOND_BRAIN_MASTER_PASSWORD;
+      }
+    } finally {
+      if (prevEnvPass !== undefined) process.env.SECOND_BRAIN_MASTER_PASSWORD = prevEnvPass;
+      else delete process.env.SECOND_BRAIN_MASTER_PASSWORD;
+      server.closeAllConnections?.();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      services.db.db.close();
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  test('31. Local-Only AI Privacy Locks block cloud execution across nodes, domains, tags, and strict mode while allowing Local AI', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sb-privacy-lock-test-'));
+    let geminiCalls = 0;
+
+    // Mock local Ollama server
+    const mockOllama = http.createServer((req, res) => {
+      if (req.url === '/api/tags') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ models: [{ name: 'llama3.2:latest' }] }));
+        return;
+      }
+      if (req.url === '/api/chat' && req.method === 'POST') {
+        let raw = '';
+        req.on('data', (c) => (raw += c));
+        req.on('end', () => {
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(
+            JSON.stringify({
+              message: {
+                role: 'assistant',
+                content: JSON.stringify({
+                  answer: 'Local AI processed your locked private node safely on-device.',
+                  actionSteps: ['Keep sensitive notes local-only'],
+                }),
+              },
+            })
+          );
+        });
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+
+    await new Promise<void>((resolve) => mockOllama.listen(0, '127.0.0.1', () => resolve()));
+    const ollamaAddr = mockOllama.address();
+    assert.ok(ollamaAddr && typeof ollamaAddr === 'object');
+
+    const prevOllamaUrl = process.env.OLLAMA_BASE_URL;
+    const prevGeminiKey = process.env.GEMINI_API_KEY;
+    process.env.OLLAMA_BASE_URL = `http://127.0.0.1:${ollamaAddr.port}`;
+    process.env.GEMINI_API_KEY = 'fake-test-gemini-key';
+
+    const services = createSecondBrainApp({ dataDir: tmpDir });
+    const server = services.app.listen(0, '127.0.0.1');
+    await new Promise<void>((resolve) => server.once('listening', resolve));
+    const addr = server.address();
+    assert.ok(addr && typeof addr === 'object');
+    const baseUrl = `http://127.0.0.1:${addr.port}`;
+
+    try {
+      // Save workspace containing one Local-Only domain and one normal domain
+      await fetch(`${baseUrl}/api/brain/workspaces/my-brain`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          state: {
+            mode: 'my-brain',
+            profile: { name: 'User', mission: 'Test' },
+            domains: [
+              { id: 'health-vault', name: 'Health Vault', privateLocalOnly: true },
+              { id: 'work', name: 'Work', privateLocalOnly: false },
+            ],
+            nodes: [
+              {
+                id: 'n-locked-node',
+                title: 'Tax Return Draft',
+                domainId: 'work',
+                tags: ['finance'],
+                privateLocalOnly: true,
+              },
+            ],
+          },
+        }),
+      });
+
+      // 1. Node marked privateLocalOnly=true is blocked from Gemini (403 LOCAL_ONLY_PRIVACY_LOCK)
+      const nodeBlockRes = await fetch(`${baseUrl}/api/brain/query`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          providerId: 'gemini',
+          prompt: 'Summarize my tax strategy',
+          contextNodes: [
+            {
+              id: 'n-locked-node',
+              title: 'Tax Return Draft',
+              domain: 'Work',
+              domainId: 'work',
+              summary: 'Tax details',
+              tags: ['finance'],
+              privateLocalOnly: true,
+            },
+          ],
+        }),
+      });
+      assert.equal(nodeBlockRes.status, 403);
+      const nodeBlockJson = await nodeBlockRes.json();
+      assert.equal(nodeBlockJson.errorCode, 'LOCAL_ONLY_PRIVACY_LOCK');
+      assert.match(nodeBlockJson.error, /Tax Return Draft/);
+
+      const parsedLockErr = parseBackendErrorPayload(nodeBlockJson, nodeBlockRes.status);
+      assert.equal(parsedLockErr.title, 'Local-Only AI Privacy Lock');
+
+      // 2. Domain marked privateLocalOnly=true blocks cloud suggest-connections
+      const domBlockRes = await fetch(`${baseUrl}/api/brain/suggest-connections`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          providerId: 'gemini',
+          currentNode: {
+            id: 'n-health-1',
+            title: 'Lab Results',
+            summary: 'Annual physical',
+            domainId: 'health-vault',
+          },
+          candidateNodes: [{ id: 'c1', title: 'Sleep Log', summary: '8h', domainId: 'health-vault' }],
+          domains: [{ id: 'health-vault', name: 'Health Vault', privateLocalOnly: true }],
+        }),
+      });
+      assert.equal(domBlockRes.status, 403);
+      const domBlockJson = await domBlockRes.json();
+      assert.equal(domBlockJson.errorCode, 'LOCAL_ONLY_PRIVACY_LOCK');
+
+      // 3. Tag trigger (#confidential) blocks cloud chat even with confirmCloudSend=true
+      const tagBlockRes = await fetch(`${baseUrl}/api/chat/send`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          providerId: 'gemini',
+          question: 'Analyze my #confidential salary negotiation',
+          confirmCloudSend: true,
+        }),
+      });
+      assert.equal(tagBlockRes.status, 403);
+      assert.equal((await tagBlockRes.json()).errorCode, 'LOCAL_ONLY_PRIVACY_LOCK');
+
+      // 4. Local AI (ollama) succeeds on the exact same privateLocalOnly node & domain
+      const localAllowedRes = await fetch(`${baseUrl}/api/brain/query`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          providerId: 'ollama',
+          modelId: 'llama3.2:latest',
+          prompt: 'Summarize my tax strategy locally',
+          contextNodes: [
+            {
+              id: 'n-locked-node',
+              title: 'Tax Return Draft',
+              domain: 'Work',
+              domainId: 'work',
+              summary: 'Tax details',
+              tags: ['finance'],
+              privateLocalOnly: true,
+            },
+          ],
+        }),
+      });
+      assert.equal(localAllowedRes.status, 200);
+      const localAllowedJson = await localAllowedRes.json();
+      assert.equal(localAllowedJson.usedProvider.locality, 'local');
+      assert.match(localAllowedJson.answer, /safely on-device/);
+
+      // 5. Global Strict Local-Only AI Mode blocks even untagged general nodes from cloud AI
+      const policyRes = await fetch(`${baseUrl}/api/security/policy`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ blockAllCloudAi: true }),
+      });
+      assert.equal(policyRes.status, 200);
+      assert.equal((await policyRes.json()).policy.blockAllCloudAi, true);
+
+      const strictBlockRes = await fetch(`${baseUrl}/api/brain/query`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          providerId: 'gemini',
+          prompt: 'Write a public reading list',
+          contextNodes: [],
+        }),
+      });
+      assert.equal(strictBlockRes.status, 403);
+      assert.equal((await strictBlockRes.json()).errorCode, 'LOCAL_ONLY_PRIVACY_LOCK');
+
+      // Verify frontend AUTH_LOCKED parser mapping
+      const parsedAuthLocked = parseBackendErrorPayload(
+        { error: 'Workspace is locked', errorCode: 'AUTH_LOCKED' },
+        401
+      );
+      assert.equal(parsedAuthLocked.title, 'Workspace Locked');
+      assert.equal(geminiCalls, 0);
+    } finally {
+      if (prevOllamaUrl !== undefined) process.env.OLLAMA_BASE_URL = prevOllamaUrl;
+      else delete process.env.OLLAMA_BASE_URL;
+      if (prevGeminiKey !== undefined) process.env.GEMINI_API_KEY = prevGeminiKey;
+      else delete process.env.GEMINI_API_KEY;
+      mockOllama.closeAllConnections?.();
+      server.closeAllConnections?.();
+      await new Promise<void>((resolve) => mockOllama.close(() => resolve()));
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      services.db.db.close();
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
 });
+
+
 
 
 

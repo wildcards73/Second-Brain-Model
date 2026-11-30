@@ -9,6 +9,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
+import { apiFetch } from '../utils/securityClient';
 
 export type ManagedKeyProviderId = 'gemini' | 'openai' | 'anthropic';
 
@@ -98,7 +99,7 @@ export const ApiKeyManagerModal: React.FC<ApiKeyManagerModalProps> = ({
     setError('');
     setSavedMessage('');
 
-    fetch('/api/providers/keys')
+    apiFetch('/api/providers/keys')
       .then(async (res) => {
         const data = await res.json();
         if (!res.ok) {
@@ -166,7 +167,7 @@ export const ApiKeyManagerModal: React.FC<ApiKeyManagerModalProps> = ({
         }
       });
 
-      const res = await fetch('/api/providers/keys', {
+      const res = await apiFetch('/api/providers/keys', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
