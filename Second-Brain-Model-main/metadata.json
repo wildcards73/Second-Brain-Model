@@ -1,6 +1,0 @@
-{
-  "name": "Second Brain OS",
-  "description": "A personal knowledge graph and cognitive operating system for mapping ideas, objectives, domains, and AI agent workflows.",
-  "requestFramePermissions": [],
-  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
-}
