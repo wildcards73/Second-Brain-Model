@@ -54,15 +54,12 @@ import {
   pickFolderWithOsDialog,
 } from './folderPicker.ts';
 import { GitUpdaterService } from './gitUpdater.ts';
-<<<<<<< HEAD
 import { selectTagReviewEvidence } from './tagReviewEvidence.ts';
-=======
 import {
   type PrivacyEvaluationInput,
   redactSensitiveText,
   SecurityManager,
 } from './security.ts';
->>>>>>> da709b12c20a1139bb9bb8aaa1ccf92128861162
 import type { LifeDomain } from '../src/types/brain.ts';
 import {
   getDomainDepth as getArrayDomainDepth,
@@ -1608,13 +1605,11 @@ export function createSecondBrainApp(
       );
       const validFileIds = new Set(extractedFiles.map((f) => f.id));
 
-<<<<<<< HEAD
       const unsupportedImages = extractedFiles.filter((f) => f.mimeType.startsWith('image/') && f.mimeType !== 'image/svg+xml' && !f.inlinePart);
       if (unsupportedImages.length) {
         res.status(400).json({ error: `Cannot read image data for ${unsupportedImages.map((f) => f.relativePath).join(', ')}. Try a browser-supported image format or convert it to PNG or JPEG.` });
         return;
       }
-=======
       const privacyCheck = await enforceLocalOnlyPrivacyLock(res, {
         providerId: target.providerId,
         customBaseUrl: target.customBaseUrl,
@@ -1623,7 +1618,6 @@ export function createSecondBrainApp(
         textSamples: extractedFiles.map((f) => `${f.fileName}\n${f.textSummary}`),
       });
       if (!privacyCheck) return;
->>>>>>> da709b12c20a1139bb9bb8aaa1ccf92128861162
 
       const cleanFolderName = String(folderName ?? 'Connected Folder').trim() || 'Connected Folder';
       const cleanCriteria = String(requiredInfoCriteria ?? '').trim();
@@ -1893,18 +1887,15 @@ export function createSecondBrainApp(
         },
       });
     } catch (err: unknown) {
-<<<<<<< HEAD
       if (err instanceof SyntaxError) {
-        res.status(502).json({ error: 'The selected AI model or provider returned invalid or incomplete JSON. Try a smaller batch or another model.' });
+        sendStructuredRouteError(res, new ProviderDiagnosticError({
+          message: 'The selected AI model or provider returned invalid or incomplete JSON. Try a smaller batch or another model.',
+          status: 502,
+          errorCode: 'LLM_INVALID_OUTPUT',
+        }), 'Failed to analyze folder contents.');
         return;
       }
-      const errorObj = err as { status?: number; message?: string };
-      res.status(typeof errorObj?.status === 'number' ? errorObj.status : 500).json({
-        error: errorObj?.message || 'Failed to analyze folder contents.',
-      });
-=======
       sendStructuredRouteError(res, err, 'Failed to analyze folder contents.');
->>>>>>> da709b12c20a1139bb9bb8aaa1ccf92128861162
     }
   });
 

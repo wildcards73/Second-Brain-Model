@@ -1400,11 +1400,6 @@ export function parseStructuredJsonResponse<T = Record<string, unknown>>(rawText
     const firstBrace = candidate.indexOf('{');
     const lastBrace = candidate.lastIndexOf('}');
     if (firstBrace >= 0 && lastBrace > firstBrace) {
-<<<<<<< HEAD
-      try { return JSON.parse(candidate.slice(firstBrace, lastBrace + 1)) as T; } catch { /* Report malformed model output below. */ }
-    }
-    throw makeStatusError('The selected AI model returned invalid or incomplete JSON. Try a smaller batch or another model.', 502);
-=======
       try {
         return JSON.parse(candidate.slice(firstBrace, lastBrace + 1)) as T;
       } catch {
@@ -1413,7 +1408,7 @@ export function parseStructuredJsonResponse<T = Record<string, unknown>>(rawText
     }
     const preview = sanitizeDiagnosticText(candidate, 140);
     throw new ProviderDiagnosticError({
-      message: 'Invalid Model Response: Selected AI model returned non-JSON output.',
+      message: 'Invalid Model Response: Selected AI model returned invalid or incomplete JSON. Try a smaller batch or another model.',
       status: 502,
       errorCode: 'LLM_INVALID_OUTPUT',
       details: preview ? `Model output preview: "${preview}"` : 'Empty output from model.',
@@ -1422,7 +1417,6 @@ export function parseStructuredJsonResponse<T = Record<string, unknown>>(rawText
         'Try reducing the number of files in the batch or switching to a stronger model in AI Router.',
       ],
     });
->>>>>>> da709b12c20a1139bb9bb8aaa1ccf92128861162
   }
 }
 
@@ -1845,32 +1839,6 @@ export class ProviderRegistry {
       const endpointUrl = `${baseUrl}/api/chat`;
       const timeoutMs = getLocalLlmTimeoutMs();
 
-<<<<<<< HEAD
-      const res = await fetch(`${baseUrl}/api/chat`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          model: modelId,
-          format: 'json',
-          stream: false,
-          messages: [
-            { role: 'system', content: jsonSystemInstruction },
-            {
-              role: 'user',
-          content: images.length ? `${input.userPrompt}\n\nAttached images in order:\n${(input.inlineParts ?? []).filter((p) => p.inlineData.mimeType.startsWith('image/')).map((p, i) => `${i + 1}. ${p.label ?? 'Image'}`).join('\n')}` : input.userPrompt,
-              ...(images.length > 0 ? { images } : {}),
-            },
-          ],
-        }),
-      });
-
-      if (!res.ok) {
-        const errText = await res.text();
-        throw makeStatusError(
-          `Ollama error (${res.status}) for model "${modelId}": ${errText.slice(0, 240)}${images.length ? '. Image analysis requires a vision-capable model.' : ''}`,
-          res.status
-        );
-=======
       const callOllama = (includeImages: boolean) =>
         safeLlmFetch(
           endpointUrl,
@@ -1885,7 +1853,9 @@ export class ProviderRegistry {
                 { role: 'system', content: jsonSystemInstruction },
                 {
                   role: 'user',
-                  content: input.userPrompt,
+                  content: includeImages && images.length > 0
+                    ? `${input.userPrompt}\n\nAttached images in order:\n${(input.inlineParts ?? []).filter((p) => p.inlineData.mimeType.startsWith('image/')).map((p, i) => `${i + 1}. ${p.label ?? 'Image'}`).join('\n')}`
+                    : input.userPrompt,
                   ...(includeImages && images.length > 0 ? { images } : {}),
                 },
               ],
@@ -1928,7 +1898,6 @@ export class ProviderRegistry {
           modelId,
           endpointUrl,
         });
->>>>>>> da709b12c20a1139bb9bb8aaa1ccf92128861162
       }
 
       const json = (await res.json()) as {
@@ -1994,20 +1963,6 @@ export class ProviderRegistry {
     ] : input.userPrompt;
 
     const sendCustom = (withResponseFormat: boolean) =>
-<<<<<<< HEAD
-      fetch(`${baseUrl}/chat/completions`, {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({
-          model: modelId,
-          ...(withResponseFormat ? { response_format: { type: 'json_object' } } : {}),
-          messages: [
-            { role: 'system', content: jsonSystemInstruction },
-            { role: 'user', content: customContent },
-          ],
-        }),
-      });
-=======
       safeLlmFetch(
         endpointUrl,
         {
@@ -2018,7 +1973,7 @@ export class ProviderRegistry {
             ...(withResponseFormat ? { response_format: { type: 'json_object' } } : {}),
             messages: [
               { role: 'system', content: jsonSystemInstruction },
-              { role: 'user', content: input.userPrompt },
+              { role: 'user', content: customContent },
             ],
           }),
         },
@@ -2029,7 +1984,6 @@ export class ProviderRegistry {
           timeoutMs,
         }
       );
->>>>>>> da709b12c20a1139bb9bb8aaa1ccf92128861162
 
     let res = await sendCustom(true);
     if (res.status === 400 || res.status === 422) {

@@ -449,9 +449,6 @@ export const FolderConnectModal: React.FC<FolderConnectModalProps> = ({
     setError(null);
     setAnalysisProgress('');
 
-<<<<<<< HEAD
-    // Keep requests manageable for local models as well as the HTTP payload limit.
-=======
     const isLocalEngine =
       activeBackendTarget?.providerId === 'ollama' ||
       activeBackendTarget?.providerId === 'custom';
@@ -459,7 +456,6 @@ export const FolderConnectModal: React.FC<FolderConnectModalProps> = ({
     const maxBatchBytes = isLocalEngine ? 3 * 1024 * 1024 : 6 * 1024 * 1024;
 
     // Payload-aware chunking so local LLMs and binary/media files remain reliable per HTTP batch
->>>>>>> da709b12c20a1139bb9bb8aaa1ccf92128861162
     const batches: AnalyzedFolderItem[][] = [];
     let currentBatch: AnalyzedFolderItem[] = [];
     let currentBytes = 0;
@@ -469,11 +465,9 @@ export const FolderConnectModal: React.FC<FolderConnectModalProps> = ({
       const isImage = item.mimeType.startsWith('image/') && item.mimeType !== 'image/svg+xml';
       if (
         currentBatch.length > 0 &&
-<<<<<<< HEAD
-        (isImage || currentBatch.some((f) => f.mimeType.startsWith('image/') && f.mimeType !== 'image/svg+xml') || currentBatch.length >= 3 || currentBytes + weight > 6 * 1024 * 1024)
-=======
-        (currentBatch.length >= maxBatchFiles || currentBytes + weight > maxBatchBytes)
->>>>>>> da709b12c20a1139bb9bb8aaa1ccf92128861162
+        (isImage ||
+          currentBatch.some((f) => f.mimeType.startsWith('image/') && f.mimeType !== 'image/svg+xml') ||
+          currentBatch.length >= maxBatchFiles || currentBytes + weight > maxBatchBytes)
       ) {
         batches.push(currentBatch);
         currentBatch = [];
@@ -539,21 +533,22 @@ export const FolderConnectModal: React.FC<FolderConnectModalProps> = ({
         }
 
         if (!response.ok) {
-<<<<<<< HEAD
-          const jsonFailure = /invalid or incomplete JSON|expected.+(?:array|JSON)|unexpected (?:end|token).*(?:JSON|position)/i.test(String(data.error));
+          const parsedErr = await parseBackendErrorResponse(
+            response,
+            'Folder analysis failed'
+          );
+          const jsonFailure = parsedErr.errorCode === 'LLM_INVALID_OUTPUT' ||
+            /invalid or incomplete JSON|expected.+(?:array|JSON)|unexpected (?:end|token).*(?:JSON|position)/i.test(parsedErr.message);
           if (jsonFailure && chunk.length > 1) {
             const midpoint = Math.ceil(chunk.length / 2);
             batches.splice(batchIdx, 1, chunk.slice(0, midpoint), chunk.slice(midpoint));
             batchIdx -= 1;
             continue;
           }
-          setError(`${data.error || `Folder analysis failed (${response.status}).`} Batch ${batchIdx + 1}: ${chunk.map((f) => f.relativePath).join(', ')}. Earlier completed batches remain available.`);
-=======
-          const parsedErr = await parseBackendErrorResponse(
-            response,
-            'Folder analysis failed'
-          );
-          reportModalError(parsedErr);
+          reportModalError({
+            ...parsedErr,
+            message: `${parsedErr.message} Batch ${batchIdx + 1}: ${chunk.map((f) => f.relativePath).join(', ')}. Earlier completed batches remain available.`,
+          });
           return;
         }
 
@@ -588,7 +583,6 @@ export const FolderConnectModal: React.FC<FolderConnectModalProps> = ({
               'Check the local Second Brain server terminal output and retry.',
             ],
           });
->>>>>>> da709b12c20a1139bb9bb8aaa1ccf92128861162
           return;
         }
 

@@ -1,0 +1,291 @@
+# Second Brain OS
+
+A local-first personal AI knowledge vault, Markdown organizer, multi-provider AI workspace, web/YouTube research station, and interactive knowledge graph built for full local ownership (optimized for Windows 10/11 and compatible with macOS/Linux via Node.js 22+).
+
+---
+
+## Table of Contents
+
+1. [Core Design Guarantees](#core-design-guarantees)
+2. [Installation & Launching](#installation--launching)
+3. [Features Reference](#features-reference)
+   - [Dual Workspaces (`My Brain` vs. `Simulation`)](#dual-workspaces-my-brain-vs-simulation)
+   - [Interactive Knowledge Map & Network Density](#interactive-knowledge-map--network-density)
+   - [Life Domains & 5-Level Sub-Domain Hierarchy](#life-domains--5-level-sub-domain-hierarchy)
+   - [Brain Scan & Anti-Overscanning Organizer](#brain-scan--anti-overscanning-organizer)
+   - [Canonical Auto-Tagging & Cross-Domain Connections](#canonical-auto-tagging--cross-domain-connections)
+   - [Node Inspector Studio](#node-inspector-studio)
+   - [Universal File Ingestion & Folder Connection](#universal-file-ingestion--folder-connection)
+   - [Machine-Wide Local AI Discovery & Multi-Provider Router](#machine-wide-local-ai-discovery--multi-provider-router)
+   - [Vault & Full-Text Search (`VAULT & SEARCH`)](#vault--full-text-search-vault--search)
+   - [Ask My Notes (`ASK & CHAT`) & Live AI Troubleshooter](#ask-my-notes-ask--chat--live-ai-troubleshooter)
+   - [Web & YouTube Research (`SOURCES & WEB`)](#web--youtube-research-sources--web)
+   - [Security, Encryption, Privacy Locks & MFA Readiness](#security-encryption-privacy-locks--mfa-readiness)
+   - [Command Center Tabs (`TIMELINE` to `ANALYTICS`)](#command-center-tabs-timeline-to-analytics)
+   - [Plugins, Encrypted Backups & Updates (`PLUGINS & BACKUP`)](#plugins-encrypted-backups--updates-plugins--backup)
+4. [Step-by-Step How-To Guides](#step-by-step-how-to-guides)
+5. [Keyboard Shortcuts](#keyboard-shortcuts)
+6. [Configuration & Environment Variables](#configuration--environment-variables)
+7. [Troubleshooting & Extending](#troubleshooting--extending)
+
+---
+
+## Core Design Guarantees
+
+- **Zero Required Cost & Offline First**: Works completely offline after `npm install`, `npm run build`, and pulling a local model (such as `qwen3:4b` in Ollama). No subscription, cloud database, or cloud account is required.
+- **Plain Markdown Permanence**: Quick notes, imported study syntheses, and saved insights write standard YAML-frontmatter `.md` files readable in Obsidian, VS Code, or Notepad.
+- **External SQLite FTS5 Index**: Full-text search indexes filenames, headings, body text, and tags in `%LOCALAPPDATA%\SecondBrainOS\second-brain.sqlite` (or `./.second-brain-data/second-brain.sqlite`) so your vault folder remains uncluttered.
+- **Loopback Binding & Secret Isolation**: Binds strictly to `127.0.0.1:3000` by default, rejects cross-origin/cross-site requests, keeps API keys in backend `.env` (never persisted to the browser or backups), and optionally encrypts local storage and backup ZIPs with `AES-256-GCM + scrypt`.
+
+---
+
+## Installation & Launching
+
+### Prerequisites
+
+- **Node.js 22.12+** ([nodejs.org](https://nodejs.org/)) — includes built-in `node:sqlite` + FTS5 with zero native compiler setup.
+- **Local AI Runtime (Optional, Recommended)**: [Ollama](https://ollama.com/download/windows), LM Studio, Jan, llama.cpp / `llama-server`, vLLM, LocalAI, or GPT4All.
+
+### Windows Quick Start (Recommended)
+
+1. **First-time PowerShell setup (vault + Ollama helper)**:
+   ```powershell
+   powershell -ExecutionPolicy Bypass -File .\setup-windows.ps1
+   ```
+   When prompted, pull **`qwen3:4b`** (fast, compact enough for 8 GB VRAM GPUs alongside desktop apps) or choose any installed model.
+2. **Launch anytime**:
+   Double-click **`launch-windows.bat`**. On first launch it automatically installs npm dependencies, builds `dist/`, copies `.env.example` to `.env` if missing, starts the backend on `127.0.0.1:3000`, and opens your browser.
+
+### Cross-Platform / Manual Launch
+
+```bash
+npm install
+npm run build
+# Production mode
+NODE_ENV=production SECOND_BRAIN_HOST=127.0.0.1 node server.ts
+# Or development mode (Express + Vite middleware on port 3000)
+npm run dev
+```
+
+Open **http://127.0.0.1:3000** in your browser.
+
+---
+
+## Features Reference
+
+### Dual Workspaces (`My Brain` vs. `Simulation`)
+
+- **`My Brain`**: Your personal, blank-startable workspace isolated from demo data and wired to your selected personal vault folder.
+- **`Simulation`**: An isolated testing sandbox pre-loaded with fictional sample domains, nodes, and a sample vault so you can experiment safely.
+- **`Blank Start` / `Reset Simulation`**: Wipe `My Brain` back to a clean slate without touching `Simulation`, or reset `Simulation` to its original sample graph anytime.
+
+### Interactive Knowledge Map & Network Density
+
+- **Three Map View Modes**: Switch between **`Graph`** (interactive D3 force-directed knowledge constellation), **`List`** (structured table/cards by domain), and **`Map`** (cluster overview) right above the main viewport.
+- **D3 Network Density Overlay**: Toggle **`Network Density`** in the top-left of the Knowledge Map to reveal contour density bands, domain link concentrations, and top knowledge hub metrics.
+- **Canvas Navigation & Controls**: Drag nodes, zoom/pan freely, toggle orbit rotation, fit/re-center the camera (`Fit` / `Center`), filter by clicking any Life Domain in the left sidebar, or switch **Focus Mode** (`FOCUS MODE: ON/OFF`) in the top header.
+
+### Life Domains & 5-Level Sub-Domain Hierarchy
+
+- **Nested Sub-Domains (Up to 5 Levels)**: Organize top-level Main Domains (`Depth 0`) into nested sub-domains up to **Level 5** (`Depth 5` hard limit prevents runaway hierarchy explosion).
+- **`DOMAINS` (`Manage Domains`)**: Create Main Domains or child Sub-Domains, rename descriptions, inspect node counts, toggle **Scan Lock** per domain, or toggle **Local-Only AI Privacy** per domain.
+- **Automatic Link Pruning (`Clean Connections`)**: When linking notes into a sub-domain or moving notes via Brain Scan, unnecessary redundant connections to unrelated parent/sibling hubs can be pruned cleanly on both sides.
+
+### Brain Scan & Anti-Overscanning Organizer
+
+Launch **Brain Scan** from the left sidebar (**Scan**) or bottom action strip (**Brain Scan**):
+
+- **Anti-Overscanning Scope Selector**:
+  - **Quick / Depth-1 Default**: Scans unorganized/top-level notes and skips notes already inside sub-domains unless a sub-domain becomes overcrowded. Auto-creates sub-domains up to Depth 1 by default.
+  - **Deep / Existing Sub-Domains**: Inspects existing sub-domains as well; deeper splits (`Depth 2+`) are gated behind explicit manual **Deepen** actions.
+- **Per-Domain Scan Lock**: Lock any domain or newly created sub-domain (`scanLocked`) so future scans do not re-split or move its contents.
+- **Misplaced Note & Link Review**: Proposes moving misplaced notes to better-matching domains, creating Primary-Title sub-domains for clusters, creating filing rules for future quick notes, and moving notes on disk inside your connected vault.
+
+### Canonical Auto-Tagging & Cross-Domain Connections
+
+Launch **Auto-Tag & Link** from the bottom action strip:
+
+- **Canonical Tag Vocabulary**: Normalizes tags, removes noise tokens, resolves aliases to canonical forms, and suggests consistent tags for under-tagged notes.
+- **Tag-Driven Cross-Domain Linking**: Discovers hidden semantic relationships across different Life Domains that share canonical tags and proposes bilateral graph links.
+- **Vault YAML Frontmatter Sync**: Commits approved tags and `[[wiki-links]]` directly into your vault `.md` files with conflict safety.
+- **Cloud Confirmation Gate**: Before dispatching note excerpts to any remote cloud model for tag analysis, shows an explicit confirmation dialog (or executes completely offline using local rules / Ollama).
+
+### Node Inspector Studio
+
+Click any node on the Knowledge Map (or pick it from header search) to open the **Node Inspector**:
+
+- **Metadata & Content Editing**: Edit title, domain/sub-domain placement, tags, summary, and Markdown body with live sync back to the vault file if linked.
+- **Suggest Connections**: Analyzes the open note against candidate nodes (or proposes brand-new nodes even with zero existing candidates) and lets you **`Copy`** or **`Move`** relevant excerpts from the source note directly into the target node while cleanly stripping moved sections.
+- **Executive Summary & Suggest Tags**: One-click AI executive summaries and single-note tag extraction using your active AI engine.
+- **Analyze Connected File & Stored Copies**: Inspect/re-analyze imported binary or text attachments stored in IndexedDB and download original or converted copies.
+- **Local-Only AI Lock (`privateLocalOnly`)**: Mark an individual node as strictly local-only so cloud AI models can never receive its content.
+
+### Universal File Ingestion & Folder Connection
+
+- **Ingest Files (`Ingest Files`)**: Drop or pick `.md`, `.txt`, `.json`, `.csv`, `.pdf`, images, code, or office documents. Choose to store an original or converted readable copy (`markdown`, `text`, `json`, `csv`), match to existing Life Domains, or accept suggested new domains.
+- **Connect Folder (`Connect Folder`)**: Pick a local folder using the native directory picker (or drag-and-drop / folder input fallback) and choose your ingestion mode (including **Read, Summarize & Tag**).
+- **Clear Diagnostic Errors**: Surfaces specific, actionable failure reasons (`LLM Connection Refused`, `LLM Connection Timeout`, `LLM Connection Reset`, `Permission Denied`, `Path Not Found`, `Payload Too Large`, `Local-Only AI Privacy Lock`) with troubleshooting steps instead of generic errors. Also automatically retries without image attachments when a text-only local Ollama model rejects vision payloads.
+
+### Machine-Wide Local AI Discovery & Multi-Provider Router
+
+Click the **AI Selector Dropdown** in the top header (left of the search bar) or open the **`AI ROUTER`** tab:
+
+- **One-Click `Scan Local Models`**: Automatically discovers installed models and running local inference servers across your machine:
+  - **Running Servers**: Ollama (`11434`), LM Studio (`1234`), Jan (`1337`), llama.cpp / `llama-server` (`8080`), vLLM (`8000`), LocalAI (`8081`), GPT4All (`4891`).
+  - **On-Disk Model Stores**: Ollama manifest directories (`OLLAMA_MODELS`), custom local model folders (`LOCAL_MODELS_DIR`), GGUF shards, and HuggingFace Hub cache (`~/.cache/huggingface/hub`), with symlink-escape & SSRF metadata guards.
+- **Multi-Provider Support**: Built-in adapters for **Ollama**, **Google Gemini**, **OpenAI**, **Anthropic Claude**, and **Custom OpenAI-Compatible** endpoints, plus optional web-handoff providers in `AI ROUTER`.
+- **Zero-Restart Key Management**: Add, mask-check, or remove cloud API keys in the **API Keys** modal inside `AI ROUTER`, via `configure-keys.bat`, or via `npm run keys`.
+
+### Vault & Full-Text Search (`VAULT & SEARCH`)
+
+- **Open Any Folder or Starter Vault**: Point Second Brain OS at an existing Obsidian/Markdown directory without rearranging your folders, or initialize a clean starter layout (`Inbox`, `Projects`, `Reference`, `Sources`).
+- **Built-in Folder Browser & OS Picker**: Browse directories directly in the UI or launch the OS native folder dialog.
+- **External Edit Conflict Protection**: Detects concurrent edits from Obsidian, Notepad, or VS Code and saves conflict copies (`conflict-*.md`) instead of silently overwriting your writing.
+- **Filing Rules Manager**: Create pattern-to-folder rules (`Explicit Folder -> Filing Rules -> Confident Local Match -> Inbox`) that automatically route Quick Notes.
+- **FTS5 Index Maintenance**: Verify or rebuild the SQLite FTS5 index anytime.
+
+### Ask My Notes (`ASK & CHAT`) & Live AI Troubleshooter
+
+- **`ASK & CHAT` Tab**:
+  - Toggle **Ask My Notes** to retrieve grounded excerpts from your local SQLite FTS5 vault and web/YouTube sources with clickable **Evidence Reader** citations (`[1]`, `[2]`, …).
+  - Enforces an **explicit Cloud Confirmation Preview** showing exact excerpts before sending anything to Gemini, OpenAI, or Anthropic.
+  - Displays a live **Usage & Reset Panel** and lets you save any answer as a Markdown note.
+- **Floating Live AI Chat & Program Troubleshooter (`Ctrl+/`)**:
+  - Open from the bottom bar or press `Ctrl+/` to ask questions anywhere, OR switch to **Troubleshoot** mode to let your chosen AI inspect allowlisted app source files, propose scoped edits with side-by-side diffs, run build/typecheck verification, apply changes, or revert revisions safely.
+
+### Web & YouTube Research (`SOURCES & WEB`)
+
+- **Polite Web Crawler**: Crawl a single page or domain (default depth `1`, max `10` pages), respecting `robots.txt`, rate limits, and private/loopback SSRF redirect protections, and write clean Markdown site-index notes.
+- **YouTube Research**: Import YouTube URLs or paste `.srt`/`.vtt` transcripts and viewer comments (kept strictly separated from creator transcripts so viewer commentary never impersonates the speaker).
+- **Deferred Cards & Diff Refresh**: Use **"Generate cards later"** to extract study cards on demand, and refresh sources with side-by-side diff resolution that preserves your personal annotations.
+
+### Security, Encryption, Privacy Locks & MFA Readiness
+
+Open **`Security`** (shield button in the top-right header) to manage all local security controls:
+
+- **Local Master Password & Screen Lock**:
+  - Set a Master Password (minimum 8 characters) stored as a salted `scrypt` hash verified with `crypto.timingSafeEqual`, or supply `SECOND_BRAIN_MASTER_PASSWORD` in `.env` as a local override.
+  - **Rate-Limited Unlock**: Protects against brute-force attempts with exponential cooldown lockouts (`HTTP 429`) after 5 consecutive failures.
+  - **In-Memory Session Tokens & Idle Auto-Lock**: Session Bearer tokens and derived keys live strictly in RAM (never `localStorage` or `sessionStorage`). Configure an idle auto-lock timeout (`5`–`60` minutes or `Off`) or click the header **Lock** icon anytime.
+- **AES-256-GCM Encrypted Storage**:
+  - Automatically migrates and encrypts SQLite workspace snapshots (`brainWorkspace:*`) and chat history (`content`, `citations_json`, `sections_json`) at rest using a random 256-bit Data Encryption Key (DEK) wrapped with your password and zeroed from RAM when locked.
+  - Derives a Web Crypto `PBKDF2 -> AES-GCM-256` key in browser memory to encrypt IndexedDB stored file copies and purges plaintext workspace copies from browser `localStorage`.
+- **Encrypted Backup Archives**:
+  - Export full vault + metadata ZIP archives encrypted with **`AES-256-GCM + scrypt`** (`sb-encrypted-payload.json`), or export standard portable ZIPs. Restoring encrypted backups prompts for the backup decryption password.
+- **Local-Only AI Privacy Locks**:
+  - Lock specific **Nodes** (`Node Inspector -> Local-Only AI Lock`), entire **Life Domains** (`Security` modal or `Manage Domains`), or any note containing configurable **Privacy Trigger Tags** (default: `#private`, `#confidential`, `#local-only`, `#secret`).
+  - Enable **Strict Local-Only AI Mode** (`blockAllCloudAi`) to block *all* outbound cloud AI execution globally across every route (`HTTP 403 LOCAL_ONLY_PRIVACY_LOCK`), ensuring only local runtimes (Ollama / local servers) can run.
+  - Keep **Outbound Secret Redaction** enabled to scrub private keys, API tokens (`sk-...`, `AIza...`, `ghp_...`, `AKIA...`), Bearer headers, and SSN patterns before allowed cloud requests.
+- **MFA Readiness & Security Audit Log**:
+  - Built-in MFA configuration schema ready for future **TOTP authenticator app** and **WebAuthn / passkey** enrollment without re-architecting storage.
+  - View a tamper-logged **Local Security Audit Log** tracking setup, unlocks, failed attempts, locks, policy changes, blocked cloud AI calls, and encrypted backup exports.
+
+### Command Center Tabs (`TIMELINE` to `ANALYTICS`)
+
+- **`TIMELINE`**: Chronological activity feed across edits, quick notes, AI queries, scans, and imports.
+- **`PROJECTS`**: Track active projects, statuses, and linked knowledge areas.
+- **`GOALS`**: Manage Active Objectives alongside the sidebar Focus gauge & trend chart.
+- **`AGENTS`**: Manage your **Agent Roster** with custom names, roles, accent colors, and personality voices that shape `/api/brain/query` responses, plus select active agents directly from the AI Agent bar.
+- **`CONTEXT ENGINE`**: Toggle connected context sources and sync status.
+- **`INSIGHTS`**: Inspect synthesized insights surfaced from your graph.
+- **`AI ROUTER`**: Inspect backend provider connectivity, trigger machine-wide local model discovery, manage API keys, and configure Custom OpenAI-Compatible base URLs/models.
+- **`ANALYTICS`**: Graph metrics, domain coverage, and growth statistics.
+
+### Plugins, Encrypted Backups & Updates (`PLUGINS & BACKUP`)
+
+- **Safe Declarative Plugins**: Install, toggle, or remove declarative JSON plugins (zero remote JavaScript execution). See [`docs/PLUGIN_AUTHORING.md`](./docs/PLUGIN_AUTHORING.md).
+- **Backup & Restore**: Create standard or password-encrypted `.zip` backups (excluding `.env` and hidden files) and restore them safely to an empty vault path without overwriting existing files.
+- **In-App Updates & Windows Updater**: Connect a Git remote or GitHub repo URL, check for updates, pull cleanly via Git or zero-Git HTTPS GitHub Archive extraction (preserving `.env` and local vault data while blocking Zip-Slip), and restart cleanly—or run **`update-windows.bat`** (`update-windows.ps1`).
+
+---
+
+## Step-by-Step How-To Guides
+
+### 1. Start Your Personal Vault cleanly
+1. Switch the top workspace bar to **`My Brain`** (click **`Blank Start`** if you want to clear any starter state; **`Simulation`** stays untouched).
+2. Open the **`VAULT & SEARCH`** tab.
+3. Click **Open Existing Folder** (or browse/pick a directory) to connect an existing Markdown/Obsidian folder, or create a fresh starter vault.
+
+### 2. Connect Local AI Models Automatically
+1. Start Ollama (`ollama serve`, with `ollama pull qwen3:4b`) or launch LM Studio / Jan / `llama-server`.
+2. Open the top-header AI dropdown (next to **SECOND BRAIN OS**) or go to **`AI ROUTER`**.
+3. Click **`Scan Local Models`** to detect running local servers plus GGUF / Ollama / HuggingFace model caches across your machine.
+4. Select any discovered local model to use it across Quick Query, Folder Ingestion, Brain Scan, Auto-Tag, Ask My Notes, and Node Inspector.
+
+### 3. Capture Quick Notes & Let Filing Rules Route Them
+1. Press **`Ctrl+Shift+N`** (or **`Alt+N`**) from anywhere, or click inside the bottom quick-capture bar.
+2. Type your note (optional tags like `#projects` or `#private`) and press **`Enter`** (`Shift+Enter` for new lines).
+3. Second Brain OS saves a Markdown file via `Explicit Folder -> Filing Rules -> Confident Local Match -> Inbox` and offers **Open**, **Move** (with *"Always file similar notes here"*), and **Undo Filing**.
+
+### 4. Import a Folder & Organize with Brain Scan + Auto-Tag
+1. Click **`Connect Folder`** in the bottom strip, pick your folder, select **Read, Summarize & Tag** (or metadata-only), review domain suggestions, and commit.
+2. Click **`Auto-Tag & Link`** to normalize tags across notes and wire cross-domain links from shared canonical tags.
+3. Click **`Brain Scan`** to detect clusters under Main Domains, review proposed sub-domains (`Quick / Depth-1` default prevents over-splitting), optionally lock finished domains, and apply changes to both the graph and vault folders.
+
+### 5. Enable Master Password Encryption & Local-Only Privacy Locks
+1. Click **`Security`** (shield icon in the top-right header).
+2. Under **Master Password**, enter a strong password (8+ characters) and choose an **Idle Auto-Lock Timeout** (e.g., `15 minutes`), then save. Existing workspace snapshots and chat history are immediately encrypted at rest with `AES-256-GCM`.
+3. Switch to the **Privacy Locks** tab to:
+   - Enable **Strict Local-Only AI Mode** to block all cloud providers globally, and/or
+   - Toggle **Local-Only AI** on sensitive Life Domains (or individual nodes inside **Node Inspector**), and
+   - Customize **Local-Only Trigger Tags** (`private`, `confidential`, `local-only`, `secret`).
+4. Use the header **Lock** button anytime to zero active keys from memory and show the lock screen.
+
+### 6. Export & Restore an Encrypted Backup
+1. Open **`PLUGINS & BACKUP`**.
+2. Check **`Encrypt Backup Archive (AES-256-GCM + scrypt)`**, enter a backup password (6+ characters), and click **Download Backup ZIP**.
+3. To restore on a new folder/machine, select the `.zip`, enter your backup password when prompted, choose a clean destination folder, and restore.
+
+### 7. Add Optional Cloud AI Keys (No Restart Needed)
+- **In the UI**: Go to **`AI ROUTER`** -> click **`API Keys`**, enter your Gemini / OpenAI / Anthropic key, and save.
+- **From Windows / CLI**: Double-click **`configure-keys.bat`** or run `npm run keys`. Keys are written to backend `.env` and hot-reloaded on the next request.
+
+---
+
+## Keyboard Shortcuts
+
+| Shortcut | Action |
+| :--- | :--- |
+| `Ctrl+Shift+N` or `Alt+N` | Switch to Knowledge Map and focus the Quick Note bar |
+| `Enter` (in Quick Note) | Immediately save Quick Note as a Markdown `.md` file |
+| `Shift+Enter` (in Quick Note) | Insert a newline in the Quick Note editor |
+| `Ctrl+/` | Toggle the floating Live AI Chat & Program Troubleshooter widget |
+
+---
+
+## Configuration & Environment Variables
+
+Copy `.env.example` to `.env` (automatic on first run of `launch-windows.bat`). Never commit `.env` or share it.
+
+| Variable | Default | Purpose |
+| :--- | :--- | :--- |
+| `SECOND_BRAIN_HOST` | `127.0.0.1` | Loopback bind address (`0.0.0.0` not recommended) |
+| `SECOND_BRAIN_PORT` | `3000` | Server port |
+| `SECOND_BRAIN_VAULT_PATH` | *(auto)* | Optional explicit Markdown vault path |
+| `SECOND_BRAIN_DATA_DIR` | `./.second-brain-data` *(or `%LOCALAPPDATA%\SecondBrainOS`)* | SQLite FTS5 & security database directory outside the vault |
+| `SECOND_BRAIN_MASTER_PASSWORD` | *(empty)* | Optional `.env` Master Password override (leave empty to manage in UI) |
+| `OLLAMA_BASE_URL` | `http://127.0.0.1:11434` | Local Ollama API endpoint |
+| `OLLAMA_MODELS` | *(empty)* | Extra path-delimited directories for Ollama manifests |
+| `LOCAL_MODELS_DIR` | *(empty)* | Extra path-delimited folders to scan for GGUF/local models |
+| `CUSTOM_AI_BASE_URL` | `http://127.0.0.1:1234/v1` | Default Custom OpenAI-Compatible base URL (e.g., LM Studio, Jan, llama.cpp) |
+| `CUSTOM_AI_MODEL` | `local-model` | Default Custom OpenAI-Compatible model ID |
+| `CUSTOM_AI_API_KEY` | *(empty)* | Optional bearer key for custom endpoints |
+| `GEMINI_API_KEY` | *(empty)* | Optional Google Gemini API key |
+| `OPENAI_API_KEY` | *(empty)* | Optional OpenAI API key |
+| `ANTHROPIC_API_KEY` | *(empty)* | Optional Anthropic Claude API key |
+| `YOUTUBE_API_KEY` | *(empty)* | Optional YouTube Data API v3 key for live viewer comment threads |
+
+---
+
+## Troubleshooting & Extending
+
+- **Local LLM "Connection Refused" / "Timeout" during folder ingestion**: Verify Ollama/LM Studio/Jan is running and listening on the configured localhost port, click **`Scan Local Models`** in `AI ROUTER`, or reduce the batch size when analyzing large folders on limited VRAM.
+- **Forgot Master Password**: Remove or reset `SECOND_BRAIN_MASTER_PASSWORD` in `.env` if set via env override; for UI-configured passwords, data encrypted with the wrapped DEK cannot be decrypted without the original Master Password (plaintext Markdown vault files on disk remain accessible unless backed up only inside an encrypted archive).
+- **Run Automated Tests & Typechecks**:
+  ```bash
+  npm run lint
+  npm test
+  ```
+- **Extending Providers & Plugins**:
+  - Provider adapters: [`docs/PROVIDER_ADAPTERS.md`](./docs/PROVIDER_ADAPTERS.md)
+  - Declarative plugins: [`docs/PLUGIN_AUTHORING.md`](./docs/PLUGIN_AUTHORING.md)

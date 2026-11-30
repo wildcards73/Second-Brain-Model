@@ -1,0 +1,12 @@
+node_modules/
+build/
+dist/
+coverage/
+.DS_Store
+*.log
+logs/
+.env*
+!.env.example
+.second-brain-data/
+.second-brain-updater.json
+

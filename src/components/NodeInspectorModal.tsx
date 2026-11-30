@@ -285,11 +285,8 @@ export const NodeInspectorModal: React.FC<NodeInspectorModalProps> = ({
     node?.title,
     node?.domainId,
     node?.customColor,
-<<<<<<< HEAD
     node?.personalProfile,
-=======
     node?.privateLocalOnly,
->>>>>>> da709b12c20a1139bb9bb8aaa1ccf92128861162
   ]);
 
   const parsedCurrentTags = tagsText.split(',').map((t) => t.trim()).filter(Boolean);
