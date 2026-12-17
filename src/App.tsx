@@ -8,6 +8,7 @@ import {
   Maximize2,
   Minimize2,
   RotateCcw,
+  LayoutGrid,
   X,
 } from 'lucide-react';
 import {
@@ -190,6 +191,7 @@ export default function App() {
   const [preferredModelsByProvider, setPreferredModelsByProvider] = useState<
     Partial<Record<BackendProviderId, string>>
   >({});
+  const [quickActionsOpen, setQuickActionsOpen] = useState(false);
   const [quickNoteFocusTrigger, setQuickNoteFocusTrigger] = useState(0);
   const [sampleBannerDismissed, setSampleBannerDismissed] = useState(false);
   const [liveChatOpen, setLiveChatOpen] = useState(false);
@@ -283,6 +285,7 @@ export default function App() {
       setSelectedNodeId(null);
       setActiveModal(null);
       setSecurityModalOpen(false);
+      setQuickActionsOpen(false);
       setLiveChatOpen(false);
       setLockReason('idle-timeout');
       setSecurityStatus((prev) => (prev ? { ...prev, locked: true } : prev));
@@ -491,18 +494,21 @@ export default function App() {
 
   useEffect(() => {
     const onGlobalKey = (e: KeyboardEvent) => {
+      if (!securityReady || !workspaceRestored || isVaultLocked || isSwitchingWorkspace) return;
       if ((e.ctrlKey && e.shiftKey && e.key.toLowerCase() === 'n') || (e.altKey && e.key.toLowerCase() === 'n')) {
         e.preventDefault();
-        setCenterTab('knowledge-map');
+        if (activeModal || securityModalOpen || selectedNodeId) return;
+        setQuickActionsOpen(true);
         setQuickNoteFocusTrigger((c) => c + 1);
       } else if (e.ctrlKey && e.key === '/') {
         e.preventDefault();
+        setQuickActionsOpen(false);
         setLiveChatOpen((prev) => !prev);
       }
     };
     window.addEventListener('keydown', onGlobalKey);
     return () => window.removeEventListener('keydown', onGlobalKey);
-  }, []);
+  }, [securityReady, workspaceRestored, isVaultLocked, isSwitchingWorkspace, activeModal, securityModalOpen, selectedNodeId]);
 
   useEffect(() => {
     if (!workspaceRestored || isVaultLocked) return;
@@ -2693,6 +2699,7 @@ export default function App() {
   const handleLockNow = useCallback(async () => {
     setSecurityModalOpen(false);
     setActiveModal(null);
+    setQuickActionsOpen(false);
     setSelectedNodeId(null);
     setLiveChatOpen(false);
     try {
@@ -2945,7 +2952,7 @@ export default function App() {
           />
         )}
 
-        {/* Center Main Viewport + Bottom Activity/Upcoming/Quick Actions */}
+        {/* Center Main Viewport */}
         <div className="flex-1 min-w-0 flex flex-col gap-3">
           {/* Center HUD Frame */}
           <section className="hud-panel hud-panel-glow flex-1 flex flex-col overflow-hidden min-h-[520px]">
@@ -2992,6 +2999,19 @@ export default function App() {
                   </div>
                 )}
 
+                {centerTab === 'knowledge-map' && (
+                  <button
+                    type="button"
+                    onClick={() => { setQuickActionsOpen(true); setQuickNoteFocusTrigger((c) => c + 1); }}
+                    disabled={isSwitchingWorkspace}
+                    aria-haspopup="dialog"
+                    aria-expanded={quickActionsOpen}
+                    title="Open note capture and workspace actions (Ctrl+Shift+N)"
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-cyan-500/30 bg-[#040c1a] text-cyan-200 hover:text-white hover:border-cyan-400 disabled:opacity-50 transition-colors cursor-pointer text-[11px] font-medium"
+                  >
+                    <LayoutGrid className="w-3.5 h-3.5" /> Actions
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => setIsCenterExpanded((v) => !v)}
@@ -3119,26 +3139,35 @@ export default function App() {
             </div>
           </section>
 
-          {/* Bottom Strip (Quick Note Bar + Quick Actions) */}
-          {!isCenterExpanded && (
-            <BottomCenterStrip
-              onQuickAction={handleQuickAction}
-              vaultStatus={vaultStatus}
-              recentVaultDocs={recentVaultDocs}
-              activeProviderLabel={activeProviderLabel}
-              onOpenVaultNote={handleOpenVaultNoteFromUi}
-              onOpenImportSource={() => setCenterTab('sources-web')}
-              onOpenAskMyNotes={() => setCenterTab('ask-chat')}
-              onOpenLiveChat={(nextMode) => {
-                setLiveChatMode(nextMode);
-                setLiveChatOpen(true);
-              }}
-              onVaultChanged={() => void syncVaultToMap()}
-              quickNoteFocusTrigger={quickNoteFocusTrigger}
-            />
-          )}
         </div>
       </main>
+
+      {/* On-demand note capture and actions; never part of the page layout. */}
+      <BottomCenterStrip
+        key={workspaceMode}
+        open={quickActionsOpen && !isSwitchingWorkspace}
+        onClose={() => setQuickActionsOpen(false)}
+        onQuickAction={(action) => {
+          setQuickActionsOpen(false);
+          handleQuickAction(action);
+        }}
+        vaultStatus={vaultStatus}
+        recentVaultDocs={recentVaultDocs}
+        activeProviderLabel={activeProviderLabel}
+        onOpenVaultNote={(relativePath) => {
+          setQuickActionsOpen(false);
+          handleOpenVaultNoteFromUi(relativePath);
+        }}
+        onOpenImportSource={() => { setQuickActionsOpen(false); setCenterTab('sources-web'); }}
+        onOpenAskMyNotes={() => { setQuickActionsOpen(false); setCenterTab('ask-chat'); }}
+        onOpenLiveChat={(nextMode) => {
+          setQuickActionsOpen(false);
+          setLiveChatMode(nextMode);
+          setLiveChatOpen(true);
+        }}
+        onVaultChanged={() => void syncVaultToMap()}
+        quickNoteFocusTrigger={quickNoteFocusTrigger}
+      />
 
       {/* Node Inspector Drawer */}
       <NodeInspectorModal
