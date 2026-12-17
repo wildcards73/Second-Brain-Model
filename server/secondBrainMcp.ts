@@ -6,6 +6,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { z } from 'zod';
 import type { LocalBrainDatabase, VaultDocRow } from './db.ts';
+import { assertReviewTask, recordReview } from './organizerReview.ts';
 import { assertStorageTask, storageReceipt, recordStorage, confirmStorageRead } from './researchStorage.ts';
 import { folderToDomainId, STARTER_FOLDERS, parseMarkdownNote, resolveVaultPath, sha256, type VaultManager } from './vaultManager.ts';
 import { redactSensitiveText, type SecurityManager } from './security.ts';
@@ -211,7 +212,13 @@ export function installSecondBrainMcp(app: Express, db: LocalBrainDatabase, vaul
       audit(action, false); return genericFailure('MCP tool unavailable or blocked by Second Brain settings.');
     }
     try {
+      const taskId = organizer && args && typeof args === 'object' && 'organizerTaskId' in args ? (args as {organizerTaskId?:string}).organizerTaskId : undefined;
+      if (taskId) {
+        try { assertReviewTask(db, security, vault, taskId); }
+        catch { throw new ToolError('Organizer task reference is not active or does not match the current vault.'); }
+      }
       const result = fn(args);
+      if (taskId) recordReview(db, taskId, name, args, result);
       audit(action, true);
       return publicResult(result);
     } catch (error) {
@@ -228,11 +235,12 @@ export function installSecondBrainMcp(app: Express, db: LocalBrainDatabase, vaul
     const server = new McpServer({ name: organizer ? 'second-brain-organizer' : 'second-brain', version: '1.0.0' });
     const guard = <T>(name: ToolName, fn: (args: T) => unknown) => guarded(name, tokenHash, organizer, fn);
     const annotation = (name: ToolName) => ({ readOnlyHint: !tools.find(t => t.name === name)?.write, destructiveHint: false, openWorldHint: false });
-    const desc = (name: ToolName) => name === 'list_notes' ? 'List accessible vault and knowledge-map note metadata, using nextAfter to paginate. No note content is modified.' : tools.find(t => t.name === name)!.description;
-    if (permitted(c, 'get_system_status', organizer)) server.registerTool('get_system_status', { description: desc('get_system_status'), annotations: annotation('get_system_status') },
+    const reviewArg: z.ZodRawShape = organizer ? { organizerTaskId: taskReference.describe('Supply the active Second Brain organization task ID from your instructions to record verified read evidence.') } : {};
+    const desc = (name: ToolName) => (name === 'list_notes' ? 'List accessible vault and knowledge-map note metadata, using nextAfter to paginate. No note content is modified.' : organizer && name==='get_note' ? 'Read an accessible note by ID.' : tools.find(t => t.name === name)!.description) + (organizer ? ' Include organizerTaskId for task-linked verification.' : '');
+    if (permitted(c, 'get_system_status', organizer)) server.registerTool('get_system_status', { description: desc('get_system_status'), ...(organizer ? {inputSchema: reviewArg} : {}), annotations: annotation('get_system_status') },
       guard('get_system_status', () => ({ connected: true, vaultMode: vault.getActiveVaultConfig().isSampleVault ? 'sample' : 'local', readOnly: organizer || config().readOnly, ...(organizer ? { credential: 'organizer' } : {}) })));
     if (permitted(c, 'search_knowledge', organizer)) server.registerTool('search_knowledge', {
-      description: desc('search_knowledge'), inputSchema: { query: z.string().trim().min(1).max(250), limit: z.number().int().min(1).max(20).default(10) }, annotations: annotation('search_knowledge'),
+      description: desc('search_knowledge'), inputSchema: { ...reviewArg, query: z.string().trim().min(1).max(250), limit: z.number().int().min(1).max(20).default(10) }, annotations: annotation('search_knowledge'),
     }, guard('search_knowledge', ({ query, limit }: { query: string; limit: number }) => {
       const ctx = context();
       const matches: Array<Omit<AccessibleNote, 'body'>> = [];
@@ -249,7 +257,7 @@ export function installSecondBrainMcp(app: Express, db: LocalBrainDatabase, vaul
       return { matches, note: 'Keyword search; private, stale, non-Markdown, and connected files are excluded.' };
     }));
     if (permitted(c, 'get_note', organizer)) server.registerTool('get_note', {
-      description: desc('get_note'), inputSchema: { id: idSchema, researchTaskId: taskReference }, annotations: annotation('get_note'),
+      description: desc('get_note'), inputSchema: { id: idSchema, ...(organizer ? reviewArg : {researchTaskId: taskReference}) }, annotations: annotation('get_note'),
     }, guard('get_note', ({ id, researchTaskId }: { id: string; researchTaskId?: string }) => {
       if (organizer && researchTaskId) throw new ToolError('Organizer access cannot confirm research storage receipts.');
       checkTask(researchTaskId, id);
@@ -261,14 +269,14 @@ export function installSecondBrainMcp(app: Express, db: LocalBrainDatabase, vaul
       if (researchTaskId && note.contentHash && note.body.length <= 24000) confirmStorageRead(db, vault, researchTaskId, id, note.contentHash);
       return { ...note, body: note.body.slice(0, 24000), truncated: note.body.length > 24000 };
     }));
-    if (permitted(c, 'list_folders', organizer)) server.registerTool('list_folders', { description: desc('list_folders'), annotations: annotation('list_folders') },
+    if (permitted(c, 'list_folders', organizer)) server.registerTool('list_folders', { description: desc('list_folders'), ...(organizer ? {inputSchema: reviewArg} : {}), annotations: annotation('list_folders') },
       guard('list_folders', () => {
         const ctx = context();
         return { folders: [...new Set(db.listVaultDocs().filter(d => ctx.read(d)).map(d => d.folder))].sort().slice(0, 200) };
       }));
     if (permitted(c, 'list_notes', organizer)) server.registerTool('list_notes', {
       description: desc('list_notes'), annotations: annotation('list_notes'),
-      inputSchema: { after: idSchema.optional(), limit: z.number().int().min(1).max(20).default(10) },
+      inputSchema: { ...reviewArg, after: idSchema.optional(), limit: z.number().int().min(1).max(20).default(10) },
     }, guard('list_notes', ({ after, limit }: { after?: string; limit: number }) => {
       const ctx = context();
       // Stable ID ordering; no totals, raw offsets, or private-note identifiers.

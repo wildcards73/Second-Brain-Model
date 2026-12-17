@@ -372,6 +372,15 @@ export class LocalBrainDatabase {
         verified_at TEXT
       );
 
+      CREATE TABLE IF NOT EXISTS hermes_organizer_receipts (
+        task_id TEXT NOT NULL REFERENCES hermes_tasks(id) ON DELETE CASCADE,
+        tool TEXT NOT NULL,
+        note_id TEXT NOT NULL,
+        detail TEXT NOT NULL,
+        observed_at TEXT NOT NULL,
+        PRIMARY KEY (task_id, tool, note_id)
+      );
+
       CREATE TABLE IF NOT EXISTS security_audit_log (
         id TEXT PRIMARY KEY,
         event_type TEXT NOT NULL,

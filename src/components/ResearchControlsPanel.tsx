@@ -57,6 +57,7 @@ export function ResearchControlsPanel({ value, onChange, domains, onDomainsChang
 
 export function ResearchTaskDetails({ task }: { task: HermesTask }) {
   const organizer = task.toolScope === 'profile_organizer';
+  const review=task.organizerVerification;
   const r = task.research;
   if (!r) return null;
   const p = task.researchProgress;
@@ -79,6 +80,16 @@ export function ResearchTaskDetails({ task }: { task: HermesTask }) {
     {p && <div className="text-[11px] text-slate-400">{telemetryLabel}. Observed counts are not exact.</div>}
     {p?.stopReason && <div className="p-2 rounded-lg border border-amber-500/30 bg-amber-500/10 text-xs text-amber-100">
       {p.stopReason === 'scope_violation' ? 'Out-of-scope tool activity observed: '+(p.outOfScopeTool||'unknown tool')+'. Execution may already have occurred.' : p.stopReason === 'time_limit' ? 'Time limit reached.' : 'Observed tool-call limit reached.'} {terminal ? 'Run has ended.' : p.stopRequestedAt ? 'Stop requested; awaiting Hermes confirmation.' : 'Watchdog is requesting a stop.'}
+    </div>}
+    {organizer && <div className={`rounded-lg border p-2 text-xs ${review?.status==='verified' ? 'border-emerald-500/30 text-emerald-200 bg-emerald-500/10' : 'border-amber-500/30 text-amber-200 bg-amber-500/10'}`}>
+      <strong>Organizer evidence: </strong>{review?.status==='verified'?'Verified MCP review evidence':review?.status==='partial'?'Partial evidence — review not verified':'No task-linked MCP evidence'}
+      <div className="mt-1">System status: {review?.statusChecked?'verified':'not verified'} · Inventory: {review?.inventoryChecked?'verified':'not verified'} · Inventoried notes: {review?.inventoryNoteCount ?? 0}</div>
+      {review?.emptyInventory && <div className="mt-1">The first inventory page was empty.</div>}
+      {!!review?.readNoteIds.length && <details className="mt-1"><summary>Actual note IDs read ({review.readNoteIds.length})</summary><div className="break-all">{review.readNoteIds.join(', ')}</div></details>}
+      {!!review?.truncatedNoteIds.length && <div className="mt-1">Truncated note reads: {review.truncatedNoteIds.join(', ')}</div>}
+      {!!review?.unknownNoteIds.length && <div className="mt-1">Unverified note IDs in output: {review.unknownNoteIds.join(', ')}</div>}
+      {review?.lastActivityAt && <div className="mt-1">Last recorded MCP evidence: {new Date(review.lastActivityAt).toLocaleString()}</div>}
+      <div className="mt-1 text-[11px]">Checks authenticated task-linked reads, not the accuracy of every recommendation. A nonempty inventory requires a real note read cited in the output.</div>
     </div>}
     {r.requireStorage && <div className={`rounded-lg border p-2 text-xs ${task.storageVerification?.status === 'verified' ? 'border-emerald-500/30 text-emerald-200 bg-emerald-500/10' : 'border-amber-500/30 text-amber-200 bg-amber-500/10'}`}>
       <strong>Vault storage: </strong>{task.storageVerification?.status === 'verified' ? (task.storageVerification.kind === 'reused' ? 'Existing identical note verified' : 'Note saved and read back') : task.storageVerification?.status === 'awaiting_readback' ? 'Note saved; awaiting matching MCP readback' : task.storageVerification?.status === 'changed' ? 'Saved note no longer matches receipt' : 'No verified MCP receipt'}

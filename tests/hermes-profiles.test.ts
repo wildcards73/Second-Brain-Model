@@ -34,7 +34,7 @@ test('Profile-specific routes and credentials survive queue, stop, approval, SSE
   let researchEvents = true;
   let serial=0;
   const traffic: {route:string; auth:string; method:string; body:any}[]=[];
-  const states=new Map<string,{status:string;session:string;approval?:boolean}>();
+  const states=new Map<string,{status:string;session:string;approval?:boolean;output?:string}>();
   const streams=new Map<string,http.ServerResponse>();
   function gatewayHandler(mode:'shared'|'standalone') {
     return async (req:http.IncomingMessage,res:http.ServerResponse)=>{
@@ -61,7 +61,7 @@ test('Profile-specific routes and credentials survive queue, stop, approval, SSE
       if(match[2]==='events'){res.writeHead(200,{'Content-Type':'text/event-stream'});res.write(': ready\n\n');streams.set(ref,res);return;}
       if(match[2]==='stop'){state.status='stopping';return answer({status:'stopping'});}
       if(match[2]==='approval'){state.status='running';state.approval=false;return answer({status:'running'});}
-      return answer({run_id:id,status:state.status,session_id:state.session,output:'Test output',pending_controls:state.approval?[{kind:'approval',prompt_id:'review-1',execution_generation:2,description:'Fictional approval'}]:[]});
+      return answer({run_id:id,status:state.status,session_id:state.session,output:state.output||'Test output',pending_controls:state.approval?[{kind:'approval',prompt_id:'review-1',execution_generation:2,description:'Fictional approval'}]:[]});
     };
   }
   const shared=http.createServer(gatewayHandler('shared')), standalone=http.createServer(gatewayHandler('standalone'));
@@ -79,6 +79,7 @@ test('Profile-specific routes and credentials survive queue, stop, approval, SSE
   const local='http://127.0.0.1:'+address.port;
   const api=(route:string,body?:object,headers:Record<string,string>={})=>fetch(local+'/api/'+route,{method:body?'POST':'GET',headers:{'Content-Type':'application/json',...headers},...(body?{body:JSON.stringify(body)}:{})});
   let client:Client|undefined;
+  let orgClient:Client|undefined;
   try {
     assert.equal((await api('hermes/profiles')).status,200);
     const register={name:'research',label:'Research Agent',purpose:'research',routing:'shared',key:'research-key'};
@@ -141,24 +142,49 @@ test('Profile-specific routes and credentials survive queue, stop, approval, SSE
     assert.throws(()=>control.queue({...orgInput,profileId:research.id}),/matching registered profile/);
     const org = control.queue(orgInput);
     await assert.rejects(control.start(org.id,true),/Organizer token/);
-    assert.equal((await api('mcp/organizer/rotate-token',{})).status,200);
+    const orgTokenResponse=await api('mcp/organizer/rotate-token',{});assert.equal(orgTokenResponse.status,200);
+    const {token:orgToken}=await orgTokenResponse.json();
+    orgClient=new Client({name:'organizer-test',version:'1'});await orgClient.connect(new StreamableHTTPClientTransport(new URL(local+'/mcp/organizer'),{requestInit:{headers:{Authorization:'Bearer '+orgToken}}}));
+    const orgCall=async(name:string,args:Record<string,unknown>={})=>orgClient!.callTool({name,arguments:args});
     organizerRows=[web];await assert.rejects(control.start(org.id,true),/unrelated tools/);
     organizerRows=[{name:'mcp-second_brain',enabled:true,tools:['mcp__second_brain__create_note']}];
     await assert.rejects(control.start(org.id,true),/unrelated tools/);
-    organizerRows=[];
+    organizerRows=[{name:'tool_search',enabled:true,tools:['tool_search','tool_describe','tool_call']}];
     const orgRun = await control.start(org.id,true);
     const orgRef='knowledge-organizer/'+orgRun.runId;
     const submission=traffic.find(t=>t.route==='/p/knowledge-organizer/v1/runs'&&t.method==='POST');
     assert.equal(submission?.auth,'Bearer organizer-key');
     assert.match(JSON.stringify(submission?.body),/READ-ONLY REVIEW/);
-    assert.match(JSON.stringify(submission?.body),/list_notes/);
+    assert.match(JSON.stringify(submission?.body),/list_notes/);assert.match(JSON.stringify(submission?.body),new RegExp(org.id));
     await waitFor(()=>streams.has(orgRef));
+    streams.get(orgRef)!.write('event: tool.started\ndata: {"tool":"tool_describe"}\n\n');
     streams.get(orgRef)!.write('event: tool.started\ndata: {"tool":"mcp__second_brain__list_notes"}\n\n');
     await waitFor(()=>Boolean((db.db.prepare('SELECT observed_tools_json FROM hermes_research_guards WHERE task_id=?').get(org.id) as any).observed_tools_json.includes('list_notes')));
+    // A forged model response and observed tool names alone are not evidence.
     states.get(orgRef)!.status='completed';
     const orgResult=(await control.list(org.id)).tasks.find(t=>t.id===org.id)!;
-    assert.equal(orgResult.status,'completed');assert.equal(orgResult.storageVerification,undefined);
-    assert.deepEqual(orgResult.researchProgress?.observedTools,['mcp__second_brain__list_notes']);
+    assert.equal(orgResult.status,'failed');assert.equal(orgResult.organizerVerification?.status,'missing');assert.equal(orgResult.storageVerification,undefined);
+    assert.deepEqual(orgResult.researchProgress?.observedTools,['tool_describe','mcp__second_brain__list_notes']);
+    const realOrg=control.queue(orgInput);
+    assert((await orgCall('get_system_status',{organizerTaskId:realOrg.id})).isError);
+    const realOrgRun=await control.start(realOrg.id,true);
+    const realRef='knowledge-organizer/'+realOrgRun.runId;
+    assert((await orgCall('get_system_status',{organizerTaskId:org.id})).isError);
+    assert(!(await orgCall('get_system_status',{organizerTaskId:realOrg.id})).isError);
+    assert(!(await orgCall('list_notes',{organizerTaskId:realOrg.id,limit:5})).isError);
+    assert(!(await orgCall('get_note',{organizerTaskId:realOrg.id,id:saved.docId})).isError);
+    assert((await orgCall('get_note',{organizerTaskId:realOrg.id,id:'note-1000000000000-x'})).isError);
+    const activeEvidence=(await control.list(realOrg.id)).tasks.find(t=>t.id===realOrg.id)!.organizerVerification!;
+    assert.equal(activeEvidence.status,'partial');assert.deepEqual(activeEvidence.readNoteIds,[saved.docId]);
+    states.get(realRef)!.output='Recommend tags for '+saved.docId;states.get(realRef)!.status='completed';
+    const valid=(await control.list(realOrg.id)).tasks.find(t=>t.id===realOrg.id)!;
+    assert.equal(valid.status,'completed');assert.equal(valid.organizerVerification?.status,'verified');
+    const forgedOrg=control.queue(orgInput);
+    const forgedRun=await control.start(forgedOrg.id,true);const forgedRef='knowledge-organizer/'+forgedRun.runId;
+    await orgCall('get_system_status',{organizerTaskId:forgedOrg.id});await orgCall('list_notes',{organizerTaskId:forgedOrg.id});await orgCall('get_note',{organizerTaskId:forgedOrg.id,id:saved.docId});
+    states.get(forgedRef)!.output='Recommend for '+saved.docId+' and note-1000000000000-x';states.get(forgedRef)!.status='completed';
+    const forged=(await control.list(forgedOrg.id)).tasks.find(t=>t.id===forgedOrg.id)!;
+    assert.equal(forged.status,'failed');assert.deepEqual(forged.organizerVerification?.unknownNoteIds,['note-1000000000000-x']);
     const unsafeOrg=control.queue(orgInput);
     const unsafeOrgRun=await control.start(unsafeOrg.id,true);
     const unsafeRef='knowledge-organizer/'+unsafeOrgRun.runId;
@@ -203,7 +229,7 @@ test('Profile-specific routes and credentials survive queue, stop, approval, SSE
     assert(traffic.filter(t=>t.route.startsWith('/p/research/')).every(t=>t.auth==='Bearer research-key'));
     assert(!traffic.some(t=>t.route==='/v1/runs'&&t.auth==='Bearer default-key'));
   }finally {
-    services.hermesControl.stopResearchWatchdog();control.stopResearchWatchdog();await client?.close();
+    services.hermesControl.stopResearchWatchdog();control.stopResearchWatchdog();await orgClient?.close();await client?.close();
     for(const x of streams.values())x.end();
     server.closeAllConnections();shared.closeAllConnections();standalone.closeAllConnections();
     await Promise.all([server,shared,standalone].map(s=>new Promise<void>(r=>s.close(()=>r()))));

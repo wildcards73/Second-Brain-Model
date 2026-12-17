@@ -47,6 +47,18 @@ export interface HermesApproval {
   description: string;
 }
 
+export interface OrganizerReviewVerification {
+  status: 'verified' | 'partial' | 'missing';
+  statusChecked: boolean;
+  inventoryChecked: boolean;
+  inventoryNoteCount: number;
+  readNoteIds: string[];
+  truncatedNoteIds: string[];
+  emptyInventory: boolean;
+  unknownNoteIds: string[];
+  lastActivityAt?: string;
+}
+
 export interface HermesTask {
   id: string;
   status: HermesTaskState;
@@ -55,6 +67,7 @@ export interface HermesTask {
   research?: ResearchControls;
   researchProgress?: ResearchProgress;
   storageVerification?: ResearchStorageVerification;
+  organizerVerification?: OrganizerReviewVerification;
   toolScope?: HermesToolScope;
   profileId?: string;
   profileLabel?: string;

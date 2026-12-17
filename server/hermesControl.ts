@@ -1,4 +1,5 @@
 import { parseToolInventory, scopeProblem, isProfileScope } from './hermesToolScope.ts';
+import { verifyReview } from './organizerReview.ts';
 import { organizerMcpProblem } from './secondBrainMcp.ts';
 import { assertStorageReady, verifyStorage, vaultHash } from './researchStorage.ts';
 import type { VaultManager } from './vaultManager.ts';
@@ -94,19 +95,19 @@ class Gateway {
       const runs = features.run_submission === true && features.run_status === true;
       return {
         connected: true, runs, stop: features.run_stop === true,
-        events: features.run_events_sse === true, approval: features.run_approval === true,
+        events: features.run_events_sse === true, approval: features.run_approval === true || features.run_approval_response === true,
         message: runs ? 'Hermes Runs API available.' : 'This connection does not advertise the Runs API.',
       };
     } catch (error) {
       return { connected: false, runs: false, stop: false, events: false, approval: false,
         message: error instanceof HermesControlError && error.status === 404
-          ? 'Runs capability discovery is unavailable on this Hermes version. Update Hermes before using Agent Center.'
+          ? 'Hermes returned 404 for capability discovery. Check the registered profile name/route and gateway; update Hermes only if the capability endpoint is unsupported.'
           : errorText(error) };
     }
   }
 }
 
-type StoredTask = HermesTask & { gatewayBase?: string; storageVaultHash?: string };
+type StoredTask = HermesTask & { gatewayBase?: string; storageVaultHash?: string; organizerVaultHash?: string };
 interface TaskRow { id: string; status: HermesTaskState; run_id: string | null; payload: string; }
 
 export class HermesControl {
@@ -192,8 +193,9 @@ export class HermesControl {
   }
 
   private asPublic(task: StoredTask): HermesTask {
-    const { gatewayBase: _gateway, storageVaultHash: _storageVaultHash, ...rest } = task;
+    const { gatewayBase: _gateway, storageVaultHash: _storageVaultHash, organizerVaultHash: _organizerVaultHash, ...rest } = task;
     return { ...rest, ...(task.research ? { researchProgress: this.researchGuard.progress(task.id) } : {}),
+      ...(task.toolScope==='profile_organizer' && !TERMINAL.has(task.status) ? {organizerVerification:verifyReview(this.db,task.id,task.output)} : {}),
       ...(task.research?.requireStorage && !TERMINAL.has(task.status) ? { storageVerification: verifyStorage(this.db, this.vault, task.id) } : {}) };
   }
 
@@ -221,6 +223,7 @@ export class HermesControl {
     if (TERMINAL.has(status)) {
       task.finishedAt = at;
       task.approvals = [];
+      if (task.toolScope==='profile_organizer') task.organizerVerification=verifyReview(this.db,task.id,task.output);
       if (task.research?.requireStorage) task.storageVerification = verifyStorage(this.db, this.vault, task.id);
       if (task.research) this.researchGuard.settle(task.id, task.gatewayStatus || status);
     }
@@ -374,6 +377,10 @@ export class HermesControl {
       next = 'failed';
       task.error = 'Hermes completed, but required Second Brain storage was not verified. Review output and save/read back through MCP in a new task.';
     }
+    if (next === 'completed' && task.toolScope === 'profile_organizer' && verifyReview(this.db, task.id, task.output).status !== 'verified') {
+      next = 'failed';
+      task.error = 'Hermes completed, but the Organizer review lacks task-linked MCP evidence or cites an unverified note ID. Review the receipt panel and run a fresh task.';
+    }
     // Canonical approval identities only. Never guess or bulk-approve.
     task.approvals = this.extractApprovals(data.pending_controls);
     if (next !== task.status) this.transition(task, next, next === 'failed' && task.gatewayStatus === 'completed'
@@ -421,6 +428,8 @@ export class HermesControl {
         if (task.toolScope === 'profile_organizer') {
           const problem = organizerMcpProblem(this.db);
           if (problem) throw new HermesControlError(409, problem);
+          if (!this.vault) throw new HermesControlError(409, 'Vault unavailable.');
+          task.organizerVaultHash=vaultHash(this.vault);
         }
         if (isProfileScope(task.toolScope) && !cap.events) throw new HermesControlError(409, 'Profile-observed tasks require Hermes tool event support.');
         const error = scopeProblem(task.toolScope, inventory, task.research?.requireStorage);
@@ -433,7 +442,7 @@ export class HermesControl {
       }
       this.resolveProfile(profileId, endpoint);
       const objective = task.workingFolder ? `Working folder requested by user (not a sandbox): ${task.workingFolder}\n\n${task.prompt}` : task.prompt;
-      let input = task.research ? task.toolScope === 'profile_organizer' ? organizerInstructions(task.research, objective) : researchInstructions(task.research, objective, task.id) : objective;
+      let input = task.research ? task.toolScope === 'profile_organizer' ? organizerInstructions(task.research, objective, task.id) : researchInstructions(task.research, objective, task.id) : objective;
       if (isProfileScope(task.toolScope) && task.toolScope !== 'profile_organizer') input = 'PROFILE TOOL POLICY: Use only Second Brain MCP' + (task.toolScope === 'profile_research' ? ' and web_search/web_extract/web_fetch' : ' (no web tools)') + '. Do not call any other tool. If necessary tools are unavailable, stop and report the limitation. Second Brain monitors reported tool starts, but cannot prevent all execution.\n\n' + input;
       // Continuation grants access to the gateway's saved transcript. Check
       // the locally known prior instructions/output against current policy;
