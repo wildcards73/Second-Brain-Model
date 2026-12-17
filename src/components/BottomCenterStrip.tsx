@@ -18,12 +18,15 @@ import {
   Wrench,
   ScanSearch,
   Tags,
+  X,
 } from 'lucide-react';
 import type { QuickNoteSaveResult, VaultDocSummary, VaultStatusInfo } from '../types/brain';
 import { apiFetch } from '../utils/securityClient';
 import type { LiveChatWidgetMode } from './LiveAiChatWidget';
 
 interface BottomCenterStripProps {
+  open: boolean;
+  onClose: () => void;
   onQuickAction: (
     action:
       | 'new-note'
@@ -48,6 +51,8 @@ interface BottomCenterStripProps {
 }
 
 export const BottomCenterStrip: React.FC<BottomCenterStripProps> = ({
+  open,
+  onClose,
   onQuickAction,
   vaultStatus,
   recentVaultDocs,
@@ -69,15 +74,21 @@ export const BottomCenterStrip: React.FC<BottomCenterStripProps> = ({
   const [alwaysRuleChecked, setAlwaysRuleChecked] = useState(false);
   const [rulePatternInput, setRulePatternInput] = useState('');
 
+  const dialogRef = useRef<HTMLDialogElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const pendingTokenRef = useRef<string | null>(null);
   const inFlightRef = useRef(false);
 
   useEffect(() => {
-    if (quickNoteFocusTrigger > 0) {
+    const dialog = dialogRef.current;
+    if (!dialog) return;
+    if (open) {
+      if (!dialog.open) dialog.showModal();
       inputRef.current?.focus();
+    } else if (dialog.open) {
+      dialog.close();
     }
-  }, [quickNoteFocusTrigger]);
+  }, [open, quickNoteFocusTrigger]);
 
   const handleSaveQuickNote = async () => {
     const trimmed = noteDraft.trim();
@@ -201,8 +212,20 @@ export const BottomCenterStrip: React.FC<BottomCenterStripProps> = ({
   ];
 
   return (
-    <div className="grid grid-cols-1 gap-3">
-      {/* HOME QUICK NOTE & 3 PRIMARY ACTIONS */}
+    <dialog
+      ref={dialogRef}
+      aria-labelledby="workspace-actions-title"
+      onCancel={(event) => { event.preventDefault(); onClose(); }}
+      className="m-auto w-[94vw] max-w-5xl max-h-[90vh] overflow-y-auto rounded-xl border border-cyan-500/35 bg-[#030812] p-3 text-slate-100 shadow-2xl backdrop:bg-black/70"
+    >
+      <div className="flex items-center justify-between gap-2 px-1 pb-3">
+        <h2 id="workspace-actions-title" className="text-sm font-semibold text-white">Workspace actions</h2>
+        <button type="button" onClick={onClose} aria-label="Close workspace actions" className="p-1.5 rounded-lg border border-cyan-500/30 text-cyan-200 hover:text-white hover:border-cyan-400 cursor-pointer">
+          <X className="w-4 h-4" />
+        </button>
+      </div>
+      <div className="grid grid-cols-1 gap-3">
+      {/* Quick Note editor (on demand) */}
       <section className="hud-panel p-3.5 flex flex-col gap-2.5">
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-cyan-500/20 pb-2">
           <div className="flex items-center gap-2">
@@ -475,6 +498,7 @@ export const BottomCenterStrip: React.FC<BottomCenterStripProps> = ({
           ))}
         </div>
       </section>
-    </div>
+      </div>
+    </dialog>
   );
 };
