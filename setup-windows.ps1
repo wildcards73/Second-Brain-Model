@@ -59,6 +59,8 @@ ANTHROPIC_API_KEY=$anthropicKey
 CUSTOM_AI_BASE_URL=http://127.0.0.1:1234/v1
 CUSTOM_AI_MODEL=local-model
 CUSTOM_AI_API_KEY=
+HERMES_API_BASE_URL=http://127.0.0.1:8642/v1
+HERMES_API_KEY=
 YOUTUBE_API_KEY=$youtubeKey
 "@ | Set-Content -Path $envFile -Encoding UTF8
 

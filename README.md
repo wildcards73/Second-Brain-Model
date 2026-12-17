@@ -133,8 +133,20 @@ Click the **AI Selector Dropdown** in the top header (left of the search bar) or
 - **One-Click `Scan Local Models`**: Automatically discovers installed models and running local inference servers across your machine:
   - **Running Servers**: Ollama (`11434`), LM Studio (`1234`), Jan (`1337`), llama.cpp / `llama-server` (`8080`), vLLM (`8000`), LocalAI (`8081`), GPT4All (`4891`).
   - **On-Disk Model Stores**: Ollama manifest directories (`OLLAMA_MODELS`), custom local model folders (`LOCAL_MODELS_DIR`), GGUF shards, and HuggingFace Hub cache (`~/.cache/huggingface/hub`), with symlink-escape & SSRF metadata guards.
-- **Multi-Provider Support**: Built-in adapters for **Ollama**, **Google Gemini**, **OpenAI**, **Anthropic Claude**, and **Custom OpenAI-Compatible** endpoints, plus optional web-handoff providers in `AI ROUTER`.
+- **Multi-Provider Support**: Built-in adapters for **Ollama**, **Google Gemini**, **OpenAI**, **Anthropic Claude**, **Custom OpenAI-Compatible** endpoints, and **Hermes Agent** (confirmed Direct Chat only), plus optional web-handoff providers in `AI ROUTER`.
 - **Zero-Restart Key Management**: Add, mask-check, or remove cloud API keys in the **API Keys** modal inside `AI ROUTER`, via `configure-keys.bat`, or via `npm run keys`.
+
+### Hermes Agent (Phase 1)
+
+Use LM Studio as a normal reasoning model and Hermes as a separate action-capable assistant. Craft Anything can remain connected to Hermes independently; Second Brain does not invoke it automatically.
+
+1. Start LM Studio's local server at `http://127.0.0.1:1234/v1` with your chosen model loaded. In Hermes, verify the model/provider points to LM Studio, not a cloud portal, and disable cloud fallback.
+2. Enable the OpenAI-compatible API server in Hermes. In the Hermes environment set `API_SERVER_ENABLED=true`, `API_SERVER_HOST=127.0.0.1`, `API_SERVER_PORT=8642`, and a strong private `API_SERVER_KEY`. Start the gateway with `hermes gateway`. See [Hermes API server documentation](https://hermes-agent.nousresearch.com/docs/user-guide/features/api-server).
+3. In Second Brain, open **AI ROUTER → API Keys** and enter the same private gateway key under **Hermes Agent**. Save. The default endpoint is `http://127.0.0.1:8642/v1`; if using a different port, set `HERMES_API_BASE_URL` in the Second Brain backend's local `.env` and restart. Do not change the existing LM Studio custom endpoint.
+4. Scan/refresh provider status, then select the advertised Hermes model in the **Hermes Agent gateway** panel or chat model picker. In **Ask & Chat → Direct Chat** (or the Live AI Chat widget), send a simple request, such as "Reply with HERMES_CONNECTED without using tools." Confirm the agent request when asked.
+5. Select LM Studio again when using Ask My Notes, ingestion, knowledge organization, or other structured AI features.
+
+**Privacy and limitations:** the loopback connection verifies the gateway, not its upstream provider. Existing Strict Local-Only AI and protected-material rules treat Hermes conservatively as unverified upstream and may block it. Every Hermes request needs explicit confirmation, and only the current message is forwarded (no automatic vault excerpts or chat history). Hermes can independently access tools, files, and network resources according to its own configuration; this integration does not sandbox it. Do not grant unrestricted access to your vault. Phase 1 does not implement persistent agent conversations, task monitoring, cancellation, or a Second Brain MCP server. The agent request timeout defaults to ten minutes. If a request times out, inspect Hermes before retrying; timeouts do not cancel agent work.
 
 ### Vault & Full-Text Search (`VAULT & SEARCH`)
 
@@ -270,6 +282,9 @@ Copy `.env.example` to `.env` (automatic on first run of `launch-windows.bat`). 
 | `CUSTOM_AI_BASE_URL` | `http://127.0.0.1:1234/v1` | Default Custom OpenAI-Compatible base URL (e.g., LM Studio, Jan, llama.cpp) |
 | `CUSTOM_AI_MODEL` | `local-model` | Default Custom OpenAI-Compatible model ID |
 | `CUSTOM_AI_API_KEY` | *(empty)* | Optional bearer key for custom endpoints |
+| `HERMES_API_BASE_URL` | `http://127.0.0.1:8642/v1` | Dedicated Hermes loopback API endpoint |
+| `HERMES_API_KEY` | *(empty)* | Private Hermes gateway authentication key (same as Hermes API_SERVER_KEY) |
+| `HERMES_REQUEST_TIMEOUT_MS` | `600000` | Hermes request timeout in milliseconds (does not cancel agent work) |
 | `GEMINI_API_KEY` | *(empty)* | Optional Google Gemini API key |
 | `OPENAI_API_KEY` | *(empty)* | Optional OpenAI API key |
 | `ANTHROPIC_API_KEY` | *(empty)* | Optional Anthropic Claude API key |

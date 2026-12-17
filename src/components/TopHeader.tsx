@@ -157,7 +157,7 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
   const isLocalSelected = activeBackendTarget?.canExecuteViaBackend
     ? activeBackendStatus
       ? activeBackendStatus.locality === 'local'
-      : activeBackendId === 'ollama' || activeBackendId === 'custom'
+      : activeBackendId === 'ollama' || activeBackendId === 'custom' || activeBackendId === 'hermes'
     : activeProvider?.category === 'local';
 
   const matchedActiveModel = activeBackendStatus?.models.find(

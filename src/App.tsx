@@ -12,6 +12,7 @@ import {
 import {
   createBlankBrainState,
   DEFAULT_AI_PROVIDERS,
+  withHermesProvider,
   INITIAL_BRAIN_STATE,
 } from './data/initialBrainData';
 import {
@@ -2173,10 +2174,7 @@ export default function App() {
     }));
   };
 
-  const aiProviders =
-    brain.aiProviders && brain.aiProviders.length > 0
-      ? brain.aiProviders
-      : DEFAULT_AI_PROVIDERS;
+  const aiProviders = React.useMemo(() => withHermesProvider(brain.aiProviders), [brain.aiProviders]);
   const activeProviderId = brain.activeProviderId || aiProviders[0]?.id || 'local-agents';
   const activeProvider =
     aiProviders.find((p) => p.id === activeProviderId) ?? aiProviders[0];
@@ -2188,7 +2186,7 @@ export default function App() {
         brain.activeBackendModelId ||
         preferredModelsByProvider[brain.activeBackendProviderId] ||
         st?.models[0]?.id ||
-        'qwen3:4b';
+        (brain.activeBackendProviderId === 'hermes' ? 'hermes-agent' : 'qwen3:4b');
       const matchedModel = st?.models.find((m) => m.id === modelId);
       const resolvedUrl =
         brain.activeBackendProviderId === 'custom'
@@ -2237,7 +2235,7 @@ export default function App() {
     );
     setBrain((prev) => ({
       ...prev,
-      aiProviders: prev.aiProviders?.length ? prev.aiProviders : DEFAULT_AI_PROVIDERS,
+      aiProviders: withHermesProvider(prev.aiProviders),
       activeProviderId: providerId,
       activeBackendProviderId: resolved.canExecuteViaBackend ? resolved.providerId : undefined,
       activeBackendModelId: resolved.canExecuteViaBackend ? resolved.modelId : undefined,
@@ -2258,12 +2256,11 @@ export default function App() {
     (backendId: BackendProviderId, modelId: string, customBaseUrl?: string) => {
       setPreferredModelsByProvider((prev) => ({ ...prev, [backendId]: modelId }));
       setBrain((prev) => {
-        const currentProviders = prev.aiProviders?.length
-          ? prev.aiProviders
-          : DEFAULT_AI_PROVIDERS;
+        const currentProviders = withHermesProvider(prev.aiProviders);
         const mappedRouterId = mapBackendToRouterProviderId(backendId, currentProviders);
         return {
           ...prev,
+          aiProviders: currentProviders,
           activeProviderId: mappedRouterId ?? prev.activeProviderId,
           activeBackendProviderId: backendId,
           activeBackendModelId: modelId,

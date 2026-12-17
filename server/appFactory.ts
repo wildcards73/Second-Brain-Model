@@ -90,7 +90,7 @@ function resolveBrainTaskProvider(body: Record<string, unknown> | undefined): {
   customBaseUrl?: string;
 } {
   const rawPid = typeof body?.providerId === 'string' ? body.providerId.trim().toLowerCase() : '';
-  const valid: ProviderId[] = ['ollama', 'gemini', 'openai', 'anthropic', 'custom'];
+  const valid: ProviderId[] = ['ollama', 'gemini', 'openai', 'anthropic', 'custom', 'hermes'];
   const providerId: ProviderId = valid.includes(rawPid as ProviderId)
     ? (rawPid as ProviderId)
     : 'gemini';
@@ -330,9 +330,13 @@ export function createSecondBrainApp(
   ): Promise<{ locality: 'local' | 'remote'; providerName: string; redactSecrets: boolean } | null> => {
     const adapter = providers.getAdapter(params.providerId);
     const status = await adapter.inspectStatus(params.customBaseUrl);
+    // Hermes is loopback, but the gateway can forward to a cloud model.
+    // Preserve strict-local and protected-material policies until upstream
+    // locality can be verified by a future integration.
+    const policyLocality = params.providerId === 'hermes' ? 'remote' : status.locality;
     const evaluation = security.evaluateLocalOnlyPrivacyLock({
       ...params,
-      providerLocality: status.locality,
+      providerLocality: policyLocality,
       providerName: status.name,
     });
     if (!evaluation.allowed) {
@@ -349,7 +353,7 @@ export function createSecondBrainApp(
       return null;
     }
     const redactSecrets =
-      status.locality === 'remote' && security.getPolicy().redactSecretsBeforeCloud;
+      policyLocality === 'remote' && security.getPolicy().redactSecretsBeforeCloud;
     return { locality: status.locality, providerName: status.name, redactSecrets };
   };
 
@@ -3243,6 +3247,7 @@ export function createSecondBrainApp(
         gemini?: unknown;
         openai?: unknown;
         anthropic?: unknown;
+        hermes?: unknown;
         clear?: Partial<Record<ApiKeyProviderId, unknown>>;
       };
 
@@ -3250,7 +3255,7 @@ export function createSecondBrainApp(
         body.clear && typeof body.clear === 'object' ? body.clear : {};
       const updates: Partial<Record<ManageableEnvKey, string | null>> = {};
 
-      for (const providerId of ['gemini', 'openai', 'anthropic'] as const) {
+      for (const providerId of ['gemini', 'openai', 'anthropic', 'hermes'] as const) {
         const envVar = API_KEY_PROVIDER_MAP[providerId];
         if (clearFlags[providerId] === true || body[providerId] === null) {
           updates[envVar] = null;
@@ -3355,6 +3360,7 @@ export function createSecondBrainApp(
         history,
         customBaseUrl,
         confirmCloudSend,
+        confirmAgentSend,
       } = req.body ?? {};
 
       if (!question || typeof question !== 'string') {
@@ -3363,6 +3369,17 @@ export function createSecondBrainApp(
       }
 
       const pid = (providerId || 'ollama') as ProviderId;
+      if (pid === 'hermes') {
+        if (!assertSameOrigin(req, res)) return;
+        if (confirmAgentSend !== true || isAskMyNotes ||
+            (Array.isArray(clientPassages) && clientPassages.length > 0)) {
+          res.status(400).json({
+            error: 'Hermes requires explicit confirmation in Direct Chat without vault excerpts.',
+            errorCode: 'HERMES_EXPLICIT_CHAT_ONLY',
+          });
+          return;
+        }
+      }
       const adapter = providers.getAdapter(pid);
       const status = await adapter.inspectStatus(customBaseUrl);
       const resolvedModel = String(modelId || status.models[0]?.id || '').trim();
@@ -3376,7 +3393,7 @@ export function createSecondBrainApp(
           ? retrieveGroundedPassages(question, 6).filter((p) => !excludedSet.has(p.citationId))
           : [];
 
-      const safeHistory = Array.isArray(history)
+      const safeHistory = pid !== 'hermes' && Array.isArray(history)
         ? (history as Array<{ role: 'user' | 'assistant'; content: string }>).slice(-8)
         : [];
 
@@ -3438,6 +3455,7 @@ export function createSecondBrainApp(
         history: safeHistory,
         customBaseUrl,
         isAskMyNotes: Boolean(isAskMyNotes),
+        allowAgentExecution: pid === 'hermes' && confirmAgentSend === true,
       });
 
       db.recordUsageEvent({
@@ -3483,6 +3501,10 @@ export function createSecondBrainApp(
       });
     } catch (err: unknown) {
       const e = err as Error & { retryAfterSec?: number | null };
+      if (err instanceof ProviderDiagnosticError && err.errorCode.startsWith('HERMES_')) {
+        res.status(err.status).json({ error: err.message, errorCode: err.errorCode, troubleshootingSteps: err.troubleshootingSteps });
+        return;
+      }
       res.status(502).json({
         error: e.message || 'Provider execution failed.',
         retryAfterSec: e.retryAfterSec ?? null,

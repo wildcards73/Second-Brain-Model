@@ -1,3 +1,4 @@
+import { HERMES_CONSENT_MESSAGE } from '../utils/hermesConsent';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
@@ -125,6 +126,10 @@ export const LiveAiChatWidget: React.FC<LiveAiChatWidgetProps> = ({
 
   // General / Vault Chat state
   const [useVaultNotes, setUseVaultNotes] = useState(false);
+  const isHermes = activeBackendTarget.providerId === 'hermes';
+  useEffect(() => {
+    if (isHermes) setUseVaultNotes(false);
+  }, [isHermes]);
   const [chatSessionId, setChatSessionId] = useState<string | undefined>(undefined);
   const [chatMessages, setChatMessages] = useState<ChatMessageItem[]>([]);
 
@@ -393,11 +398,19 @@ export const LiveAiChatWidget: React.FC<LiveAiChatWidgetProps> = ({
       return;
     }
 
+    if (isHermes) {
+      if (mode !== 'chat' || useVaultNotes) {
+        setErrorBanner('Hermes requires Direct Chat without vault notes. Select another provider for troubleshooting or code previews.');
+        return;
+      }
+      if (!window.confirm(HERMES_CONSENT_MESSAGE)) return;
+    }
+
     setSending(true);
     setErrorBanner(null);
     setInfoNotice(null);
 
-    const history = activeMessages.slice(-8).map((m) => ({
+    const history = (isHermes ? [] : activeMessages.slice(-8)).map((m) => ({
       role: m.role,
       content: m.content,
     }));
@@ -416,6 +429,7 @@ export const LiveAiChatWidget: React.FC<LiveAiChatWidgetProps> = ({
             isAskMyNotes: useVaultNotes,
             history,
             confirmCloudSend,
+            confirmAgentSend: isHermes,
           }),
         });
         const data = await res.json();
@@ -1240,7 +1254,8 @@ export const LiveAiChatWidget: React.FC<LiveAiChatWidgetProps> = ({
           <label className="inline-flex items-center gap-1.5 text-[11px] text-slate-300 cursor-pointer whitespace-nowrap">
             <input
               type="checkbox"
-              checked={useVaultNotes}
+              disabled={isHermes}
+              checked={useVaultNotes && !isHermes}
               onChange={(e) => setUseVaultNotes(e.target.checked)}
               className="accent-cyan-400"
             />
@@ -1331,6 +1346,11 @@ export const LiveAiChatWidget: React.FC<LiveAiChatWidgetProps> = ({
       </div>
 
       {/* Web-Only Engine Guard */}
+      {isHermes && (
+        <div className="mx-3 my-1 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-200">
+          Hermes may execute tools. Use Direct Chat only. Each message requires confirmation; vault notes and prior messages are not sent.
+        </div>
+      )}
       {!activeBackendTarget.canExecuteViaBackend && (
         <div className="mx-3 mt-2.5 p-2.5 rounded-lg border border-amber-400/40 bg-amber-500/10 text-xs space-y-2">
           <div className="text-amber-100">

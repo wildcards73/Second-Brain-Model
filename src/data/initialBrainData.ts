@@ -1,5 +1,16 @@
 import { AiProvider, BrainState } from '../types/brain';
 
+export const HERMES_AI_PROVIDER: AiProvider = {
+  id: 'hermes',
+  name: 'Hermes Agent',
+  vendor: 'Nous Research · Local Gateway',
+  category: 'local',
+  modelLabel: 'hermes-agent',
+  description: 'Confirmed Direct Chat through your local Hermes gateway, without automatic vault retrieval. Hermes controls its model and tools.',
+  accentColor: '#a78bfa',
+  isBuiltIn: true,
+};
+
 export const DEFAULT_AI_PROVIDERS: AiProvider[] = [
   {
     id: 'local-agents',
@@ -12,6 +23,7 @@ export const DEFAULT_AI_PROVIDERS: AiProvider[] = [
     accentColor: '#2dd4bf',
     isBuiltIn: true,
   },
+  HERMES_AI_PROVIDER,
   {
     id: 'gemini',
     name: 'Gemini',
@@ -61,6 +73,15 @@ export const DEFAULT_AI_PROVIDERS: AiProvider[] = [
     isBuiltIn: true,
   },
 ];
+
+// Add the new built-in option to existing saved installations without
+// replacing user-defined providers or changing their current selection.
+export function withHermesProvider(providers?: AiProvider[]): AiProvider[] {
+  const current = providers?.length ? providers : DEFAULT_AI_PROVIDERS;
+  return current.some((provider) => provider.id === 'hermes')
+    ? current
+    : [...current, HERMES_AI_PROVIDER];
+}
 
 export const INITIAL_BRAIN_STATE: BrainState = {
   profile: {

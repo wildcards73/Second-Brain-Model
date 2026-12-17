@@ -176,7 +176,8 @@ export const AiRouterView: React.FC<AiRouterViewProps> = ({
     const idLower = provider.id.toLowerCase();
     const vendorLower = provider.vendor.toLowerCase();
     let keyId: ManagedKeyProviderId | null = null;
-    if (idLower === 'gemini' || vendorLower.includes('google')) keyId = 'gemini';
+    if (idLower === 'hermes') keyId = 'hermes';
+    else if (idLower === 'gemini' || vendorLower.includes('google')) keyId = 'gemini';
     else if (idLower === 'chatgpt' || idLower === 'openai' || vendorLower.includes('openai')) keyId = 'openai';
     else if (idLower === 'claude' || idLower === 'anthropic' || vendorLower.includes('anthropic')) keyId = 'anthropic';
     return keyId ? keyStatuses[keyId] : null;
@@ -286,6 +287,8 @@ export const AiRouterView: React.FC<AiRouterViewProps> = ({
   const resolvedActiveTarget =
     activeBackendTarget ?? resolveRouterProviderToBackend(activeProvider);
   const canRunDirectly = resolvedActiveTarget.canExecuteViaBackend;
+  const isHermes = resolvedActiveTarget.providerId === 'hermes';
+  const hermesStatus = backendStatuses.find((status) => status.id === 'hermes');
 
   const discoveredLocalModels = useMemo<ProviderModelOption[]>(() => {
     return backendStatuses
@@ -618,13 +621,16 @@ export const AiRouterView: React.FC<AiRouterViewProps> = ({
             rows={2}
             value={promptInput}
             onChange={(e) => setPromptInput(e.target.value)}
-            placeholder={`Ask or instruct ${activeProvider.name} using your Second Brain context...`}
+            disabled={isHermes}
+            placeholder={isHermes ? 'Open Direct Chat to use Hermes Agent.' : `Ask or instruct ${activeProvider.name} using your Second Brain context...`}
             className="w-full rounded-lg border border-cyan-500/25 bg-[#040d1d] px-3 py-2 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-cyan-300"
           />
 
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="text-[11px] text-slate-400">
-              {canRunDirectly
+              {isHermes
+                ? 'Hermes is Direct Chat only. Choose LM Studio for vault-grounded and automatic tasks.'
+                : canRunDirectly
                 ? `Executes directly via ${activeProvider.name} (${resolvedActiveTarget.modelId}) with live graph grounding.`
                 : 'Web-only assistant: copy the grounded prompt and open its web UI, or shift to Ollama, Gemini, ChatGPT, or Claude.'}
             </span>
@@ -632,6 +638,7 @@ export const AiRouterView: React.FC<AiRouterViewProps> = ({
             <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
+                disabled={isHermes}
                 onClick={() => void handleCopyPrompt()}
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-cyan-500/35 bg-[#071832] hover:border-cyan-300 text-xs font-medium text-cyan-100 cursor-pointer whitespace-nowrap"
               >
@@ -655,7 +662,7 @@ export const AiRouterView: React.FC<AiRouterViewProps> = ({
                 </a>
               )}
 
-              {canRunDirectly && (
+              {canRunDirectly && !isHermes && (
                 <button
                   type="button"
                   disabled={!promptInput.trim()}
@@ -676,6 +683,25 @@ export const AiRouterView: React.FC<AiRouterViewProps> = ({
           </div>
         </div>
       )}
+
+      <section className="rounded-xl border border-violet-500/30 bg-[#04101d]/90 p-4 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h3 className="text-sm font-semibold text-violet-200">Hermes Agent gateway</h3>
+          <span className={hermesStatus?.verified ? 'text-xs text-emerald-300' : 'text-xs text-amber-300'}>
+            {hermesStatus?.verified ? 'Connected' : 'Not verified'}
+          </span>
+        </div>
+        <p className="text-xs text-slate-300">{hermesStatus?.baseUrl || 'http://127.0.0.1:8642/v1'}</p>
+        <p className="text-xs text-slate-400">{hermesStatus?.statusMessage || 'Enable the Hermes API server, start hermes gateway, then enter its API key in API Keys and rescan.'}</p>
+        <p className="text-xs text-amber-200">Local gateway only; Hermes controls upstream models and tools. Verify LM Studio and disable cloud fallback in Hermes. Direct Chat requires confirmation.</p>
+        {hermesStatus?.verified && hermesStatus.models.filter((model) => model.detected).map((model) => (
+          <button key={model.id} type="button"
+            onClick={() => onSelectBackendEngine?.('hermes', model.id)}
+            className="rounded-lg border border-violet-500/40 px-3 py-2 text-xs text-violet-100 hover:bg-violet-500/20">
+            {isHermes && resolvedActiveTarget.modelId === model.id ? 'Selected: ' : 'Select '}{model.label}
+          </button>
+        ))}
+      </section>
 
       {/* Machine-Wide Local Model Auto-Discovery Panel */}
       <div className="rounded-xl border border-emerald-500/30 bg-[#04101d]/90 p-4 space-y-3">

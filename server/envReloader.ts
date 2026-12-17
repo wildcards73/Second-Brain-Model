@@ -7,6 +7,9 @@ export const MANAGEABLE_ENV_KEYS = [
   'OPENAI_API_KEY',
   'ANTHROPIC_API_KEY',
   'CUSTOM_AI_API_KEY',
+  'HERMES_API_KEY',
+  'HERMES_API_BASE_URL',
+  'HERMES_REQUEST_TIMEOUT_MS',
   'YOUTUBE_API_KEY',
   'OLLAMA_BASE_URL',
   'CUSTOM_AI_BASE_URL',
@@ -15,12 +18,13 @@ export const MANAGEABLE_ENV_KEYS = [
 
 export type ManageableEnvKey = (typeof MANAGEABLE_ENV_KEYS)[number];
 
-export type ApiKeyProviderId = 'gemini' | 'openai' | 'anthropic';
+export type ApiKeyProviderId = 'gemini' | 'openai' | 'anthropic' | 'hermes';
 
 export const API_KEY_PROVIDER_MAP: Record<ApiKeyProviderId, ManageableEnvKey> = {
   gemini: 'GEMINI_API_KEY',
   openai: 'OPENAI_API_KEY',
   anthropic: 'ANTHROPIC_API_KEY',
+  hermes: 'HERMES_API_KEY',
 };
 
 export interface ProviderKeyStatusEntry {
@@ -63,6 +67,12 @@ export function getProviderKeyStatuses(): Record<ApiKeyProviderId, ProviderKeySt
       envVar: 'ANTHROPIC_API_KEY',
       configured: Boolean(maskSecretHint(process.env.ANTHROPIC_API_KEY)),
       maskedHint: maskSecretHint(process.env.ANTHROPIC_API_KEY),
+    },
+    hermes: {
+      providerId: 'hermes',
+      envVar: 'HERMES_API_KEY',
+      configured: Boolean(maskSecretHint(process.env.HERMES_API_KEY)),
+      maskedHint: maskSecretHint(process.env.HERMES_API_KEY),
     },
   };
 }

@@ -29,3 +29,8 @@ export interface ProviderAdapter {
 3. Add optional backend environment variable names to `.env.example` and `setup-windows.ps1`.
 
 The `AskChatView` searchable grouped model dropdown, Cloud Pre-Send Confirmation gate (for `locality === 'remote'`), and Usage & Reset Panel will integrate automatically.
+
+
+## 3. Action-capable providers: Hermes
+
+Hermes is intentionally an exception to the generic LLM grounding contract. Its dedicated adapter accepts only explicitly confirmed Direct Chat calls, uses the backend-owned numeric loopback endpoint and separate gateway secret, and forwards a single user message. It never attaches retrieved passages or earlier chat messages. Structured task execution rejects Hermes rather than falling back to another model. A local gateway does not verify its upstream model, so privacy policies are evaluated conservatively as remote; the UI requires explicit agent consent for each message. Do not use the generic custom endpoint to bypass these protections.
