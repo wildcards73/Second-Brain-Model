@@ -8,6 +8,7 @@ export type CenterTab =
   | 'projects'
   | 'goals'
   | 'agents'
+  | 'agent-center'
   | 'context-engine'
   | 'insights'
   | 'ai-router'
@@ -256,7 +257,7 @@ export interface SuggestedNewNode {
 // LOCAL-FIRST SECOND BRAIN VAULT, CHAT, SOURCES, PLUGINS & TELEMETRY TYPES
 // ============================================================================
 
-export type BackendProviderId = 'ollama' | 'gemini' | 'openai' | 'anthropic' | 'custom';
+export type BackendProviderId = 'ollama' | 'gemini' | 'openai' | 'anthropic' | 'custom' | 'hermes';
 
 export interface VaultStatusInfo {
   vaultPath: string;

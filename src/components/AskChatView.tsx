@@ -1,3 +1,4 @@
+import { HERMES_CONSENT_MESSAGE } from '../utils/hermesConsent';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
@@ -136,6 +137,10 @@ export const AskChatView: React.FC<AskChatViewProps> = ({
   const [dropdownOpen, setDropdownOpen] = useState(false);
   const [modelSearch, setModelSearch] = useState('');
   const [isAskMyNotes, setIsAskMyNotes] = useState(true);
+  const isHermes = selectedProviderId === 'hermes';
+  useEffect(() => {
+    if (isHermes) setIsAskMyNotes(false);
+  }, [isHermes]);
 
   const [messages, setMessages] = useState<ChatMessageEntry[]>([]);
   const [sessionId, setSessionId] = useState<string | undefined>(undefined);
@@ -339,12 +344,19 @@ export const AskChatView: React.FC<AskChatViewProps> = ({
   const handleSend = async (confirmCloudSend = false, overrideExcludedIds?: number[]) => {
     const question = draft.trim();
     if (!question || sending) return;
+    if (isHermes) {
+      if (isAskMyNotes) {
+        setErrorBanner('Select Direct Chat to use Hermes Agent.');
+        return;
+      }
+      if (!window.confirm(HERMES_CONSENT_MESSAGE)) return;
+    }
 
     setSending(true);
     setErrorBanner(null);
     setSavedNoteNotice(null);
 
-    const historyPayload = messages.slice(-8).map((m) => ({
+    const historyPayload = (isHermes ? [] : messages.slice(-8)).map((m) => ({
       role: m.role,
       content: m.content,
     }));
@@ -363,6 +375,7 @@ export const AskChatView: React.FC<AskChatViewProps> = ({
           history: historyPayload,
           customBaseUrl: selectedProviderId === 'custom' ? customBaseUrl : undefined,
           confirmCloudSend,
+          confirmAgentSend: isHermes,
         }),
       });
 
@@ -631,6 +644,7 @@ export const AskChatView: React.FC<AskChatViewProps> = ({
             <div className="flex items-center p-0.5 rounded-lg border border-cyan-500/30 bg-[#040c1a]">
               <button
                 type="button"
+                disabled={isHermes}
                 onClick={() => setIsAskMyNotes(true)}
                 className={`px-2.5 py-1 rounded-md text-[11px] font-medium cursor-pointer transition-colors ${
                   isAskMyNotes
@@ -735,6 +749,12 @@ export const AskChatView: React.FC<AskChatViewProps> = ({
             </div>
           )}
 
+        {isHermes && (
+          <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-200">
+            Hermes can execute tools. Direct Chat only; each message requires confirmation.
+            Verify the upstream model and cloud fallback settings in Hermes. Vault excerpts and prior messages are not sent.
+          </div>
+        )}
         {selectedProviderId === 'custom' && (
           <div className="mx-4 mt-3 p-2.5 rounded-lg border border-cyan-500/30 bg-[#061326] flex flex-wrap items-center gap-2 text-xs">
             <input

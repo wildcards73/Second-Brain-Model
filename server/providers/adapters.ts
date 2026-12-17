@@ -7,7 +7,7 @@ import {
   isSafeEndpointUrl,
 } from './localModelDiscovery.ts';
 
-export type ProviderId = 'ollama' | 'gemini' | 'openai' | 'anthropic' | 'custom';
+export type ProviderId = 'ollama' | 'gemini' | 'openai' | 'anthropic' | 'custom' | 'hermes';
 
 export interface ProviderModelOption {
   id: string;
@@ -65,6 +65,8 @@ export interface AdapterExecuteInput {
   history: ChatTurnInput[];
   customBaseUrl?: string;
   isAskMyNotes?: boolean;
+  /** Only the explicit, confirmed direct-chat route may enable an agent. */
+  allowAgentExecution?: boolean;
 }
 
 export interface UsageTelemetryReport {
@@ -1363,6 +1365,168 @@ export class CustomOpenAiCompatibleAdapter implements ProviderAdapter {
   }
 }
 
+// Hermes is an action-capable gateway, not a raw model runtime. Keep its
+// endpoint and credential independent from the generic custom adapter.
+const HERMES_DEFAULT_BASE_URL = 'http://127.0.0.1:8642/v1';
+const HERMES_DEFAULT_MODEL = 'hermes-agent';
+
+function getHermesTimeoutMs(): number {
+  const raw = Number(process.env.HERMES_REQUEST_TIMEOUT_MS);
+  return Number.isFinite(raw) && raw > 0
+    ? Math.max(1000, Math.min(900_000, Math.round(raw)))
+    : 600_000;
+}
+
+export function hermesBaseUrl(): string {
+  const url = new URL(process.env.HERMES_API_BASE_URL?.trim() || HERMES_DEFAULT_BASE_URL);
+  // A numeric loopback host prevents DNS rebinding and avoids sending the
+  // gateway credential to arbitrary client-supplied custom endpoints.
+  if (
+    url.protocol !== 'http:' || url.hostname !== '127.0.0.1' ||
+    url.username || url.password || url.search || url.hash ||
+    url.pathname.replace(/\/+$/, '') !== '/v1'
+  ) {
+    throw new Error('HERMES_API_BASE_URL must be http://127.0.0.1:<port>/v1.');
+  }
+  return url.origin + '/v1';
+}
+
+export class HermesAdapter implements ProviderAdapter {
+  readonly id = 'hermes' as const;
+  readonly name = 'Hermes Agent';
+
+  private async request(baseUrl: string, route: '/models' | '/chat/completions', key: string, body?: object) {
+    const response = await fetch(baseUrl + route, {
+      method: body ? 'POST' : 'GET',
+      headers: {
+        Authorization: `Bearer ${key}`,
+        ...(body ? { 'Content-Type': 'application/json' } : {}),
+      },
+      ...(body ? { body: JSON.stringify(body) } : {}),
+      redirect: 'error',
+      signal: AbortSignal.timeout(body ? getHermesTimeoutMs() : 3000),
+    });
+    if (!response.ok) {
+      // Do not echo gateway error bodies: they may contain credentials,
+      // internal tool details, or user data.
+      throw new ProviderDiagnosticError({
+        message: response.status === 401 || response.status === 403
+          ? 'Hermes gateway rejected the local API key. Check AI Router > API Keys.'
+          : `Hermes gateway returned HTTP ${response.status}.`,
+        status: 502,
+        errorCode: 'HERMES_GATEWAY_ERROR',
+        troubleshootingSteps: ['Start hermes gateway and confirm its local API settings.'],
+      });
+    }
+    return response.json();
+  }
+
+  async inspectStatus(): Promise<ProviderStatus> {
+    const key = process.env.HERMES_API_KEY?.trim();
+    let baseUrl: string | undefined;
+    let models: ProviderModelOption[] = [];
+    let reachable = false;
+    let statusMessage = 'Set the Hermes gateway API key in AI Router > API Keys.';
+    try {
+      baseUrl = hermesBaseUrl();
+      if (key) {
+        const data = await this.request(baseUrl, '/models', key) as { data?: Array<{ id?: unknown }> };
+        const ids = Array.isArray(data.data)
+          ? [...new Set(data.data.flatMap((m) => typeof m?.id === 'string' && m.id.trim() ? [m.id.trim()] : []))]
+          : [];
+        models = ids.map((id) => ({
+          id, label: id, providerId: this.id, providerName: this.name,
+          locality: 'local', detected: true, baseUrl, runtimeName: this.name,
+          notes: 'Agent gateway',
+        }));
+        reachable = models.length > 0;
+        statusMessage = reachable
+          ? 'Local Hermes gateway verified. Its upstream model and tools are configured in Hermes, not verified by this connection.'
+          : 'Hermes replied but did not advertise any models.';
+      }
+    } catch (err) {
+      statusMessage = !baseUrl
+        ? 'Invalid Hermes endpoint. Set HERMES_API_BASE_URL to http://127.0.0.1:<port>/v1.'
+        : err instanceof ProviderDiagnosticError
+          ? err.message
+          : 'Cannot reach the local Hermes gateway. Run hermes gateway and rescan.';
+    }
+    return {
+      id: this.id, name: this.name, locality: 'local',
+      credentialsConfigured: Boolean(key), verified: reachable, reachable,
+      baseUrl, statusMessage,
+      nextStep: 'Enable the API server in Hermes, configure LM Studio as its provider, and start hermes gateway.',
+      billingTierLabel: 'Local gateway (upstream billing unverified)',
+      models: models.length ? models : [{
+        id: HERMES_DEFAULT_MODEL, label: HERMES_DEFAULT_MODEL, providerId: this.id,
+        providerName: this.name, locality: 'local', detected: false,
+        baseUrl, runtimeName: this.name, notes: 'Gateway not verified',
+      }],
+    };
+  }
+
+  async execute(input: AdapterExecuteInput): Promise<AdapterExecuteOutput> {
+    if (!input.allowAgentExecution || input.isAskMyNotes || input.passages.length) {
+      throw new ProviderDiagnosticError({
+        message: 'Hermes is available only in confirmed Direct Chat. Use LM Studio for note retrieval and background tasks.',
+        status: 400, errorCode: 'HERMES_EXPLICIT_CHAT_ONLY', troubleshootingSteps: [],
+      });
+    }
+    const status = await this.inspectStatus();
+    const key = process.env.HERMES_API_KEY?.trim();
+    if (!key || !status.verified || !status.baseUrl) {
+      throw new ProviderDiagnosticError({
+        message: status.statusMessage, status: 503,
+        errorCode: 'HERMES_GATEWAY_UNAVAILABLE', troubleshootingSteps: [],
+      });
+    }
+    const modelId = input.modelId;
+    if (!status.models.some((m) => m.detected && m.id === modelId)) {
+      throw new ProviderDiagnosticError({
+        message: 'Select a model advertised by the Hermes gateway and retry.',
+        status: 400, errorCode: 'HERMES_UNKNOWN_MODEL', troubleshootingSteps: [],
+      });
+    }
+    try {
+      // Phase 1 deliberately forwards the current request only, without vault
+      // excerpts, history, provider overrides, or client-defined tools.
+      const data = await this.request(status.baseUrl, '/chat/completions', key, {
+        model: modelId, stream: false,
+        messages: [{ role: 'user', content: input.question }],
+      }) as {
+        choices?: Array<{ message?: { content?: string } }>;
+        usage?: { prompt_tokens?: number; completion_tokens?: number };
+      };
+      const answer = data.choices?.[0]?.message?.content;
+      if (typeof answer !== 'string' || !answer.trim()) {
+        throw new ProviderDiagnosticError({
+          message: 'Hermes returned no text response. Check the gateway for task status before retrying.',
+          status: 502, errorCode: 'HERMES_EMPTY_RESPONSE', troubleshootingSteps: [],
+        });
+      }
+      return {
+        answer, providerId: this.id, modelId, locality: 'local',
+        telemetry: {
+          inputTokens: data.usage?.prompt_tokens ?? null,
+          outputTokens: data.usage?.completion_tokens ?? null,
+          limitRequests: null, remainingRequests: null, limitTokens: null,
+          remainingTokens: null, resetAt: null, retryAfterSec: null,
+          limitScope: 'Hermes local gateway',
+          sourceType: data.usage ? 'provider_reported' : 'measured_by_app',
+        },
+      };
+    } catch (err) {
+      if (err instanceof ProviderDiagnosticError) throw err;
+      // A timed-out request might have started a tool action: never retry it
+      // automatically or imply that closing the HTTP connection cancelled it.
+      throw new ProviderDiagnosticError({
+        message: 'Hermes request did not complete. Check the Hermes gateway before retrying; the agent may still be working.',
+        status: 502, errorCode: 'HERMES_REQUEST_INCOMPLETE', troubleshootingSteps: [],
+      });
+    }
+  }
+}
+
 export interface StructuredInlinePart {
   label?: string;
   inlineData: {
@@ -1446,6 +1610,7 @@ export class ProviderRegistry {
       ['openai', new OpenAiAdapter()],
       ['anthropic', new AnthropicAdapter()],
       ['custom', new CustomOpenAiCompatibleAdapter(db)],
+      ['hermes', new HermesAdapter()],
     ]);
   }
 
@@ -1458,7 +1623,7 @@ export class ProviderRegistry {
   }
 
   async listAllStatuses(customBaseUrl?: string): Promise<ProviderStatus[]> {
-    const ordered: ProviderId[] = ['ollama', 'gemini', 'openai', 'anthropic', 'custom'];
+    const ordered: ProviderId[] = ['ollama', 'gemini', 'openai', 'anthropic', 'custom', 'hermes'];
     return Promise.all(
       ordered.map((id) => this.adapters.get(id)!.inspectStatus(id === 'custom' ? customBaseUrl : undefined))
     );
@@ -1515,6 +1680,12 @@ export class ProviderRegistry {
     input: StructuredJsonTaskInput
   ): Promise<StructuredJsonTaskOutput<T>> {
     const pid: ProviderId = input.providerId || 'gemini';
+    if (pid === 'hermes') {
+      throw makeStatusError(
+        'Hermes is reserved for explicit Direct Chat. Select LM Studio or another model for structured knowledge tasks.',
+        400, 'HERMES_EXPLICIT_CHAT_ONLY'
+      );
+    }
     const adapter = this.getAdapter(pid);
     const jsonSystemInstruction = [
       input.systemInstruction,

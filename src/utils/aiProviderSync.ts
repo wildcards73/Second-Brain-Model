@@ -19,6 +19,7 @@ const DEFAULT_MODEL_BY_BACKEND: Record<BackendProviderId, string> = {
   openai: 'gpt-4o-mini',
   anthropic: 'claude-sonnet-4-20250514',
   custom: 'local-model',
+  hermes: 'hermes-agent',
 };
 
 const WEB_ONLY_HOSTS = [
@@ -59,6 +60,8 @@ export function resolveBackendIdFromRouterProvider(
   const vendorLower = provider.vendor.toLowerCase();
   const nameLower = provider.name.toLowerCase();
   const urlLower = (provider.launchUrl || '').toLowerCase();
+
+  if (idLower === 'hermes') return 'hermes';
 
   if (
     idLower === 'local-agents' ||
@@ -168,6 +171,7 @@ export function mapBackendToRouterProviderId(
     openai: ['chatgpt', 'openai'],
     anthropic: ['claude', 'anthropic'],
     custom: ['custom'],
+    hermes: ['hermes'],
   };
 
   for (const candidateId of candidates[backendId]) {

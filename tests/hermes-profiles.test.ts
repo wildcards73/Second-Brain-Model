@@ -1,0 +1,192 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import http from 'node:http';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import { createSecondBrainApp } from '../server/appFactory.ts';
+import { HermesControl } from '../server/hermesControl.ts';
+import { defaultResearchControls } from '../src/types/research.ts';
+import { LocalBrainDatabase } from '../server/db.ts';
+import { parseToolInventory, scopeProblem } from '../server/hermesToolScope.ts';
+
+const names = ['get_system_status','search_knowledge','get_note','list_folders','create_note','update_note'];
+const web = {name:'web',enabled:true,tools:['web_search','web_extract']};
+const mobile = {name:'mobile_device',enabled:true,tools:['mobile_location']};
+const envelope = (rows:unknown[])=>({object:'list',platform:'api_server',data:rows});
+test('Profile-observed scope tolerates absent dynamic MCP metadata but not unrelated reported tools',()=>{
+  assert.match(scopeProblem('research',parseToolInventory(envelope([web])),true)!,/required Second Brain/);
+  assert.equal(scopeProblem('profile_research',parseToolInventory(envelope([web])),true),undefined);
+  assert.match(scopeProblem('profile_research',parseToolInventory(envelope([web,mobile])),true)!,/unrelated tools/);
+  assert.match(scopeProblem('profile_research',parseToolInventory(envelope([web,{name:'other',enabled:true,tools:[]}])) )!,/unrelated enabled toolset/);
+  assert.match(scopeProblem('profile_knowledge',parseToolInventory(envelope([web])),false)!,/unrelated tools/);
+});
+
+test('Profile-specific routes and credentials survive queue, stop, approval, SSE, storage receipt, and watchdog restart',async()=>{
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(),'sb-profiles-'));
+  const prior = {...process.env};
+  delete process.env.SECOND_BRAIN_MASTER_PASSWORD;
+  delete process.env.SECOND_BRAIN_VAULT_PATH;
+  let researchRows: unknown[]=[web,mobile];
+  let researchEvents = true;
+  let serial=0;
+  const traffic: {route:string; auth:string; method:string; body:any}[]=[];
+  const states=new Map<string,{status:string;session:string;approval?:boolean}>();
+  const streams=new Map<string,http.ServerResponse>();
+  function gatewayHandler(mode:'shared'|'standalone') {
+    return async (req:http.IncomingMessage,res:http.ServerResponse)=>{
+      const route=req.url||'';
+      const name = mode==='standalone'?'development':route.startsWith('/p/research/v1/')?'research':'default';
+      const base = name==='research'?'/p/research/v1':'/v1';
+      const auth = req.headers.authorization||'';
+      const key=name==='research'?'research-key':name==='development'?'dev-key':'default-key';
+      let raw='';for await(const chunk of req) raw+=chunk;
+      const body=raw?JSON.parse(raw):{};
+      traffic.push({route,auth,method:req.method||'',body});
+      const answer=(payload:unknown,status=200)=>{res.writeHead(status,{'Content-Type':'application/json'});res.end(JSON.stringify(payload));};
+      if(auth!=='Bearer '+key)return answer({},401);
+      if(route===base+'/capabilities')return answer({features:{run_submission:true,run_status:true,run_stop:true,run_approval:true,run_events_sse:name==='research'?researchEvents:true}});
+      if(route===base+'/toolsets')return answer(envelope(name==='research'?researchRows:[web,mobile]));
+      if(route===base+'/runs'&&req.method==='POST') {
+        const id='run-'+(++serial);states.set(name+'/'+id,{status:'running',session:body.session_id});
+        return answer({run_id:id,status:'started',session_id:body.session_id},202);
+      }
+      const match=route.slice(base.length).match(/^\/runs\/(run-\d+)(?:\/(stop|events|approval))?$/);
+      if(!match)return answer({},404);
+      const id=match[1], ref=name+'/'+id, state=states.get(ref);
+      if(!state)return answer({},404);
+      if(match[2]==='events'){res.writeHead(200,{'Content-Type':'text/event-stream'});res.write(': ready\n\n');streams.set(ref,res);return;}
+      if(match[2]==='stop'){state.status='stopping';return answer({status:'stopping'});}
+      if(match[2]==='approval'){state.status='running';state.approval=false;return answer({status:'running'});}
+      return answer({run_id:id,status:state.status,session_id:state.session,output:'Test output',pending_controls:state.approval?[{kind:'approval',prompt_id:'review-1',execution_generation:2,description:'Fictional approval'}]:[]});
+    };
+  }
+  const shared=http.createServer(gatewayHandler('shared')), standalone=http.createServer(gatewayHandler('standalone'));
+  await new Promise<void>(r=>shared.listen(0,'127.0.0.1',r));
+  await new Promise<void>(r=>standalone.listen(0,'127.0.0.1',r));
+  const addr=shared.address();const addr2=standalone.address();assert(addr&&typeof addr!=='string'&&addr2&&typeof addr2!=='string');
+  process.env.HERMES_API_BASE_URL='http://127.0.0.1:'+addr.port+'/v1';
+  process.env.HERMES_API_KEY='default-key';
+  const services=createSecondBrainApp({dataDir:dir,envFilePath:path.join(dir,'.env')});
+  const {app,db,vault,security}=services;
+  let control=services.hermesControl;
+  vault.switchToBlankVault();
+  const server=app.listen(0,'127.0.0.1');await new Promise<void>(r=>server.once('listening',r));
+  const address=server.address();assert(address&&typeof address!=='string');
+  const local='http://127.0.0.1:'+address.port;
+  const api=(route:string,body?:object,headers:Record<string,string>={})=>fetch(local+'/api/'+route,{method:body?'POST':'GET',headers:{'Content-Type':'application/json',...headers},...(body?{body:JSON.stringify(body)}:{})});
+  let client:Client|undefined;
+  try {
+    assert.equal((await api('hermes/profiles')).status,200);
+    const register={name:'research',label:'Research Agent',purpose:'research',routing:'shared',key:'research-key'};
+    assert.equal((await api('hermes/profiles',register,{Origin:'https://bad.invalid'})).status,403);
+    assert.equal((await api('hermes/profiles',{...register,name:'../default'})).status,400);
+    assert.equal((await api('hermes/profiles',{...register,key:'default-key'})).status,400);
+    const researchResponse=await api('hermes/profiles',register);assert.equal(researchResponse.status,201);
+    const research=await researchResponse.json();
+    assert.equal(research.endpoint,'http://127.0.0.1:'+addr.port+'/p/research/v1');
+    assert(!JSON.stringify(research).includes('research-key'));
+    const dev=await (await api('hermes/profiles',{name:'development',label:'Game Development',purpose:'development',routing:'standalone',port:addr2.port,key:'dev-key'})).json();
+    assert.equal(dev.endpoint,'http://127.0.0.1:'+addr2.port+'/v1');
+    assert.equal((await api('hermes/profiles',{...register,name:'different',routing:'standalone',port:addr.port})).status,400);
+    const profileList=await api('hermes/profiles').then(r=>r.json());assert.equal(profileList.profiles.length,3);
+    assert(!JSON.stringify(profileList).includes('research-key')&&!JSON.stringify(profileList).includes('dev-key'));
+    assert.equal((await api('hermes/profiles/'+research.id+'/key',{confirmed:true,key:'default-key'})).status,400);
+    const rotated=await api('hermes/profiles/'+research.id+'/key',{confirmed:true,key:'research-key'});assert.equal(rotated.status,200);assert(!(await rotated.text()).includes('research-key'));
+    const pref=await api('hermes/profiles/research-default',{profileId:research.id}).then(r=>r.json());assert.equal(pref.researchDefault,research.id);
+    assert.equal((await api('hermes/profiles/research-default',{profileId:dev.id})).status,400);
+    const cap=await api('hermes/capabilities?profileId='+research.id).then(r=>r.json());assert.equal(cap.profileId,research.id);assert.equal(cap.inventory.toolNames.length,3);
+    assert.equal((await api('hermes/capabilities?profileId=no-such')).status,409);
+    await control.capabilities(dev.id);
+    const queued=control.queue({prompt:'Research a fictional topic.',profileId:research.id,toolScope:'profile_research',research:defaultResearchControls()});
+    assert.equal(queued.profileLabel,'Research Agent');
+    assert.equal((await api('hermes/profiles/'+research.id+'/remove',{confirmed:true})).status,409);
+    assert.throws(()=>control.queue({prompt:'Invalid scope',profileId:dev.id,toolScope:'profile_research',research:defaultResearchControls()}),/matching registered profile/);
+    await assert.rejects(control.start(queued.id,true),/unrelated tools/);
+    researchRows=[web];
+    researchEvents=false;await assert.rejects(control.start(queued.id,true),/event support/);researchEvents=true;
+    await assert.rejects(control.start(queued.id,true),/Required vault storage/);
+    const {token}=await api('mcp/rotate-token',{}).then(r=>r.json());
+    const enabled=await fetch(local+'/api/mcp/config',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({enabled:true,readOnly:false,allowedTools:names})});
+    assert.equal(enabled.status,200);
+    client=new Client({name:'profiles-test',version:'1'});await client.connect(new StreamableHTTPClientTransport(new URL(local+'/mcp'),{requestInit:{headers:{Authorization:'Bearer '+token}}}));
+    const call=async(name:string,args:Record<string,unknown>)=>{
+      const result=await client!.callTool({name,arguments:args});assert(!result.isError,JSON.stringify(result));
+      return JSON.parse((result.content as {text:string}[])[0].text);
+    };
+    const admit=await control.start(queued.id,true);
+    assert.equal(admit.profileId,research.id);assert.equal(admit.admittedToolCount,2);
+    const ref='research/'+admit.runId;const waitFor=async(fn:()=>boolean)=>{
+      for(let i=0;i<100&&!fn();i++)await new Promise(r=>setTimeout(r,20));assert(fn());
+    };
+    await waitFor(()=>streams.has(ref));
+    streams.get(ref)!.write('event: tool.started\ndata: {"tool":"web_search","preview":"private research args"}\n\n');
+    await waitFor(()=>Boolean((db.db.prepare('SELECT observed_tools_json FROM hermes_research_guards WHERE task_id=?').get(queued.id) as any).observed_tools_json.includes('web_search')));
+    const saved=await call('create_note',{title:'Profile research test',text:'A verified fictional note.',researchTaskId:queued.id});
+    await call('get_note',{id:saved.docId,researchTaskId:queued.id});
+    states.get(ref)!.status='completed';
+    const result=(await control.list(queued.id)).tasks.find(t=>t.id===queued.id)!;
+    assert.equal(result.status,'completed');assert.equal(result.storageVerification?.status,'verified');
+    assert.deepEqual(result.researchProgress?.observedTools,['web_search']);
+    assert.throws(()=>control.queue({prompt:'Wrong continuation',profileId:dev.id,continueTaskId:queued.id}),/original profile/);
+    // Observed unrelated tool: reactive stop targets named profile, including after restart.
+    const bad=control.queue({prompt:'Research another topic.',profileId:research.id,toolScope:'profile_research',research:defaultResearchControls()});
+    const badRun=await control.start(bad.id,true);const badRef='research/'+badRun.runId;
+    await waitFor(()=>streams.has(badRef));
+    streams.get(badRef)!.write('event: tool.started\ndata: {"tool":"mobile_location"}\n\n');
+    await waitFor(()=>Boolean((db.db.prepare('SELECT out_of_scope_tool FROM hermes_research_guards WHERE task_id=?').get(bad.id) as any).out_of_scope_tool));
+    control.stopResearchWatchdog();
+    security.setupMasterPassword({password:'example test password only'});
+    security.lock();
+    control=new HermesControl(db,security,vault);
+    await control.tickResearchWatchdog();
+    assert.equal(states.get(badRef)!.status,'stopping');
+    assert(traffic.some(t=>t.route==='/p/research/v1/runs/'+badRun.runId+'/stop'&&t.auth==='Bearer research-key'));
+    assert.equal(security.isLocked(),true);
+    security.unlock('example test password only');states.get(badRef)!.status='completed';
+    const rejected=(await control.list(bad.id)).tasks.find(t=>t.id===bad.id)!;
+    assert.equal(rejected.status,'failed');assert.equal(rejected.researchProgress?.outOfScopeTool,'mobile_location');
+    // Standalone route and continuation use only the registered key/endpoint.
+    const d=control.queue({prompt:'Develop fictional project.',profileId:dev.id});
+    const started=await control.start(d.id,true);const dref='development/'+started.runId;
+    states.get(dref)!.status='waiting_for_approval';states.get(dref)!.approval=true;
+    const pending=(await control.list(d.id)).tasks.find(t=>t.id===d.id)!;assert.equal(pending.approvals.length,1);
+    await control.approval(d.id,{confirmed:true,choice:'deny',requestId:'review-1',generation:2});
+    const eventResponse=await control.events(d.id,AbortSignal.timeout(1000));assert.equal(eventResponse.status,200);await eventResponse.body?.cancel();
+    states.get(dref)!.status='completed';await control.list(d.id);
+    assert.throws(()=>control.queue({prompt:'Wrong route',continueTaskId:d.id}),/original profile/);
+    const continuation=control.queue({prompt:'Continue',profileId:dev.id,continueTaskId:d.id});assert.equal(continuation.sessionId,d.sessionId);
+    await control.start(continuation.id,true);await control.stop(continuation.id,true);
+    assert(traffic.some(t=>t.route.endsWith('/approval')&&t.auth==='Bearer dev-key'));
+    assert(traffic.some(t=>t.route.endsWith('/stop')&&t.auth==='Bearer dev-key'));
+    const history=JSON.stringify(db.db.prepare('SELECT payload FROM hermes_tasks').all());assert(!history.includes('research-key')&&!history.includes('dev-key'));
+    assert(traffic.filter(t=>t.route.startsWith('/p/research/')).every(t=>t.auth==='Bearer research-key'));
+    assert(!traffic.some(t=>t.route==='/v1/runs'&&t.auth==='Bearer default-key'));
+  }finally {
+    services.hermesControl.stopResearchWatchdog();control.stopResearchWatchdog();await client?.close();
+    for(const x of streams.values())x.end();
+    server.closeAllConnections();shared.closeAllConnections();standalone.closeAllConnections();
+    await Promise.all([server,shared,standalone].map(s=>new Promise<void>(r=>s.close(()=>r()))));
+    db.db.close();fs.rmSync(dir,{recursive:true,force:true});
+    for(const k of Object.keys(process.env))if(!(k in prior))delete process.env[k];Object.assign(process.env,prior);
+  }
+});
+
+test('Existing watchdog rows migrate to the default profile without losing state',()=>{
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'sb-profile-migration-'));
+  let db=new LocalBrainDatabase(dir);
+  try {
+    db.db.exec(`DROP TABLE hermes_research_guards; CREATE TABLE hermes_research_guards (
+      task_id TEXT PRIMARY KEY REFERENCES hermes_tasks(id) ON DELETE CASCADE, run_id TEXT NOT NULL, gateway_base TEXT NOT NULL, deadline_ms INTEGER NOT NULL,
+      max_tool_calls INTEGER NOT NULL, observed_tool_calls INTEGER NOT NULL DEFAULT 0, telemetry TEXT NOT NULL, settled INTEGER NOT NULL DEFAULT 0,
+      stop_reason TEXT, stop_requested_at TEXT,last_attempt_ms INTEGER NOT NULL DEFAULT 0,gateway_status TEXT,warning TEXT);
+      INSERT INTO hermes_tasks VALUES ('old','running','run-1','{}','2026-01-01','2026-01-01');
+      INSERT INTO hermes_research_guards(task_id,run_id,gateway_base,deadline_ms,max_tool_calls,observed_tool_calls,telemetry)
+      VALUES('old','run-1','http://127.0.0.1:8642/v1',1234,25,9,'observing');`);
+    db.db.close();db=new LocalBrainDatabase(dir);
+    const row=db.db.prepare('SELECT * FROM hermes_research_guards WHERE task_id=?').get('old') as any;
+    assert.equal(row.profile_id,'default');assert.equal(row.observed_tool_calls,9);assert.equal(row.observed_tools_json,'[]');assert.equal(row.scope_mode,null);
+  }finally{db.db.close();fs.rmSync(dir,{recursive:true,force:true});}
+});

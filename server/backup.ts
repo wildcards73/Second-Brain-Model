@@ -6,7 +6,7 @@ import { LocalBrainDatabase } from './db.ts';
 import type { SecurityManager } from './security.ts';
 import { resolveVaultPath, VaultManager } from './vaultManager.ts';
 
-const SECRET_KEY_PATTERN = /(GEMINI_API_KEY|OPENAI_API_KEY|ANTHROPIC_API_KEY|CUSTOM_AI_API_KEY|YOUTUBE_API_KEY|SECOND_BRAIN_MASTER_PASSWORD|sk-[A-Za-z0-9_-]{16,}|AIza[0-9A-Za-z_-]{20,})/g;
+const SECRET_KEY_PATTERN = /(GEMINI_API_KEY|OPENAI_API_KEY|ANTHROPIC_API_KEY|CUSTOM_AI_API_KEY|HERMES_API_KEY|YOUTUBE_API_KEY|SECOND_BRAIN_MASTER_PASSWORD|sk-[A-Za-z0-9_-]{16,}|AIza[0-9A-Za-z_-]{20,})/g;
 
 function scrubSecrets(text: string): string {
   return text.replace(SECRET_KEY_PATTERN, '[REDACTED_CREDENTIAL]');

@@ -11,7 +11,7 @@ import {
 } from 'lucide-react';
 import { apiFetch } from '../utils/securityClient';
 
-export type ManagedKeyProviderId = 'gemini' | 'openai' | 'anthropic';
+export type ManagedKeyProviderId = 'gemini' | 'openai' | 'anthropic' | 'hermes';
 
 export interface ProviderKeyStatusItem {
   providerId: ManagedKeyProviderId;
@@ -56,18 +56,27 @@ const PROVIDER_FIELDS: Array<{
     placeholder: 'sk-ant-...',
     helpText: 'Enables Claude Sonnet and Claude Haiku models on your local backend.',
   },
+  {
+    id: 'hermes',
+    label: 'Hermes Agent (local gateway)',
+    envVar: 'HERMES_API_KEY',
+    placeholder: 'Your Hermes API_SERVER_KEY',
+    helpText: 'Authentication for the local Hermes gateway only. This is not a cloud API key.',
+  },
 ];
 
 const EMPTY_INPUTS: Record<ManagedKeyProviderId, string> = {
   gemini: '',
   openai: '',
   anthropic: '',
+  hermes: '',
 };
 
 const EMPTY_FLAGS: Record<ManagedKeyProviderId, boolean> = {
   gemini: false,
   openai: false,
   anthropic: false,
+  hermes: false,
 };
 
 export const ApiKeyManagerModal: React.FC<ApiKeyManagerModalProps> = ({
@@ -155,12 +164,13 @@ export const ApiKeyManagerModal: React.FC<ApiKeyManagerModalProps> = ({
         gemini?: string;
         openai?: string;
         anthropic?: string;
+        hermes?: string;
         clear: Record<ManagedKeyProviderId, boolean>;
       } = {
         clear: { ...markedClear },
       };
 
-      (['gemini', 'openai', 'anthropic'] as const).forEach((pid) => {
+      (['gemini', 'openai', 'anthropic', 'hermes'] as const).forEach((pid) => {
         const trimmed = inputs[pid].trim();
         if (!markedClear[pid] && trimmed.length > 0) {
           payload[pid] = trimmed;

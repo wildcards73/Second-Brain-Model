@@ -1,3 +1,5 @@
+import { installSecondBrainMcp } from './secondBrainMcp.ts';
+import { HermesControl, HermesControlError, filterHermesEvent, hermesHostStats } from './hermesControl.ts';
 import express, { type Express } from 'express';
 import path from 'path';
 import { Type } from '@google/genai';
@@ -90,7 +92,7 @@ function resolveBrainTaskProvider(body: Record<string, unknown> | undefined): {
   customBaseUrl?: string;
 } {
   const rawPid = typeof body?.providerId === 'string' ? body.providerId.trim().toLowerCase() : '';
-  const valid: ProviderId[] = ['ollama', 'gemini', 'openai', 'anthropic', 'custom'];
+  const valid: ProviderId[] = ['ollama', 'gemini', 'openai', 'anthropic', 'custom', 'hermes'];
   const providerId: ProviderId = valid.includes(rawPid as ProviderId)
     ? (rawPid as ProviderId)
     : 'gemini';
@@ -115,6 +117,7 @@ export interface ServerServices {
   troubleshoot: LiveTroubleshooterService;
   gitUpdater: GitUpdaterService;
   security: SecurityManager;
+  hermesControl: HermesControl;
 }
 
 export function createSecondBrainApp(
@@ -284,6 +287,7 @@ export function createSecondBrainApp(
   const security = new SecurityManager(db);
   const vault = new VaultManager(db);
   const providers = new ProviderRegistry(db);
+  const hermesControl = new HermesControl(db, security, vault);
   const crawler = new WebCrawlerService(db, vault);
   const youtube = new YouTubeResearchService(db, vault);
   const plugins = new PluginManager(db);
@@ -310,7 +314,10 @@ export function createSecondBrainApp(
       next();
       return;
     }
-    if (security.isConfigured() && !security.validateSession(req.headers.authorization)) {
+    // Agent Center background polling must not keep a locked/idle session
+    // alive. Explicit POST actions still count as user activity.
+    const passiveHermesPoll = req.method === 'GET' && (req.path.startsWith('/hermes/') || req.path === '/mcp/status');
+    if (security.isConfigured() && !security.validateSession(req.headers.authorization, !passiveHermesPoll)) {
       res.status(401).json({
         error: 'Second Brain OS is locked. Enter your Master Password to continue.',
         errorCode: 'AUTH_LOCKED',
@@ -321,6 +328,8 @@ export function createSecondBrainApp(
     next();
   });
 
+  installSecondBrainMcp(app, db, vault, security);
+
   const enforceLocalOnlyPrivacyLock = async (
     res: express.Response,
     params: Omit<PrivacyEvaluationInput, 'providerLocality' | 'providerName'> & {
@@ -330,9 +339,13 @@ export function createSecondBrainApp(
   ): Promise<{ locality: 'local' | 'remote'; providerName: string; redactSecrets: boolean } | null> => {
     const adapter = providers.getAdapter(params.providerId);
     const status = await adapter.inspectStatus(params.customBaseUrl);
+    // Hermes is loopback, but the gateway can forward to a cloud model.
+    // Preserve strict-local and protected-material policies until upstream
+    // locality can be verified by a future integration.
+    const policyLocality = params.providerId === 'hermes' ? 'remote' : status.locality;
     const evaluation = security.evaluateLocalOnlyPrivacyLock({
       ...params,
-      providerLocality: status.locality,
+      providerLocality: policyLocality,
       providerName: status.name,
     });
     if (!evaluation.allowed) {
@@ -349,7 +362,7 @@ export function createSecondBrainApp(
       return null;
     }
     const redactSecrets =
-      status.locality === 'remote' && security.getPolicy().redactSecretsBeforeCloud;
+      policyLocality === 'remote' && security.getPolicy().redactSecretsBeforeCloud;
     return { locality: status.locality, providerName: status.name, redactSecrets };
   };
 
@@ -3243,6 +3256,7 @@ export function createSecondBrainApp(
         gemini?: unknown;
         openai?: unknown;
         anthropic?: unknown;
+        hermes?: unknown;
         clear?: Partial<Record<ApiKeyProviderId, unknown>>;
       };
 
@@ -3250,7 +3264,7 @@ export function createSecondBrainApp(
         body.clear && typeof body.clear === 'object' ? body.clear : {};
       const updates: Partial<Record<ManageableEnvKey, string | null>> = {};
 
-      for (const providerId of ['gemini', 'openai', 'anthropic'] as const) {
+      for (const providerId of ['gemini', 'openai', 'anthropic', 'hermes'] as const) {
         const envVar = API_KEY_PROVIDER_MAP[providerId];
         if (clearFlags[providerId] === true || body[providerId] === null) {
           updates[envVar] = null;
@@ -3342,7 +3356,135 @@ export function createSecondBrainApp(
     res.json({ passages });
   });
 
+  // The Agent Center uses authenticated local run controls. All mutations
+  // are explicitly confirmed and scoped to task IDs created by this app.
+  const hermesError = (res: express.Response, error: unknown) => {
+    const status = error instanceof HermesControlError ? error.status : 500;
+    // Gateway rejection is not Second Brain's master-password 401.
+    res.status(status === 401 ? 502 : status).json({
+      error: error instanceof HermesControlError ? error.message : 'Agent Center operation failed.',
+    });
+  };
+
+  // Profile credentials are local administration only. The normal /api session
+  // checks still apply; never accept forwarded or cross-site credential changes.
+  const profileAdmin = (req: express.Request, res: express.Response): boolean => {
+    if (!['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress || '')
+      || !/^(localhost|127\.0\.0\.1|\[::1\])(?::\d+)?$/i.test(req.headers.host || '')
+      || req.headers['x-forwarded-for'] || req.headers['x-forwarded-host'] || req.headers['sec-fetch-site'] === 'cross-site') {
+      res.status(403).json({ error: 'Hermes profile administration is available only from the local Second Brain UI.' });
+      return false;
+    }
+    res.setHeader('Cache-Control', 'no-store');
+    return assertSameOrigin(req, res);
+  };
+  app.get('/api/hermes/profiles', (req, res) => {
+    if (!profileAdmin(req, res)) return;
+    try { res.json(hermesControl.listProfiles()); } catch (error) { hermesError(res, error); }
+  });
+  app.post('/api/hermes/profiles', (req, res) => {
+    if (!profileAdmin(req, res)) return;
+    try { res.status(201).json(hermesControl.addProfile(req.body ?? {})); } catch (error) { hermesError(res, error); }
+  });
+  app.post('/api/hermes/profiles/research-default', (req, res) => {
+    if (!profileAdmin(req, res)) return;
+    try { res.json(hermesControl.setResearchDefault(req.body ?? {})); } catch (error) { hermesError(res, error); }
+  });
+  app.post('/api/hermes/profiles/:id/key', (req, res) => {
+    if (!profileAdmin(req, res)) return;
+    try { res.json(hermesControl.rotateProfileKey(req.params.id, req.body ?? {})); } catch (error) { hermesError(res, error); }
+  });
+  app.post('/api/hermes/profiles/:id/remove', (req, res) => {
+    if (!profileAdmin(req, res)) return;
+    try { res.json(hermesControl.removeProfile(req.params.id, req.body ?? {})); } catch (error) { hermesError(res, error); }
+  });
+  app.get('/api/hermes/capabilities', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    try {
+      if (req.query.profileId !== undefined && typeof req.query.profileId !== 'string') throw new HermesControlError(400, 'Invalid profile ID.');
+      res.json(await hermesControl.capabilities(req.query.profileId as string | undefined));
+    } catch (error) { hermesError(res, error); }
+  });
+  app.get('/api/hermes/tasks', async (req, res) => {
+    try {
+      res.json(await hermesControl.list(typeof req.query.detailId === 'string' ? req.query.detailId : undefined));
+    } catch (error) { hermesError(res, error); }
+  });
+  app.get('/api/hermes/resources', async (_req, res) => {
+    try { res.json(await hermesHostStats()); } catch (error) { hermesError(res, error); }
+  });
+  app.post('/api/hermes/tasks', (req, res) => {
+    if (!assertSameOrigin(req, res)) return;
+    try { res.status(201).json(hermesControl.queue(req.body ?? {})); } catch (error) { hermesError(res, error); }
+  });
+  app.post('/api/hermes/tasks/:id/start', async (req, res) => {
+    if (!assertSameOrigin(req, res)) return;
+    try { res.json(await hermesControl.start(req.params.id, req.body?.confirmed === true)); } catch (error) { hermesError(res, error); }
+  });
+  app.post('/api/hermes/tasks/:id/stop', async (req, res) => {
+    if (!assertSameOrigin(req, res)) return;
+    try { res.json(await hermesControl.stop(req.params.id, req.body?.confirmed === true)); } catch (error) { hermesError(res, error); }
+  });
+  app.post('/api/hermes/tasks/:id/approval', async (req, res) => {
+    if (!assertSameOrigin(req, res)) return;
+    try { res.json(await hermesControl.approval(req.params.id, req.body ?? {})); } catch (error) { hermesError(res, error); }
+  });
+  app.post('/api/hermes/tasks/:id/acknowledge', (req, res) => {
+    if (!assertSameOrigin(req, res)) return;
+    try { res.json(hermesControl.acknowledge(req.params.id, req.body?.confirmed === true)); } catch (error) { hermesError(res, error); }
+  });
+  app.post('/api/hermes/tasks/:id/remove', (req, res) => {
+    if (!assertSameOrigin(req, res)) return;
+    try { hermesControl.remove(req.params.id, req.body?.confirmed === true); res.json({ ok: true }); } catch (error) { hermesError(res, error); }
+  });
+
+  app.get('/api/hermes/tasks/:id/events', async (req, res) => {
+    const controller = new AbortController();
+    res.on('close', () => controller.abort());
+    try {
+      const upstream = await hermesControl.events(req.params.id, AbortSignal.any([controller.signal, AbortSignal.timeout(60_000)]));
+      if (!upstream.body) throw new HermesControlError(502, 'Hermes returned no event stream.');
+      const authorized = () => security.validateSession(req.headers.authorization, false);
+      if (!authorized()) throw new HermesControlError(401, 'Unlock Second Brain first.');
+      res.setHeader('Content-Type', 'text/event-stream');
+      res.setHeader('Cache-Control', 'no-store');
+      res.setHeader('X-Accel-Buffering', 'no');
+      res.flushHeaders();
+      const reader = upstream.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = '';
+      try {
+        while (!controller.signal.aborted && authorized()) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          // SSE supports CRLF and chunk boundaries. Bound an incomplete frame.
+          buffer = buffer.replace(/\r\n/g, '\n');
+          if (buffer.length > 256_000) break;
+          let boundary: number;
+          while ((boundary = buffer.indexOf('\n\n')) >= 0) {
+            const frame = buffer.slice(0, boundary);
+            buffer = buffer.slice(boundary + 2);
+            const lines = frame.split('\n');
+            const event = lines.find(line => line.startsWith('event:'))?.slice(6).trim() || '';
+            const data = lines.filter(line => line.startsWith('data:')).map(line => line.slice(5).trimStart()).join('\n');
+            if (!data) continue;
+            try {
+              const filtered = filterHermesEvent(event, JSON.parse(data));
+              if (filtered && authorized()) res.write(`data: ${JSON.stringify(filtered)}\n\n`);
+            } catch { /* Non-JSON data and unrecognized events are ignored. */ }
+          }
+        }
+      } finally { await reader.cancel().catch(() => {}); }
+      res.end();
+    } catch (error) {
+      if (!res.headersSent && !controller.signal.aborted) hermesError(res, error);
+      else if (!res.writableEnded) res.end();
+    } finally { controller.abort(); }
+  });
+
   app.post('/api/chat/send', async (req, res) => {
+    let releaseHermesChat: (() => void) | undefined;
     try {
       const {
         sessionId,
@@ -3355,6 +3497,7 @@ export function createSecondBrainApp(
         history,
         customBaseUrl,
         confirmCloudSend,
+        confirmAgentSend,
       } = req.body ?? {};
 
       if (!question || typeof question !== 'string') {
@@ -3363,6 +3506,18 @@ export function createSecondBrainApp(
       }
 
       const pid = (providerId || 'ollama') as ProviderId;
+      if (pid === 'hermes') {
+        if (!assertSameOrigin(req, res)) return;
+        if (confirmAgentSend !== true || isAskMyNotes ||
+            (Array.isArray(clientPassages) && clientPassages.length > 0)) {
+          res.status(400).json({
+            error: 'Hermes requires explicit confirmation in Direct Chat without vault excerpts.',
+            errorCode: 'HERMES_EXPLICIT_CHAT_ONLY',
+          });
+          return;
+        }
+        releaseHermesChat = hermesControl.beginDirectChat();
+      }
       const adapter = providers.getAdapter(pid);
       const status = await adapter.inspectStatus(customBaseUrl);
       const resolvedModel = String(modelId || status.models[0]?.id || '').trim();
@@ -3376,7 +3531,7 @@ export function createSecondBrainApp(
           ? retrieveGroundedPassages(question, 6).filter((p) => !excludedSet.has(p.citationId))
           : [];
 
-      const safeHistory = Array.isArray(history)
+      const safeHistory = pid !== 'hermes' && Array.isArray(history)
         ? (history as Array<{ role: 'user' | 'assistant'; content: string }>).slice(-8)
         : [];
 
@@ -3438,6 +3593,7 @@ export function createSecondBrainApp(
         history: safeHistory,
         customBaseUrl,
         isAskMyNotes: Boolean(isAskMyNotes),
+        allowAgentExecution: pid === 'hermes' && confirmAgentSend === true,
       });
 
       db.recordUsageEvent({
@@ -3483,10 +3639,20 @@ export function createSecondBrainApp(
       });
     } catch (err: unknown) {
       const e = err as Error & { retryAfterSec?: number | null };
+      if (err instanceof HermesControlError) {
+        hermesError(res, err);
+        return;
+      }
+      if (err instanceof ProviderDiagnosticError && err.errorCode.startsWith('HERMES_')) {
+        res.status(err.status).json({ error: err.message, errorCode: err.errorCode, troubleshootingSteps: err.troubleshootingSteps });
+        return;
+      }
       res.status(502).json({
         error: e.message || 'Provider execution failed.',
         retryAfterSec: e.retryAfterSec ?? null,
       });
+    } finally {
+      releaseHermesChat?.();
     }
   });
 
@@ -4401,5 +4567,5 @@ export function createSecondBrainApp(
     }, 250);
   });
 
-  return { app, db, vault, providers, crawler, youtube, plugins, backup, troubleshoot, gitUpdater, security };
+  return { app, db, vault, providers, crawler, youtube, plugins, backup, troubleshoot, gitUpdater, security, hermesControl };
 }
