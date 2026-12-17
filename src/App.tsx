@@ -1,4 +1,3 @@
-import { HermesAgentCenter } from './components/HermesAgentCenter';
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import {
   AlertCircle,
@@ -2682,7 +2681,6 @@ export default function App() {
     { id: 'projects', label: 'PROJECTS' },
     { id: 'goals', label: 'GOALS' },
     { id: 'agents', label: 'AGENTS' },
-    { id: 'agent-center', label: 'AGENT CENTER' },
     { id: 'context-engine', label: 'CONTEXT ENGINE' },
     { id: 'insights', label: 'INSIGHTS' },
     { id: 'ai-router', label: 'AI ROUTER' },
@@ -3060,8 +3058,6 @@ export default function App() {
                   onOpenVaultTab={() => setCenterTab('vault-search')}
                   onOpenSimulationTab={() => void handleSwitchWorkspaceMode('simulation')}
                 />
-              ) : centerTab === 'agent-center' ? (
-                <HermesAgentCenter onOpenAiRouter={() => setCenterTab('ai-router')} onVaultChanged={() => void syncVaultToMap()} />
               ) : (
                 <div className={centerTab === 'ask-chat' && askChatMode !== 'chat' ? 'hidden' : 'contents'}>
                 <CenterSubViews
@@ -3080,6 +3076,7 @@ export default function App() {
                   profile={brain.profile}
                   openVaultPath={openVaultPath}
                   onVaultChanged={() => void syncVaultToMap()}
+                  onOpenAiRouter={() => setCenterTab('ai-router')}
                   onOpenVaultNote={handleOpenVaultNoteFromUi}
                   onSelectBackendEngine={handleSelectBackendEngine}
                   onRefreshBackendProviders={() => void loadBackendProviders()}

@@ -48,6 +48,7 @@ import { AskChatView } from './AskChatView';
 import { VaultSearchView } from './VaultSearchView';
 import { SourcesResearchView } from './SourcesResearchView';
 import { PluginsBackupView } from './PluginsBackupView';
+import { AgentsWorkspace } from './HermesAgentCenter';
 
 interface CenterSubViewsProps {
   activeTab: Exclude<CenterTab, 'knowledge-map'>;
@@ -65,6 +66,7 @@ interface CenterSubViewsProps {
   profile: UserProfile;
   openVaultPath?: string | null;
   onVaultChanged?: () => void;
+  onOpenAiRouter: () => void;
   onOpenVaultNote?: (relativePath: string) => void;
   onSelectBackendEngine?: (
     providerId: BackendProviderId,
@@ -123,6 +125,7 @@ export const CenterSubViews: React.FC<CenterSubViewsProps> = ({
   profile,
   openVaultPath,
   onVaultChanged,
+  onOpenAiRouter,
   onOpenVaultNote,
   onSelectBackendEngine,
   onRefreshBackendProviders,
@@ -646,12 +649,13 @@ export const CenterSubViews: React.FC<CenterSubViewsProps> = ({
     };
 
     return (
-      <div className="h-full overflow-y-auto p-5 space-y-4">
+      <AgentsWorkspace onOpenAiRouter={onOpenAiRouter} onVaultChanged={() => onVaultChanged?.()}>
+      <div className="space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-cyan-500/20 pb-3">
           <div>
-            <h3 className="text-base font-semibold text-white">AI Agent Command Deck</h3>
+            <h3 className="text-base font-semibold text-white">Native agents</h3>
             <p className="text-xs text-slate-400 mt-0.5 tabular-nums">
-              Add, remove, or tune agent personalities · {agents.length} active agent(s)
+              {agents.length} configured · Prompt-based agents use your selected AI provider, without requiring Hermes.
             </p>
           </div>
           <button
@@ -660,10 +664,14 @@ export const CenterSubViews: React.FC<CenterSubViewsProps> = ({
             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-cyan-400/45 bg-cyan-500/15 hover:bg-cyan-500/25 text-xs font-semibold text-cyan-100 cursor-pointer whitespace-nowrap shrink-0"
           >
             <Plus className="w-3.5 h-3.5" />
-            <span>New Agent</span>
+            <span>New Native Agent</span>
           </button>
         </div>
 
+        <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-300">
+          <span>Selected provider: <strong className="text-cyan-100">{activeBackendTarget.displayName}</strong>{activeBackendTarget.providerId === 'hermes' ? ' · Select a non-Hermes provider to run native prompts.' : ''}</span>
+          <button type="button" onClick={onOpenAiRouter} className="text-cyan-200 underline underline-offset-2">AI Router</button>
+        </div>
         {showNewAgent && (
           <form
             onSubmit={(e) => {
@@ -914,7 +922,7 @@ export const CenterSubViews: React.FC<CenterSubViewsProps> = ({
         ) : (
           <div className="rounded-lg border border-cyan-500/20 bg-[#051022]/60 px-4 py-6 text-center space-y-2.5">
             <p className="text-xs text-slate-400">
-              No agents configured. Create a custom agent with your preferred role and personality.
+              No native agents configured. Create an agent with your preferred role and personality.
             </p>
             <button
               type="button"
@@ -922,11 +930,12 @@ export const CenterSubViews: React.FC<CenterSubViewsProps> = ({
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-cyan-400/45 bg-cyan-500/15 hover:bg-cyan-500/25 text-xs font-semibold text-cyan-100 cursor-pointer whitespace-nowrap"
             >
               <Plus className="w-3.5 h-3.5" />
-              <span>Create First Agent</span>
+              <span>Create First Native Agent</span>
             </button>
           </div>
         )}
       </div>
+      </AgentsWorkspace>
     );
   }
 

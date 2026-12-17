@@ -18,7 +18,7 @@ export function HermesProfilesPanel({ data, onRefresh, onSelect, selectedId, onC
   data: HermesProfiles | null; onRefresh: () => Promise<void>; onSelect: (id: string, purpose?: HermesProfilePurpose) => void;
   selectedId: string; onCapability: (cap: HermesRunCapabilities) => void;
 }) {
-  const [open,setOpen] = useState(false);
+  const [open,setOpen] = useState(true);
   const [adding,setAdding] = useState(false);
   const [name,setName] = useState('research');
   const [label,setLabel] = useState('Research Agent');
@@ -49,10 +49,6 @@ export function HermesProfilesPanel({ data, onRefresh, onSelect, selectedId, onC
     const p = await request<HermesProfile>('/api/hermes/profiles',{name:name.trim(),label:label.trim(),purpose,routing,port:Number(port),key:key.trim()});
     setKey(''); setAdding(false); await onRefresh(); onSelect(p.id,p.purpose);
     setMessage('Connection registered. Test it before starting a task.');
-  });
-  const updateDefault = (id:string|null) => void action(async () => {
-    await request('/api/hermes/profiles/research-default',{profileId:id}); await onRefresh();
-    setMessage(id ? 'Research tasks will select this profile by default.' : 'Research tasks will use the original default connection unless selected otherwise.');
   });
   const remove = (p: HermesProfile) => {
     if (!window.confirm('Unlink '+p.label+' from Second Brain? This does not delete the Hermes profile or its sessions.')) return;
@@ -103,9 +99,8 @@ export function HermesProfilesPanel({ data, onRefresh, onSelect, selectedId, onC
           <div className="text-[11px] text-slate-300 break-all">{p.endpoint || 'Endpoint not configured'}</div>
           <div className="text-[11px] text-slate-400">{!p.keyConfigured?'Key missing':checked[p.id]?checked[p.id].runs&&checked[p.id].stop?'Runs API passed test'+(checked[p.id].inventory?.available?' · '+checked[p.id].inventory!.toolNames.length+' reported tools':''):'Connection test failed':'API key configured · not tested here'}</div>
           <div className="flex flex-wrap gap-1.5">
-            <button type="button" className={button} onClick={()=>onSelect(p.id,p.purpose)} disabled={busy || p.id===selectedId}>Select</button>
+            <button type="button" className={button} onClick={()=>onSelect(p.id,p.purpose)} disabled={busy || p.id===selectedId}>Select for task</button>
             <button type="button" className={button} onClick={()=>testProfile(p)} disabled={busy}><RefreshCw className="size-3"/> Test</button>
-            {p.purpose==='research' && <button type="button" className={button} disabled={busy} onClick={()=>updateDefault(data.researchDefault===p.id?null:p.id)}>{data.researchDefault===p.id?'Clear research default':'Research default'}</button>}
             {p.routing!=='default' && <><button type="button" className={button} disabled={busy} onClick={()=>{setRotating(rotating===p.id?null:p.id);setNewKey('');}}><KeyRound className="size-3"/> Key</button><button type="button" className={button+' text-rose-200 border-rose-500/30'} disabled={busy} onClick={()=>remove(p)}><Trash2 className="size-3"/> Unlink</button></>}
           </div>
           {rotating===p.id && <div className="flex gap-2 items-end"><label className="min-w-0 flex-1 text-xs text-slate-300">New API key<input className={field} type="password" autoComplete="new-password" maxLength={4096} value={newKey} onChange={e=>setNewKey(e.target.value)}/></label><button className={button} type="button" disabled={busy||!newKey.trim()} onClick={()=>updateKey(p)}>Save</button></div>}

@@ -58,7 +58,22 @@ async function json<T>(url: string, init?: RequestInit): Promise<T> {
 
 interface LiveEvent { at: string; text: string }
 
-export function HermesAgentCenter({ onOpenAiRouter, onVaultChanged }: { onOpenAiRouter: () => void; onVaultChanged: () => void }) {
+const sections = [
+  { id: 'library', label: 'Agent Library' },
+  { id: 'tasks', label: 'Task Center' },
+  { id: 'connections', label: 'Connections' },
+  { id: 'settings', label: 'Settings' },
+] as const;
+type AgentSection = typeof sections[number]['id'];
+
+export function AgentsWorkspace({ onOpenAiRouter, onVaultChanged, children }: {
+  onOpenAiRouter: () => void; onVaultChanged: () => void; children: React.ReactNode;
+}) {
+  const [section, setSection] = useState<AgentSection>('library');
+  const [profileError, setProfileError] = useState('');
+  const [settingsBusy, setSettingsBusy] = useState(false);
+  const [settingsMessage, setSettingsMessage] = useState('');
+  const [settingsError, setSettingsError] = useState('');
   const [capabilitiesByProfile, setCapabilitiesByProfile] = useState<Record<string, HermesRunCapabilities>>({});
   const [profiles, setProfiles] = useState<HermesProfiles | null>(null);
   const [profileId, setProfileId] = useState('default');
@@ -104,8 +119,8 @@ export function HermesAgentCenter({ onOpenAiRouter, onVaultChanged }: { onOpenAi
     finally { setLoading(false); loadingRef.current = false; }
   }, []);
   const refreshProfiles = useCallback(async () => {
-    try { setProfiles(await json<HermesProfiles>('/api/hermes/profiles')); }
-    catch (err) { setWarning(err instanceof Error ? err.message : 'Profile registry unavailable.'); }
+    try { setProfiles(await json<HermesProfiles>('/api/hermes/profiles')); setProfileError(''); }
+    catch (err) { setProfileError(err instanceof Error ? err.message : 'Profile registry unavailable.'); }
   }, []);
   const refreshCapability = useCallback(async (id: string) => {
     try {
@@ -119,15 +134,25 @@ export function HermesAgentCenter({ onOpenAiRouter, onVaultChanged }: { onOpenAi
     catch { setResources(null); }
   }, []);
 
-  useEffect(() => {
-    void refreshTasks(); void refreshProfiles(); void refreshStats();
-    const taskTimer = window.setInterval(() => { if (!busyRef.current) void refreshTasks(); }, 3000);
-    const statsTimer = window.setInterval(() => void refreshStats(), 10000);
-    return () => { clearInterval(taskTimer); clearInterval(statsTimer); };
-  }, [refreshTasks, refreshProfiles, refreshStats]);
+  useEffect(() => { void refreshProfiles(); }, [refreshProfiles]);
 
   const selected = tasks.find(task => task.id === selectedId);
   const activeTask = tasks.find(active);
+  // Native agents do not need a running Hermes gateway. Keep monitoring a run
+  // already discovered in Task Center even when another Agents section is open.
+  const monitorTasks = section === 'tasks' || Boolean(activeTask);
+  useEffect(() => {
+    if (!monitorTasks) return;
+    void refreshTasks();
+    const timer = window.setInterval(() => { if (!busyRef.current) void refreshTasks(); }, 3000);
+    return () => window.clearInterval(timer);
+  }, [monitorTasks, refreshTasks]);
+  useEffect(() => {
+    if (section !== 'tasks') return;
+    void refreshStats();
+    const timer = window.setInterval(() => void refreshStats(), 10000);
+    return () => window.clearInterval(timer);
+  }, [section, refreshStats]);
   const queue = useMemo(() => tasks.filter(task => task.status === 'queued').sort((a, b) => a.createdAt.localeCompare(b.createdAt)), [tasks]);
   const history = tasks.filter(terminal);
   const filtered = filter === 'queue' ? queue : filter === 'history' ? history : tasks;
@@ -137,11 +162,12 @@ export function HermesAgentCenter({ onOpenAiRouter, onVaultChanged }: { onOpenAi
   const activeProfileId = activeTask ? activeTask.profileId || 'default' : undefined;
   const activeCapability = activeProfileId ? capabilitiesByProfile[activeProfileId] : undefined;
   useEffect(() => {
+    if (!monitorTasks) return;
     const refresh = () => { void refreshCapability(profileId); if (activeProfileId && activeProfileId !== profileId) void refreshCapability(activeProfileId); };
     refresh();
     const timer = window.setInterval(refresh,15000);
     return () => window.clearInterval(timer);
-  }, [profileId, activeProfileId, refreshCapability]);
+  }, [monitorTasks, profileId, activeProfileId, refreshCapability]);
   const chooseProfile = (id: string, purpose?: HermesProfilePurpose) => {
     const role = purpose || profiles?.profiles.find(p=>p.id===id)?.purpose;
     setProfileId(id); setContinuedFrom(null);
@@ -231,11 +257,93 @@ export function HermesAgentCenter({ onOpenAiRouter, onVaultChanged }: { onOpenAi
     ? 'Remove this task from the local queue? No request will be sent to Hermes.'
     : 'Request a stop in Hermes? This will not undo any changes already made. Wait for the gateway to confirm cancellation.');
 
+  const updateResearchDefault = async (id: string) => {
+    if (settingsBusy) return;
+    setSettingsBusy(true); setSettingsError(''); setSettingsMessage('');
+    try {
+      const updated = await json<HermesProfiles>('/api/hermes/profiles/research-default', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ profileId: id || null }),
+      });
+      setProfiles(updated);
+      setSettingsMessage('Research default saved.');
+    } catch (err) {
+      setSettingsError(err instanceof Error ? err.message : 'Could not save research default.');
+    } finally { setSettingsBusy(false); }
+  };
+  const registeredAgents = profiles?.profiles.filter(p => p.routing !== 'default' || p.keyConfigured) ?? [];
+
   return <div className="absolute inset-0 overflow-y-auto p-4 lg:p-5 space-y-4 text-slate-200 bg-[#040d1a]">
+    <nav aria-label="Agents sections" className="sticky top-0 z-10 flex flex-wrap gap-1.5 rounded-xl border border-cyan-500/25 bg-[#07162a] p-1.5">
+      {sections.map(item => <button key={item.id} type="button" aria-pressed={section === item.id}
+        onClick={() => setSection(item.id)} className={`flex-1 min-w-28 ${section === item.id ? primary : normal}`}>{item.label}</button>)}
+    </nav>
+
+    {profileError && <div role="alert" className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-500/25 bg-amber-500/10 p-3 text-xs text-amber-100">
+      <span>Hermes profile registry: {profileError}</span><button type="button" className={normal} onClick={() => void refreshProfiles()}>Retry</button>
+    </div>}
+
+    {section === 'library' && <>
+      {children}
+      <section className="space-y-3 border-t border-cyan-500/20 pt-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div><h3 className="text-base font-semibold text-white">Hermes agents</h3>
+            <p className="text-xs text-slate-400 mt-0.5">Optional execution profiles created in Hermes Desktop and registered in Second Brain.</p></div>
+          <button type="button" className={normal} onClick={() => setSection('connections')}>Manage connections <ChevronRight className="size-3" /></button>
+        </div>
+        {registeredAgents.length ? <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+          {registeredAgents.map(p => <div key={p.id} className="min-w-0 rounded-xl border border-cyan-500/25 bg-[#07162a] p-3 space-y-2">
+            <div className="flex justify-between items-start gap-2">
+              <div className="flex gap-2 items-start min-w-0"><Bot className="size-5 shrink-0 text-violet-300" /><div className="min-w-0"><h4 className="text-sm font-semibold text-white truncate">{p.label}</h4><p className="text-xs text-slate-400 capitalize">{p.purpose} · {p.name}{p.id === profiles?.researchDefault ? ' · Research default' : ''}</p></div></div>
+              <span className="text-[11px] text-slate-400 shrink-0">{p.keyConfigured ? 'Key configured' : 'Key missing'}</span>
+            </div>
+            <p className="text-[11px] text-slate-400 break-all">{p.endpoint || 'Endpoint not configured'}</p>
+            <button type="button" className={normal} disabled={!p.keyConfigured} onClick={() => {
+              chooseProfile(p.id, p.purpose);
+              if (p.purpose !== 'research' && p.purpose !== 'knowledge') {
+                setResearchMode(false); setToolScope('unrestricted');
+              }
+              setSection('tasks');
+            }}><Plus className="size-3.5" /> Create task</button>
+          </div>)}
+        </div> : <div className="rounded-lg border border-cyan-500/20 bg-[#07162a] p-4 text-xs text-slate-400">
+          {profiles ? 'No Hermes agents registered for tasks. Register a profile in Connections if you want to use Hermes.' : profileError ? 'Profile list unavailable. Native agents remain available.' : 'Loading registered profiles…'}
+        </div>}
+      </section>
+    </>}
+
+    {section === 'connections' && <>
+      <HermesProfilesPanel data={profiles} selectedId={profileId} onSelect={chooseProfile} onRefresh={refreshProfiles}
+        onCapability={cap => setCapabilitiesByProfile(previous=>({...previous,[cap.profileId || profileId]:cap}))}/>
+      <div className="flex flex-wrap gap-2">
+        <button type="button" className={normal} onClick={() => setSection('tasks')}>Open Task Center <ChevronRight className="size-3" /></button>
+        <button type="button" className={normal} onClick={() => setSection('settings')}>MCP access &amp; research defaults <ChevronRight className="size-3" /></button>
+      </div>
+    </>}
+
+    {section === 'settings' && <>
+      <section className="rounded-xl border border-cyan-500/25 bg-[#07162a] p-4 space-y-3">
+        <h3 className="text-sm font-semibold text-white">Research execution default</h3>
+        <label className="block text-xs text-slate-300">Default Hermes profile for research tasks
+          <select disabled={!profiles || settingsBusy || Boolean(profileError)} value={profiles?.researchDefault || ''} onChange={event => void updateResearchDefault(event.target.value)}
+            className="mt-1 w-full rounded-lg border border-slate-700 bg-[#040d1b] px-2.5 py-2 text-xs text-white">
+            <option value="">Default Hermes (no specialist default)</option>
+            {profiles?.profiles.filter(p => p.routing !== 'default' && p.purpose === 'research').map(p => <option key={p.id} value={p.id}>{p.label}</option>)}
+          </select>
+        </label>
+        {settingsError && <p role="alert" className="text-xs text-rose-200">{settingsError}</p>}
+        {settingsMessage && <p role="status" className="text-xs text-cyan-200">{settingsMessage}</p>}
+        <p className="text-xs text-slate-400">New research tasks use this default when Research task is selected. Individual tasks retain their saved profile, tool scope, and research budgets.</p>
+        <button type="button" className={normal} onClick={() => setSection('tasks')}>Configure task scope &amp; research controls <ChevronRight className="size-3" /></button>
+      </section>
+      <SecondBrainMcpPanel onVaultChanged={onVaultChanged} />
+    </>}
+
+    {section === 'tasks' && <>
     <header className="flex flex-wrap items-center justify-between gap-3">
       <div className="flex items-center gap-3">
         <div className="rounded-xl border border-violet-400/35 bg-violet-500/15 p-2.5"><Bot className="size-6 text-violet-200" /></div>
-        <div><h2 className="text-lg font-semibold text-white tracking-wide">Agent Center</h2>
+        <div><h2 className="text-lg font-semibold text-white tracking-wide">Task Center</h2>
           <div className="text-xs text-slate-400 mt-0.5">Hermes Agent · {composeProfile?.label || 'Default Hermes'}</div></div>
       </div>
       <div className="flex flex-wrap items-center gap-2">
@@ -247,10 +355,6 @@ export function HermesAgentCenter({ onOpenAiRouter, onVaultChanged }: { onOpenAi
       </div>
     </header>
 
-    <HermesProfilesPanel data={profiles} selectedId={profileId} onSelect={chooseProfile} onRefresh={refreshProfiles}
-      onCapability={cap => setCapabilitiesByProfile(previous=>({...previous,[cap.profileId || profileId]:cap}))}/>
-    <SecondBrainMcpPanel onVaultChanged={onVaultChanged} />
-
     {capability && (!capability.runs || !capability.stop) && <div className="flex gap-2 rounded-xl border border-amber-500/25 bg-amber-500/10 p-3 text-xs text-amber-100">
       <AlertTriangle className="size-4 shrink-0" /><span>{capability.message} {capability.runs && !capability.stop ? 'Stop controls are not advertised, so new runs are disabled.' : ''} Queueing remains available; no fallback to Direct Chat.</span>
     </div>}
@@ -258,7 +362,7 @@ export function HermesAgentCenter({ onOpenAiRouter, onVaultChanged }: { onOpenAi
 
     <div className="grid grid-cols-1 lg:grid-cols-3 gap-3">
       <div className="rounded-xl border border-cyan-500/20 bg-[#07162a] p-3 flex items-center justify-between">
-        <div><div className="text-[11px] text-slate-400">Agent Center execution slot</div><div className="text-lg font-semibold mt-1 text-white">{activeTask ? '1 / 1 active' : '0 / 1 active'}</div></div>
+        <div><div className="text-[11px] text-slate-400">Hermes execution slot</div><div className="text-lg font-semibold mt-1 text-white">{activeTask ? '1 / 1 active' : '0 / 1 active'}</div></div>
         <Activity className="size-6 text-cyan-300/80" />
       </div>
       <div className="rounded-xl border border-cyan-500/20 bg-[#07162a] p-3 flex items-center justify-between">
@@ -367,7 +471,7 @@ export function HermesAgentCenter({ onOpenAiRouter, onVaultChanged }: { onOpenAi
           {terminal(selected) && <button className={danger} disabled={busy} onClick={() => taskAction(selected, 'remove', 'Delete the local task history? This does not delete Hermes session history or files it created.')}><Trash2 className="size-3.5" /> Delete history</button>}
         </div>
       </div>
-      {selected.status === 'unknown' && <div className="p-3 rounded-lg border border-rose-500/25 bg-rose-500/10 text-xs text-rose-200">The execution outcome is uncertain. No additional Agent Center task will start until the run is resolved or you explicitly acknowledge it. Inspect Hermes before proceeding.</div>}
+      {selected.status === 'unknown' && <div className="p-3 rounded-lg border border-rose-500/25 bg-rose-500/10 text-xs text-rose-200">The execution outcome is uncertain. No additional Hermes task will start until the run is resolved or you explicitly acknowledge it. Inspect Hermes before proceeding.</div>}
       {selected.status === 'waiting_for_clarification' && <div className="p-3 rounded-lg border border-amber-500/25 bg-amber-500/10 text-xs text-amber-200">Hermes is waiting for clarification. Answer in the Hermes interface that owns this run; this version does not send clarification responses.</div>}
       {selected.status === 'waiting_for_approval' && <div className="space-y-2 rounded-lg border border-amber-500/35 bg-amber-500/10 p-3">
         <h4 className="text-xs font-semibold text-amber-200">Approval requested</h4>
@@ -404,5 +508,6 @@ export function HermesAgentCenter({ onOpenAiRouter, onVaultChanged }: { onOpenAi
         </div>
       </div>
     </section>}
+    </>}
   </div>;
 }
