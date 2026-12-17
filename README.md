@@ -143,7 +143,7 @@ Use LM Studio as a normal reasoning model and Hermes as a separate action-capabl
 1. Start LM Studio's local server at `http://127.0.0.1:1234/v1` with your chosen model loaded. In Hermes, verify the model/provider points to LM Studio, not a cloud portal, and disable cloud fallback.
 2. Enable the OpenAI-compatible API server in Hermes. In the Hermes environment set `API_SERVER_ENABLED=true`, `API_SERVER_HOST=127.0.0.1`, `API_SERVER_PORT=8642`, and a strong private `API_SERVER_KEY`. Start the gateway with `hermes gateway`. See [Hermes API server documentation](https://hermes-agent.nousresearch.com/docs/user-guide/features/api-server).
 3. In Second Brain, open **AI ROUTER → API Keys** and enter the same private gateway key under **Hermes Agent**. Save. The default endpoint is `http://127.0.0.1:8642/v1`; if using a different port, set `HERMES_API_BASE_URL` in the Second Brain backend's local `.env` and restart. Do not change the existing LM Studio custom endpoint.
-4. Scan/refresh provider status, then select the advertised Hermes model in the **Hermes Agent gateway** panel or chat model picker. In **Ask & Chat → Direct Chat** (or the Live AI Chat widget), send a simple request, such as "Reply with HERMES_CONNECTED without using tools." Confirm the agent request when asked.
+4. Scan/refresh provider status, then select the advertised Hermes model in the **Hermes Agent gateway** panel or chat model picker. In **Ask & Chat → Direct Chat**, send a simple request, such as "Reply with HERMES_CONNECTED without using tools." Confirm the agent request when asked.
 5. Select LM Studio again when using Ask My Notes, ingestion, knowledge organization, or other structured AI features.
 
 **Privacy and limitations:** the loopback connection verifies the gateway, not its upstream provider. Existing Strict Local-Only AI and protected-material rules treat Hermes conservatively as unverified upstream and may block it. Every Hermes request needs explicit confirmation, and only the current message is forwarded (no automatic vault excerpts or chat history). Hermes can independently access tools, files, and network resources according to its own configuration; this integration does not sandbox it. Do not grant unrestricted access to your vault. Direct Chat does not implement session continuation or run controls; use Agent Center for those capabilities where the gateway supports them. A Second Brain MCP server is not included. The agent request timeout defaults to ten minutes. If a request times out, inspect Hermes before retrying; timeouts do not cancel agent work.
@@ -234,8 +234,8 @@ Enter optional domains as comma- or newline-separated hostnames (no URL, IP, wil
   - Toggle **Ask My Notes** to retrieve grounded excerpts from your local SQLite FTS5 vault and web/YouTube sources with clickable **Evidence Reader** citations (`[1]`, `[2]`, …).
   - Enforces an **explicit Cloud Confirmation Preview** showing exact excerpts before sending anything to Gemini, OpenAI, or Anthropic.
   - Displays a live **Usage & Reset Panel** and lets you save any answer as a Markdown note.
-- **Floating Live AI Chat & Program Troubleshooter (`Ctrl+/`)**:
-  - Open from the bottom bar or press `Ctrl+/` to ask questions anywhere, OR switch to **Troubleshoot** mode to let your chosen AI inspect allowlisted app source files, propose scoped edits with side-by-side diffs, run build/typecheck verification, apply changes, or revert revisions safely.
+- **Program tools in Ask & Chat**:
+  - Press `Ctrl+/` to navigate to Ask & Chat. Open **Preview Changes** or **Live Troubleshoot** within that tab to inspect allowlisted app source files, propose scoped edits with side-by-side diffs, run build/typecheck verification, approve changes, or revert revisions. Use **Back to Chat** to return to the conversation.
 
 ### Web & YouTube Research (`SOURCES & WEB`)
 
@@ -333,7 +333,7 @@ Open **`Security`** (shield button in the top-right header) to manage all local 
 | `Ctrl+Shift+N` or `Alt+N` | Open the Workspace actions dialog and focus Quick Note without changing tabs |
 | `Enter` (in Quick Note) | Immediately save Quick Note as a Markdown `.md` file |
 | `Shift+Enter` (in Quick Note) | Insert a newline in the Quick Note editor |
-| `Ctrl+/` | Toggle the floating Live AI Chat & Program Troubleshooter widget |
+| `Ctrl+/` | Open the Ask & Chat tab |
 
 ---
 
