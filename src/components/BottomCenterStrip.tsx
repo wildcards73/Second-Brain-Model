@@ -22,7 +22,7 @@ import {
 } from 'lucide-react';
 import type { QuickNoteSaveResult, VaultDocSummary, VaultStatusInfo } from '../types/brain';
 import { apiFetch } from '../utils/securityClient';
-import type { LiveChatWidgetMode } from './LiveAiChatWidget';
+import type { AskChatMode } from './LiveAiChatWidget';
 
 interface BottomCenterStripProps {
   open: boolean;
@@ -41,11 +41,10 @@ interface BottomCenterStripProps {
   ) => void;
   vaultStatus: VaultStatusInfo | null;
   recentVaultDocs: VaultDocSummary[];
-  activeProviderLabel: string;
   onOpenVaultNote: (relativePath: string) => void;
   onOpenImportSource: () => void;
   onOpenAskMyNotes: () => void;
-  onOpenLiveChat?: (mode: LiveChatWidgetMode) => void;
+  onOpenChatMode?: (mode: AskChatMode) => void;
   onVaultChanged: () => void;
   quickNoteFocusTrigger: number;
 }
@@ -56,11 +55,10 @@ export const BottomCenterStrip: React.FC<BottomCenterStripProps> = ({
   onQuickAction,
   vaultStatus,
   recentVaultDocs,
-  activeProviderLabel,
   onOpenVaultNote,
   onOpenImportSource,
   onOpenAskMyNotes,
-  onOpenLiveChat,
+  onOpenChatMode,
   onVaultChanged,
   quickNoteFocusTrigger,
 }) => {
@@ -283,12 +281,12 @@ export const BottomCenterStrip: React.FC<BottomCenterStripProps> = ({
               <Tags className="w-3 h-3 text-emerald-300" />
               <span>Auto-Tag</span>
             </button>
-            {onOpenLiveChat && (
+            {onOpenChatMode && (
               <>
                 <button
                   type="button"
-                  onClick={() => onOpenLiveChat('preview-changes')}
-                  title="Open Preview Changes mode to stage and approve AI edits to local source files"
+                  onClick={() => onOpenChatMode('preview-changes')}
+                  title="Open Preview Changes in Ask & Chat"
                   className="flex items-center gap-1 px-2.5 py-1 rounded border border-amber-400/40 bg-amber-500/10 hover:border-amber-300 text-[11px] text-amber-200 cursor-pointer whitespace-nowrap"
                 >
                   <GitCompare className="w-3 h-3" />
@@ -296,8 +294,8 @@ export const BottomCenterStrip: React.FC<BottomCenterStripProps> = ({
                 </button>
                 <button
                   type="button"
-                  onClick={() => onOpenLiveChat('troubleshoot')}
-                  title="Open Live AI Chat & Approval-Gated Program Troubleshooter (Ctrl+/)"
+                  onClick={() => onOpenChatMode('troubleshoot')}
+                  title="Open approval-gated troubleshooting in Ask & Chat"
                   className="flex items-center gap-1 px-2.5 py-1 rounded border border-cyan-500/35 bg-[#061326] hover:border-cyan-300 text-[11px] text-cyan-200 cursor-pointer whitespace-nowrap"
                 >
                   <Wrench className="w-3 h-3" />
@@ -305,14 +303,6 @@ export const BottomCenterStrip: React.FC<BottomCenterStripProps> = ({
                 </button>
               </>
             )}
-            <button
-              type="button"
-              onClick={() => onOpenLiveChat?.('chat')}
-              title="Open Live AI Chat with active provider"
-              className="text-[10px] font-mono text-slate-300 hover:text-cyan-200 pl-1 cursor-pointer"
-            >
-              AI: {activeProviderLabel}
-            </button>
           </div>
         </div>
 
