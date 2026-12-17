@@ -10,6 +10,7 @@ import {
   ExternalLink,
   FileText,
   Globe,
+  GitCompare,
   HardDrive,
   Loader2,
   RefreshCw,
@@ -67,6 +68,7 @@ interface AskChatViewProps {
   onOpenVaultNote?: (relativePath: string) => void;
   onActiveProviderLabel?: (label: string) => void;
   onOpenLiveTroubleshoot?: () => void;
+  onOpenPreviewChanges?: () => void;
 }
 
 function renderSnippetText(text: string): React.ReactNode {
@@ -122,6 +124,7 @@ export const AskChatView: React.FC<AskChatViewProps> = ({
   onOpenVaultNote,
   onActiveProviderLabel,
   onOpenLiveTroubleshoot,
+  onOpenPreviewChanges,
 }) => {
   const [providers, setProviders] = useState<ProviderStatusItem[]>([]);
   const [selectedProviderId, setSelectedProviderId] = useState<BackendProviderId>(
@@ -669,6 +672,17 @@ export const AskChatView: React.FC<AskChatViewProps> = ({
           </div>
 
           <div className="flex items-center gap-2">
+            {onOpenPreviewChanges && (
+              <button
+                type="button"
+                onClick={onOpenPreviewChanges}
+                title="Review staged program changes before approving edits"
+                className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-amber-400/40 bg-amber-500/10 hover:border-amber-300 text-[11px] text-amber-200 cursor-pointer whitespace-nowrap"
+              >
+                <GitCompare className="w-3.5 h-3.5" />
+                <span>Preview Changes</span>
+              </button>
+            )}
             {onOpenLiveTroubleshoot && (
               <button
                 type="button"
