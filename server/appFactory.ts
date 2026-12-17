@@ -287,7 +287,7 @@ export function createSecondBrainApp(
   const security = new SecurityManager(db);
   const vault = new VaultManager(db);
   const providers = new ProviderRegistry(db);
-  const hermesControl = new HermesControl(db, security);
+  const hermesControl = new HermesControl(db, security, vault);
   const crawler = new WebCrawlerService(db, vault);
   const youtube = new YouTubeResearchService(db, vault);
   const plugins = new PluginManager(db);
@@ -3366,8 +3366,44 @@ export function createSecondBrainApp(
     });
   };
 
-  app.get('/api/hermes/capabilities', async (_req, res) => {
-    try { res.json(await hermesControl.capabilities()); } catch (error) { hermesError(res, error); }
+  // Profile credentials are local administration only. The normal /api session
+  // checks still apply; never accept forwarded or cross-site credential changes.
+  const profileAdmin = (req: express.Request, res: express.Response): boolean => {
+    if (!['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress || '')
+      || !/^(localhost|127\.0\.0\.1|\[::1\])(?::\d+)?$/i.test(req.headers.host || '')
+      || req.headers['x-forwarded-for'] || req.headers['x-forwarded-host'] || req.headers['sec-fetch-site'] === 'cross-site') {
+      res.status(403).json({ error: 'Hermes profile administration is available only from the local Second Brain UI.' });
+      return false;
+    }
+    res.setHeader('Cache-Control', 'no-store');
+    return assertSameOrigin(req, res);
+  };
+  app.get('/api/hermes/profiles', (req, res) => {
+    if (!profileAdmin(req, res)) return;
+    try { res.json(hermesControl.listProfiles()); } catch (error) { hermesError(res, error); }
+  });
+  app.post('/api/hermes/profiles', (req, res) => {
+    if (!profileAdmin(req, res)) return;
+    try { res.status(201).json(hermesControl.addProfile(req.body ?? {})); } catch (error) { hermesError(res, error); }
+  });
+  app.post('/api/hermes/profiles/research-default', (req, res) => {
+    if (!profileAdmin(req, res)) return;
+    try { res.json(hermesControl.setResearchDefault(req.body ?? {})); } catch (error) { hermesError(res, error); }
+  });
+  app.post('/api/hermes/profiles/:id/key', (req, res) => {
+    if (!profileAdmin(req, res)) return;
+    try { res.json(hermesControl.rotateProfileKey(req.params.id, req.body ?? {})); } catch (error) { hermesError(res, error); }
+  });
+  app.post('/api/hermes/profiles/:id/remove', (req, res) => {
+    if (!profileAdmin(req, res)) return;
+    try { res.json(hermesControl.removeProfile(req.params.id, req.body ?? {})); } catch (error) { hermesError(res, error); }
+  });
+  app.get('/api/hermes/capabilities', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    try {
+      if (req.query.profileId !== undefined && typeof req.query.profileId !== 'string') throw new HermesControlError(400, 'Invalid profile ID.');
+      res.json(await hermesControl.capabilities(req.query.profileId as string | undefined));
+    } catch (error) { hermesError(res, error); }
   });
   app.get('/api/hermes/tasks', async (req, res) => {
     try {

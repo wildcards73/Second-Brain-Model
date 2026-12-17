@@ -1,10 +1,30 @@
-import type { ResearchControls, ResearchProgress } from './research';
+import type { ResearchControls, ResearchProgress, ResearchStorageVerification } from './research';
 
 export type HermesTaskState =
   | 'queued' | 'submitting' | 'running' | 'waiting_for_approval'
   | 'waiting_for_clarification' | 'stopping' | 'completed'
   | 'failed' | 'cancelled' | 'interrupted' | 'unknown';
 
+export type HermesToolScope = 'unrestricted' | 'research' | 'knowledge' | 'profile_research' | 'profile_knowledge';
+export type HermesProfilePurpose = 'general' | 'research' | 'knowledge' | 'development' | 'mobile' | 'custom';
+export interface HermesProfile {
+  id: string;
+  name: string;
+  label: string;
+  purpose: HermesProfilePurpose;
+  routing: 'default' | 'shared' | 'standalone';
+  endpoint: string;
+  keyConfigured: boolean;
+}
+export interface HermesProfiles {
+  profiles: HermesProfile[];
+  researchDefault: string | null;
+}
+export interface HermesToolInventory {
+  available: boolean;
+  toolNames: string[];
+  enabledToolsets: string[];
+}
 export interface HermesRunCapabilities {
   connected: boolean;
   runs: boolean;
@@ -12,6 +32,8 @@ export interface HermesRunCapabilities {
   events: boolean;
   approval: boolean;
   message: string;
+  inventory?: HermesToolInventory;
+  profileId?: string;
 }
 
 export interface HermesTaskEvent {
@@ -32,6 +54,11 @@ export interface HermesTask {
   workingFolder?: string;
   research?: ResearchControls;
   researchProgress?: ResearchProgress;
+  storageVerification?: ResearchStorageVerification;
+  toolScope?: HermesToolScope;
+  profileId?: string;
+  profileLabel?: string;
+  admittedToolCount?: number;
   sessionId: string;
   continuedFrom?: string;
   runId?: string;

@@ -79,7 +79,7 @@ test('Research watchdog stops reported tool calls and persisted deadlines withou
   const expire = (taskId: string) => db.db.prepare('UPDATE hermes_research_guards SET deadline_ms=? WHERE task_id=?').run(Date.now() - 1, taskId);
   try {
     assert.throws(() => control.queue({ prompt: 'invalid', research: { ...defaultResearchControls(), maxMinutes: -1 } }), /Invalid research limits/);
-    const t = control.queue({ prompt: 'Find fictional docs.', research: { ...defaultResearchControls(), maxToolCalls: 2, allowedDomains: ['example.com'] } });
+    const t = control.queue({ prompt: 'Find fictional docs.', research: { ...defaultResearchControls(), requireStorage: false, maxToolCalls: 2, allowedDomains: ['example.com'] } });
     assert.equal(requests.length, 0);
     assert.equal(t.research?.maxToolCalls, 2);
     await control.start(t.id, true);
@@ -110,7 +110,7 @@ test('Research watchdog stops reported tool calls and persisted deadlines withou
 
     // Run with no event telemetry: time limit stays available and is persisted.
     events = false;
-    const timeTask = control.queue({ prompt: 'Private research objective', research: defaultResearchControls() });
+    const timeTask = control.queue({ prompt: 'Private research objective', research: { ...defaultResearchControls(), requireStorage: false } });
     await control.start(timeTask.id, true);
     assert.equal(row(timeTask.id).telemetry, 'unavailable');
     assert(!JSON.stringify(row(timeTask.id)).includes('Private research objective'));

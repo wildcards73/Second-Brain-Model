@@ -346,6 +346,10 @@ export class LocalBrainDatabase {
         task_id TEXT PRIMARY KEY REFERENCES hermes_tasks(id) ON DELETE CASCADE,
         run_id TEXT NOT NULL,
         gateway_base TEXT NOT NULL,
+        profile_id TEXT NOT NULL DEFAULT 'default',
+        scope_mode TEXT,
+        observed_tools_json TEXT NOT NULL DEFAULT '[]',
+        out_of_scope_tool TEXT,
         deadline_ms INTEGER NOT NULL,
         max_tool_calls INTEGER NOT NULL,
         observed_tool_calls INTEGER NOT NULL DEFAULT 0,
@@ -358,6 +362,16 @@ export class LocalBrainDatabase {
         warning TEXT
       );
 
+      CREATE TABLE IF NOT EXISTS hermes_storage_receipts (
+        task_id TEXT PRIMARY KEY REFERENCES hermes_tasks(id) ON DELETE CASCADE,
+        note_id TEXT NOT NULL,
+        vault_hash TEXT NOT NULL,
+        content_hash TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        saved_at TEXT NOT NULL,
+        verified_at TEXT
+      );
+
       CREATE TABLE IF NOT EXISTS security_audit_log (
         id TEXT PRIMARY KEY,
         event_type TEXT NOT NULL,
@@ -367,6 +381,15 @@ export class LocalBrainDatabase {
         created_at TEXT NOT NULL
       );
     `);
+    const guardColumns = new Set((this.db.prepare('PRAGMA table_info(hermes_research_guards)').all() as { name: string }[]).map(c => c.name));
+    for (const [column, definition] of [
+      ['profile_id', "TEXT NOT NULL DEFAULT 'default'"],
+      ['scope_mode', 'TEXT'],
+      ['observed_tools_json', "TEXT NOT NULL DEFAULT '[]'"],
+      ['out_of_scope_tool', 'TEXT'],
+    ]) {
+      if (!guardColumns.has(column)) this.db.exec('ALTER TABLE hermes_research_guards ADD COLUMN ' + column + ' ' + definition);
+    }
   }
 
   getConfig(key: string): string | null {

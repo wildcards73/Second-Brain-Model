@@ -7,6 +7,7 @@ export interface ResearchControls {
   maxMinutes: number;
   maxToolCalls: number;
   allowedDomains: string[];
+  requireStorage?: boolean;
   checkExisting: boolean;
   saveProgress: boolean;
   stopWhenDone: boolean;
@@ -16,7 +17,9 @@ export interface ResearchProgress {
   deadlineAt: string;
   observedToolCalls: number;
   telemetry: 'pending' | 'observing' | 'incomplete' | 'unavailable' | 'finished';
-  stopReason?: 'time_limit' | 'tool_limit';
+  stopReason?: 'time_limit' | 'tool_limit' | 'scope_violation';
+  observedTools?: string[];
+  outOfScopeTool?: string;
   stopRequestedAt?: string;
   gatewayStatus?: string;
   warning?: string;
@@ -30,5 +33,14 @@ export const researchPresets: Record<ResearchDepth, Pick<ResearchControls, 'maxS
 
 export const defaultResearchControls = (): ResearchControls => ({
   depth: 'quick', ...researchPresets.quick, allowedDomains: [],
-  checkExisting: true, saveProgress: true, stopWhenDone: true,
+  requireStorage: true, checkExisting: true, saveProgress: true, stopWhenDone: true,
 });
+
+export interface ResearchStorageVerification {
+  status: 'missing' | 'awaiting_readback' | 'verified' | 'changed';
+  noteId?: string;
+  contentHash?: string;
+  kind?: 'written' | 'reused';
+  savedAt?: string;
+  verifiedAt?: string;
+}

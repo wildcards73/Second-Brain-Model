@@ -89,6 +89,10 @@ test('Second Brain MCP uses real SDK discovery, permissions, vault writes, and p
     assert.equal((await call('create_note', { title: 'Never', text: 'Never' })).isError, true);
     assert.equal((await api('mcp/config', 'PUT', { enabled: true, readOnly: false, allowedTools: names })).status, 200);
     assert((await active.listTools()).tools.some(t => t.name === 'create_note'));
+    const hiddenCollision = await call('create_note', { title: 'Orchid Private', text: 'Different harmless text' });
+    assert.equal(hiddenCollision.isError, undefined);
+    assert.notEqual(hiddenCollision.data.docId, privateNote.docId);
+    assert.equal(hiddenCollision.data.duplicatePrevented, undefined);
     const created = await call('create_note', { title: 'Hermes research', text: 'Fictional research findings', tags: ['research'] });
     assert.equal(created.isError, undefined);
     assert.match(created.data.relativePath, /^Inbox\//);

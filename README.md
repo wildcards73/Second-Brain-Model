@@ -54,7 +54,7 @@ A local-first personal AI knowledge vault, Markdown organizer, multi-provider AI
    ```
    When prompted, pull **`qwen3:4b`** (fast, compact enough for 8 GB VRAM GPUs alongside desktop apps) or choose any installed model.
 2. **Launch anytime**:
-   Double-click **`launch-windows.bat`**. On first launch it automatically installs npm dependencies, builds `dist/`, copies `.env.example` to `.env` if missing, starts the backend on `127.0.0.1:3000`, and opens your browser.
+   Double-click **`launch-windows.bat`**. On first launch it automatically installs npm dependencies, builds `dist/`, copies `.env.example` to `.env` if missing, starts the backend with `node --import tsx server.ts` on `127.0.0.1:3000`, and opens your browser.
 
 ### Cross-Platform / Manual Launch
 
@@ -62,7 +62,7 @@ A local-first personal AI knowledge vault, Markdown organizer, multi-provider AI
 npm install
 npm run build
 # Production mode
-NODE_ENV=production SECOND_BRAIN_HOST=127.0.0.1 node server.ts
+NODE_ENV=production SECOND_BRAIN_HOST=127.0.0.1 npm start
 # Or development mode (Express + Vite middleware on port 3000)
 npm run dev
 ```
@@ -189,7 +189,7 @@ The **Agent Center → Second Brain MCP → Configure** panel exposes the existi
 | `search_knowledge` | Keyword search over indexed Markdown and saved non-connected graph notes in My Brain |
 | `get_note` | Reads an eligible note by ID, with a content hash for vault notes |
 | `list_folders` | Lists folders containing eligible Markdown notes |
-| `create_note` | Creates an attributed Markdown note in the existing Inbox |
+| `create_note` | Creates an attributed note in an existing starter folder; defaults to Inbox (Sources for required research) and checks duplicates |
 | `update_note` | Appends a dated update to a vault note if its expected content hash matches |
 
 Security: MCP is disabled until explicitly enabled and generates a distinct 256-bit bearer token; only its hash is stored. Rotation immediately revokes the old token. Do not share the YAML or commit it to Git. MCP cannot unlock Second Brain or keep its master-password session alive. Only direct loopback clients are accepted; browser Origins, foreign Host headers, forwarded requests, and strict local-only AI mode are rejected. Hermes may route calls to a cloud model, so protected notes/domains/tags are excluded and recognizable credentials are redacted. Keep data that should never be shared tagged private or use strict local-only mode. No raw connected files, personal profile, simulation graph, task prompts, deletion, bulk updates, or arbitrary file paths are exposed. Read-only mode is the default; writing is opt-in and appends existing content rather than replacing it. MCP activity logs include only tool name, time, and success/failure, not note content or credentials. Client activity is a last-request timestamp rather than a persistent connection indicator.
@@ -198,7 +198,7 @@ The endpoint deliberately accepts localhost only. If Hermes runs in WSL or a con
 
 ### Research controls (Phase 3.1)
 
-Open **Agent Center → New task → Research task** to choose a preset and customize the budgets before queueing. General tasks still submit exactly the original instructions. Each research task saves its own controls, including when continued in a new turn.
+Open **Agent Center → New task → Research task** to choose a preset and customize the budgets before queueing. General tasks still submit exactly the original instructions. Each research task saves its own controls. Strictly scoped tasks always use new sessions.
 
 | Preset | Sources | Pages | Time | Observed tool calls |
 | --- | ---: | ---: | ---: | ---: |
@@ -206,13 +206,17 @@ Open **Agent Center → New task → Research task** to choose a preset and cust
 | Standard | 5 | 10 | 10 min | 40 |
 | Deep | 12 | 25 | 30 min | 100 |
 
-Enter optional domains as comma- or newline-separated hostnames (no URL, IP, wildcard, or path); the research instructions permit the listed hosts and their subdomains. Check existing knowledge first, save verified findings incrementally when MCP writes are available, and end on objective completion by default. Disable incremental storage to request only the final note when explicitly called for in the task. These instructions are sent with the confirmed user prompt, not as unsupported gateway API fields.
+Enter optional domains as comma- or newline-separated hostnames (no URL, IP, wildcard, or path); the research instructions permit the listed hosts and their subdomains. Check existing knowledge first, save verified findings incrementally when MCP writes are available, and end on objective completion by default. Disable incremental storage to request only the final note; required vault storage defaults on for new Research tasks and can be disabled for output-only work. These instructions are sent with the confirmed user prompt, not as unsupported gateway API fields.
 
 **Enforcement boundaries:**
 - The Second Brain backend monitors each admitted research run independently of the Agent Center tab. On reaching the stored deadline it requests stop through the authenticated Hermes run stop endpoint; it does not kill processes or claim that the run has ended until Hermes confirms a terminal status. It still works while Second Brain's master lock is engaged. A brief delay is possible from polling, network latency, or an in-progress control operation. If Second Brain's backend is closed, it cannot monitor; it resumes deadline monitoring on restart using persisted run identities. Unknown submissions without a valid run ID cannot be stopped automatically.
 - When the gateway advertises events, a single backend SSE reader counts observed tool-start events and requests stop when the count reaches the limit. It avoids double-counting repeated explicit event IDs and reports incomplete/missing telemetry instead of guessing. A broken stream is not replayed for counting; deadline monitoring continues. Events before attachment, concurrent calls, or missing telemetry can cause the actual count to exceed the limit. Research runs use this budget monitor rather than a second browser event stream.
-- Source count, page count, allowed domains, duplicate checking, save-progress, and completion instructions are agent guidance, **not hard restrictions on Hermes's network or filesystem access**. The upstream gateway must implement a native sandbox or structured per-run policy to enforce those limits against other Hermes tools. Do not use this as a security boundary.
+- Source count, page count, allowed domains, checking knowledge before research, save-progress, and completion instructions are agent guidance, **not hard restrictions on Hermes's network or filesystem access**. The upstream gateway must implement a native sandbox or structured per-run policy to enforce those limits against other Hermes tools. Do not use this as a security boundary.
 - Guard records contain only task/run identity, original loopback gateway, deadline, counters, status, and stop metadata, not research contents, event arguments, or credentials. Prompt, output, and research instructions remain subject to the existing Second Brain encrypted task history. A stop does not roll back notes already saved. Incremental saving is a request to Hermes, not an automatic snapshot of unsaved model output.
+
+**Hermes Profile Management:** See [setup and verification](HERMES-PROFILE-MANAGEMENT.md) for separate profile credentials, routing, research defaults, and reactive tool monitoring.
+
+**Scope and verified storage update:** See [Hermes improvements](HERMES-IMPROVEMENTS.md) for the new scope preflight, task-linked MCP storage receipt, duplicate-safe filing, and verification procedure.
 
 **Retry the MCP research test:** Keep Second Brain running, enable the MCP write tools if desired, and create a new Research task using Quick, 3 sources, 3 pages, 5 minutes, 25 tool calls, and the allowed domain `modelcontextprotocol.io`. Enter the objective: "Research the Model Context Protocol from official documentation. Save a concise note with source URLs and relevant tags through the Second Brain MCP. Retrieve the saved note to verify it." Start the task and monitor the research budget and MCP activity. Use **Sync vault to map** afterward.
 

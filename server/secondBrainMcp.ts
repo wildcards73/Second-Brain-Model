@@ -6,7 +6,8 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { z } from 'zod';
 import type { LocalBrainDatabase, VaultDocRow } from './db.ts';
-import { parseMarkdownNote, resolveVaultPath, sha256, type VaultManager } from './vaultManager.ts';
+import { assertStorageTask, storageReceipt, recordStorage, confirmStorageRead } from './researchStorage.ts';
+import { folderToDomainId, STARTER_FOLDERS, parseMarkdownNote, resolveVaultPath, sha256, type VaultManager } from './vaultManager.ts';
 import { redactSensitiveText, type SecurityManager } from './security.ts';
 import type { BrainState, BrainNode } from '../src/types/brain.ts';
 
@@ -14,10 +15,10 @@ const KEY = 'secondBrainMcpConfig';
 const tools = [
   { name: 'get_system_status', description: 'Check Second Brain connectivity and vault mode.', write: false },
   { name: 'search_knowledge', description: 'Search indexed Markdown notes and saved knowledge-map notes.', write: false },
-  { name: 'get_note', description: 'Read an accessible note by its ID, including its content hash.', write: false },
+  { name: 'get_note', description: 'Read an accessible note by ID and content hash. Include researchTaskId for a required research readback.', write: false },
   { name: 'list_folders', description: 'List vault folders containing accessible Markdown notes.', write: false },
-  { name: 'create_note', description: 'Write a new attributed Markdown note in the Inbox.', write: true },
-  { name: 'update_note', description: 'Append an attributed update to an existing Markdown note using its current content hash.', write: true },
+  { name: 'create_note', description: 'Create an attributed Markdown note in an existing starter folder; check accessible notes for duplicates. For required research storage, include researchTaskId.', write: true },
+  { name: 'update_note', description: 'Append an attributed update to an existing Markdown note using its current content hash. Include researchTaskId for required research storage.', write: true },
 ] as const;
 type ToolName = typeof tools[number]['name'];
 type Config = { enabled: boolean; readOnly: boolean; allowedTools: ToolName[]; tokenHash?: string };
@@ -30,6 +31,14 @@ const fromJson = (value: string) => safeList(JSON.parse(value || '[]'));
 const singleLine = z.string().trim().min(1).max(200).refine(v => !/[\r\n\0]/.test(v), 'Single line required');
 const bodyText = z.string().trim().min(1).max(24000).refine(v => !v.includes('\0'), 'Invalid note content');
 const idSchema = z.string().min(1).max(300);
+const taskReference = z.string().uuid().optional();
+const comparable = (text: string) => text.replace(/\r\n/g, '\n').trim();
+const comparableTitle = (text: string) => comparable(text).normalize('NFKC').toLowerCase().replace(/\s+/g, ' ');
+const noteText = (body: string, title: string) => {
+  const first = body.split('\n')[0];
+  return comparableTitle(first.replace(/^#\s+/, '')) === comparableTitle(title) && /^#\s+/.test(first)
+    ? body.slice(first.length).trim() : body.trim();
+};
 const MAX_NOTE_BYTES = 256 * 1024;
 
 function localRequest(req: Request): boolean {
@@ -178,6 +187,10 @@ export function installSecondBrainMcp(app: Express, db: LocalBrainDatabase, vaul
     }
   };
   class ToolError extends Error {}
+  const checkTask = (taskId?: string, noteId?: string) => {
+    try { assertStorageTask(db, security, vault, taskId, noteId); }
+    catch (error) { throw new ToolError(error instanceof Error ? error.message : 'Invalid research task reference.'); }
+  };
   const build = (c: Config) => {
     const server = new McpServer({ name: 'second-brain', version: '1.0.0' });
     const tokenHash = c.tokenHash!;
@@ -203,13 +216,15 @@ export function installSecondBrainMcp(app: Express, db: LocalBrainDatabase, vaul
       return { matches, note: 'Keyword search; private, stale, non-Markdown, and connected files are excluded.' };
     }));
     if (permitted(c, 'get_note')) server.registerTool('get_note', {
-      description: desc('get_note'), inputSchema: { id: idSchema }, annotations: annotation('get_note'),
-    }, guarded('get_note', tokenHash, ({ id }: { id: string }) => {
+      description: desc('get_note'), inputSchema: { id: idSchema, researchTaskId: taskReference }, annotations: annotation('get_note'),
+    }, guarded('get_note', tokenHash, ({ id, researchTaskId }: { id: string; researchTaskId?: string }) => {
+      checkTask(researchTaskId, id);
       const ctx = context();
       const d = db.getVaultDocById(id);
       const n = ctx.nodes.find(n => 'graph:' + n.id === id);
       const note = d ? ctx.read(d) : n ? ctx.graph(n) : null;
       if (!note) throw new ToolError('Note not found or not available to external AI.');
+      if (researchTaskId && note.contentHash && note.body.length <= 24000) confirmStorageRead(db, vault, researchTaskId, id, note.contentHash);
       return { ...note, body: note.body.slice(0, 24000), truncated: note.body.length > 24000 };
     }));
     if (permitted(c, 'list_folders')) server.registerTool('list_folders', { description: desc('list_folders'), annotations: annotation('list_folders') },
@@ -219,22 +234,47 @@ export function installSecondBrainMcp(app: Express, db: LocalBrainDatabase, vaul
       }));
     if (permitted(c, 'create_note')) server.registerTool('create_note', {
       description: desc('create_note'), annotations: annotation('create_note'),
-      inputSchema: { title: singleLine, text: bodyText, tags: z.array(z.string().trim().min(1).max(40)).max(6).default([]) },
-    }, guarded('create_note', tokenHash, ({ title, text, tags }: { title: string; text: string; tags: string[] }) => {
+      inputSchema: { title: singleLine, text: bodyText, tags: z.array(z.string().trim().min(1).max(40)).max(6).default([]),
+        folder: z.enum(STARTER_FOLDERS).optional(), researchTaskId: taskReference },
+    }, guarded('create_note', tokenHash, ({ title, text, tags, folder, researchTaskId }: { title: string; text: string; tags: string[]; folder?: typeof STARTER_FOLDERS[number]; researchTaskId?: string }) => {
+      checkTask(researchTaskId);
       const ctx = context();
+      const target = folder || (researchTaskId ? 'Sources' : 'Inbox');
       const allTags = [...new Set(['mcp-agent', ...tags])];
-      if (!ctx.safe('ideas', allTags, title + '\n' + text)) throw new ToolError('Note content or destination is private.');
-      // Only write to the existing Inbox. No arbitrary destination or filing-rule execution.
-      const root = vault.getActiveVaultConfig().vaultPath;
-      if (!fs.existsSync(resolveVaultPath(root, 'Inbox'))) throw new ToolError('Create the Inbox folder in Second Brain first.');
-      // The vault's generated frontmatter uses a comma-separated tag list.
+      const cleanTitle = redactSensitiveText(title), cleanText = redactSensitiveText(text);
+      if (!ctx.safe(folderToDomainId(target), allTags, title + '\n' + text)) throw new ToolError('Note content or destination is private.');
+      if (!fs.existsSync(resolveVaultPath(vault.getActiveVaultConfig().vaultPath, target))) throw new ToolError('Create the selected starter folder in Second Brain first.');
       if (allTags.some(t => !/^[\p{L}\p{N}_-]+$/u.test(t))) throw new ToolError('Tags must contain only letters, numbers, dashes, or underscores.');
-      return vault.saveQuickNote({ title: redactSensitiveText(title), text: redactSensitiveText(text), tags: allTags, explicitFolder: 'Inbox' });
+      // Compare accessible, current indexed Markdown only. Never reveal a match
+      // in a hidden/private/stale note. Exact normalized body or title collision.
+      const prior = researchTaskId ? storageReceipt(db, researchTaskId) : undefined;
+      if (prior) throw new ToolError('Research note already recorded. Read and update that same note instead.');
+      const incoming = comparable(cleanText);
+      let sameTitle: AccessibleNote | undefined;
+      for (const doc of db.listVaultDocs()) {
+        const note = ctx.read(doc);
+        if (!note) continue;
+        if (comparable(noteText(note.body, note.title)) === incoming) {
+          if (researchTaskId) recordStorage(db, vault, researchTaskId, note.id, note.contentHash!, 'reused');
+          return { duplicatePrevented: true, match: 'exact_content', docId: note.id, title: note.title, contentHash: note.contentHash,
+            message: 'Identical content already exists. Read this note rather than creating another.' };
+        }
+        if (!sameTitle && comparableTitle(note.title) === comparableTitle(cleanTitle)) sameTitle = note;
+      }
+      if (sameTitle) return { duplicatePrevented: true, match: 'same_title', docId: sameTitle.id, title: sameTitle.title, contentHash: sameTitle.contentHash,
+        message: 'Same title, different content. Read this note and append only new information with its current hash.' };
+      const result = vault.saveQuickNote({ title: cleanTitle, text: cleanText, tags: allTags, explicitFolder: target });
+      const saved = db.getVaultDocById(result.docId);
+      const note = saved && ctx.read(saved);
+      if (!note?.contentHash) throw new ToolError('Note saved but could not be verified. Check it in Second Brain.');
+      if (researchTaskId) recordStorage(db, vault, researchTaskId, note.id, note.contentHash, 'written');
+      return { ...result, contentHash: note.contentHash };
     }));
     if (permitted(c, 'update_note')) server.registerTool('update_note', {
       description: desc('update_note'), annotations: annotation('update_note'),
-      inputSchema: { id: idSchema, expectedHash: z.string().regex(/^[a-f0-9]{16}$/), text: bodyText },
-    }, guarded('update_note', tokenHash, ({ id, expectedHash, text }: { id: string; expectedHash: string; text: string }) => {
+      inputSchema: { id: idSchema, expectedHash: z.string().regex(/^[a-f0-9]{16}$/), text: bodyText, researchTaskId: taskReference },
+    }, guarded('update_note', tokenHash, ({ id, expectedHash, text, researchTaskId }: { id: string; expectedHash: string; text: string; researchTaskId?: string }) => {
+      checkTask(researchTaskId, id);
       const ctx = context();
       const d = db.getVaultDocById(id);
       const note = d ? ctx.read(d) : null;
@@ -251,7 +291,11 @@ export function installSecondBrainMcp(app: Express, db: LocalBrainDatabase, vaul
       fs.appendFileSync(abs, appended.slice(raw.length), 'utf8');
       vault.refreshIndex();
       db.db.prepare('UPDATE vault_docs SET updated_at = ? WHERE id = ?').run(at, id);
-      return { id, contentHash: sha256(appended), appendedAt: at };
+      const hash = sha256(appended);
+      const saved = db.getVaultDocById(id);
+      if (!saved || !ctx.read(saved) || saved.content_hash !== hash) throw new ToolError('Update was written but could not be verified. Check it in Second Brain.');
+      if (researchTaskId) recordStorage(db, vault, researchTaskId, id, hash, 'written');
+      return { id, contentHash: hash, appendedAt: at };
     }));
     return server;
   };

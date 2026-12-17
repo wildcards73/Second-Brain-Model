@@ -10,9 +10,9 @@ const limits = [
   { key: 'maxToolCalls', label: 'Tool calls', min: 1, max: 200 },
 ] as const;
 
-export function ResearchControlsPanel({ value, onChange, domains, onDomainsChange, eventsAvailable }: {
+export function ResearchControlsPanel({ value, onChange, domains, onDomainsChange, eventsAvailable, requireStorageLocked }: {
   value: ResearchControls; onChange: (next: ResearchControls) => void;
-  domains: string; onDomainsChange: (text: string) => void; eventsAvailable: boolean;
+  domains: string; onDomainsChange: (text: string) => void; eventsAvailable: boolean; requireStorageLocked?: boolean;
 }) {
   const chooseDepth = (depth: ResearchDepth) => onChange({ ...value, depth, ...researchPresets[depth] });
   return <section className="space-y-3 rounded-xl border border-cyan-500/25 bg-[#071324] p-3">
@@ -38,11 +38,12 @@ export function ResearchControlsPanel({ value, onChange, domains, onDomainsChang
     </label>
     <div className="space-y-2">
       {([
+        ['requireStorage', 'Require saved note + verified MCP readback'],
         ['checkExisting', 'Check existing knowledge first'],
         ['saveProgress', 'Save verified findings incrementally'],
         ['stopWhenDone', 'Stop when objective is complete'],
       ] as const).map(([key, label]) => <label key={key} className="flex gap-2 items-center text-xs text-slate-200">
-        <input type="checkbox" checked={value[key]} onChange={event => onChange({ ...value, [key]: event.target.checked })} /> {label}
+        <input type="checkbox" checked={Boolean(value[key])} disabled={key==='requireStorage' && requireStorageLocked} onChange={event => onChange({ ...value, [key]: event.target.checked })} /> {label}
       </label>)}
     </div>
     <div className="space-y-1.5 rounded-lg border border-slate-700/60 bg-[#040d1b] p-2.5 text-[11px] leading-relaxed text-slate-300">
@@ -75,8 +76,17 @@ export function ResearchTaskDetails({ task }: { task: HermesTask }) {
     <div className="text-xs text-slate-400 break-words">Domains: <span className="text-slate-200">{r.allowedDomains.length ? r.allowedDomains.join(', ') : 'Relevant credible sources'}</span></div>
     {p && <div className="text-[11px] text-slate-400">{telemetryLabel}. Observed counts are not exact.</div>}
     {p?.stopReason && <div className="p-2 rounded-lg border border-amber-500/30 bg-amber-500/10 text-xs text-amber-100">
-      {p.stopReason === 'time_limit' ? 'Time limit reached.' : 'Observed tool-call limit reached.'} {terminal ? 'Run has ended.' : p.stopRequestedAt ? 'Stop requested; awaiting Hermes confirmation.' : 'Watchdog is requesting a stop.'}
+      {p.stopReason === 'scope_violation' ? 'Out-of-scope tool activity observed: '+(p.outOfScopeTool||'unknown tool')+'. Execution may already have occurred.' : p.stopReason === 'time_limit' ? 'Time limit reached.' : 'Observed tool-call limit reached.'} {terminal ? 'Run has ended.' : p.stopRequestedAt ? 'Stop requested; awaiting Hermes confirmation.' : 'Watchdog is requesting a stop.'}
     </div>}
+    {r.requireStorage && <div className={`rounded-lg border p-2 text-xs ${task.storageVerification?.status === 'verified' ? 'border-emerald-500/30 text-emerald-200 bg-emerald-500/10' : 'border-amber-500/30 text-amber-200 bg-amber-500/10'}`}>
+      <strong>Vault storage: </strong>{task.storageVerification?.status === 'verified' ? (task.storageVerification.kind === 'reused' ? 'Existing identical note verified' : 'Note saved and read back') : task.storageVerification?.status === 'awaiting_readback' ? 'Note saved; awaiting matching MCP readback' : task.storageVerification?.status === 'changed' ? 'Saved note no longer matches receipt' : 'No verified MCP receipt'}
+      {task.storageVerification?.noteId && <div className="mt-1 break-all">Note ID: {task.storageVerification.noteId}</div>}
+      {task.storageVerification?.verifiedAt && <div className="mt-1">Readback: {new Date(task.storageVerification.verifiedAt).toLocaleString()}</div>}
+      <div className="mt-1 text-[11px]">The app checks actual vault content, not the agent's claim of success.</div>
+    </div>}
+    {p?.observedTools && p.observedTools.length>0 && <details className="text-xs text-slate-300"><summary className="cursor-pointer text-cyan-200">Observed unique tool names ({p.observedTools.length})</summary><div className="mt-1 max-h-32 overflow-auto break-all text-[11px]">{p.observedTools.join(', ')}</div></details>}
+    {task.toolScope?.startsWith('profile_') && <p className="text-[11px] text-amber-200">Configured specialist profile; event monitoring is reactive and does not prove that unreported tools could not execute.</p>}
+    {task.toolScope?.startsWith('profile_') && terminal && !p?.observedTools?.length && <p className="text-xs text-amber-200">No tool names observed. Tool-event coverage could not be verified.</p>}
     {p?.warning && <div role="alert" className="text-xs text-amber-200">{p.warning}</div>}
     {!p && task.startedAt && !terminal && <div role="alert" className="text-xs text-amber-200">No confirmed run identity yet. Automatic stopping cannot be guaranteed; inspect Hermes if the submission is uncertain.</div>}
   </section>;
