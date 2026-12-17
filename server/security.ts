@@ -446,14 +446,14 @@ export class SecurityManager {
     }
   }
 
-  validateSession(authHeader?: string): boolean {
+  validateSession(authHeader?: string, touch = true): boolean {
     if (!this.isConfigured()) return true;
     this.pruneExpiredSessions();
     const token = this.extractBearerToken(authHeader);
     if (!token) return false;
     const sess = this.sessions.get(token);
     if (!sess || this.activeDek === null) return false;
-    sess.lastActivityAt = Date.now();
+    if (touch) sess.lastActivityAt = Date.now();
     return true;
   }
 
@@ -764,6 +764,16 @@ export class SecurityManager {
       const raw = this.db.getConfig(key);
       if (raw && !isEncryptedEnvelope(raw)) {
         this.db.setConfig(key, encryptStringWithKey(this.activeDek, raw));
+      }
+    }
+
+    // Tasks contain prompts and agent output; apply the same at-rest protection
+    // as chat messages when encryption is enabled or the vault is unlocked.
+    const taskRows = this.db.db.prepare('SELECT id, payload FROM hermes_tasks').all() as Array<{ id: string; payload: string }>;
+    for (const row of taskRows) {
+      if (!isEncryptedEnvelope(row.payload)) {
+        this.db.db.prepare('UPDATE hermes_tasks SET payload = ? WHERE id = ?')
+          .run(encryptStringWithKey(this.activeDek, row.payload), row.id);
       }
     }
 

@@ -1,3 +1,4 @@
+import { HermesControl, HermesControlError, filterHermesEvent, hermesHostStats } from './hermesControl.ts';
 import express, { type Express } from 'express';
 import path from 'path';
 import { Type } from '@google/genai';
@@ -284,6 +285,7 @@ export function createSecondBrainApp(
   const security = new SecurityManager(db);
   const vault = new VaultManager(db);
   const providers = new ProviderRegistry(db);
+  const hermesControl = new HermesControl(db, security);
   const crawler = new WebCrawlerService(db, vault);
   const youtube = new YouTubeResearchService(db, vault);
   const plugins = new PluginManager(db);
@@ -310,7 +312,10 @@ export function createSecondBrainApp(
       next();
       return;
     }
-    if (security.isConfigured() && !security.validateSession(req.headers.authorization)) {
+    // Agent Center background polling must not keep a locked/idle session
+    // alive. Explicit POST actions still count as user activity.
+    const passiveHermesPoll = req.method === 'GET' && req.path.startsWith('/hermes/');
+    if (security.isConfigured() && !security.validateSession(req.headers.authorization, !passiveHermesPoll)) {
       res.status(401).json({
         error: 'Second Brain OS is locked. Enter your Master Password to continue.',
         errorCode: 'AUTH_LOCKED',
@@ -3347,7 +3352,99 @@ export function createSecondBrainApp(
     res.json({ passages });
   });
 
+  // The Agent Center uses authenticated local run controls. All mutations
+  // are explicitly confirmed and scoped to task IDs created by this app.
+  const hermesError = (res: express.Response, error: unknown) => {
+    const status = error instanceof HermesControlError ? error.status : 500;
+    // Gateway rejection is not Second Brain's master-password 401.
+    res.status(status === 401 ? 502 : status).json({
+      error: error instanceof HermesControlError ? error.message : 'Agent Center operation failed.',
+    });
+  };
+
+  app.get('/api/hermes/capabilities', async (_req, res) => {
+    try { res.json(await hermesControl.capabilities()); } catch (error) { hermesError(res, error); }
+  });
+  app.get('/api/hermes/tasks', async (req, res) => {
+    try {
+      res.json(await hermesControl.list(typeof req.query.detailId === 'string' ? req.query.detailId : undefined));
+    } catch (error) { hermesError(res, error); }
+  });
+  app.get('/api/hermes/resources', async (_req, res) => {
+    try { res.json(await hermesHostStats()); } catch (error) { hermesError(res, error); }
+  });
+  app.post('/api/hermes/tasks', (req, res) => {
+    if (!assertSameOrigin(req, res)) return;
+    try { res.status(201).json(hermesControl.queue(req.body ?? {})); } catch (error) { hermesError(res, error); }
+  });
+  app.post('/api/hermes/tasks/:id/start', async (req, res) => {
+    if (!assertSameOrigin(req, res)) return;
+    try { res.json(await hermesControl.start(req.params.id, req.body?.confirmed === true)); } catch (error) { hermesError(res, error); }
+  });
+  app.post('/api/hermes/tasks/:id/stop', async (req, res) => {
+    if (!assertSameOrigin(req, res)) return;
+    try { res.json(await hermesControl.stop(req.params.id, req.body?.confirmed === true)); } catch (error) { hermesError(res, error); }
+  });
+  app.post('/api/hermes/tasks/:id/approval', async (req, res) => {
+    if (!assertSameOrigin(req, res)) return;
+    try { res.json(await hermesControl.approval(req.params.id, req.body ?? {})); } catch (error) { hermesError(res, error); }
+  });
+  app.post('/api/hermes/tasks/:id/acknowledge', (req, res) => {
+    if (!assertSameOrigin(req, res)) return;
+    try { res.json(hermesControl.acknowledge(req.params.id, req.body?.confirmed === true)); } catch (error) { hermesError(res, error); }
+  });
+  app.post('/api/hermes/tasks/:id/remove', (req, res) => {
+    if (!assertSameOrigin(req, res)) return;
+    try { hermesControl.remove(req.params.id, req.body?.confirmed === true); res.json({ ok: true }); } catch (error) { hermesError(res, error); }
+  });
+
+  app.get('/api/hermes/tasks/:id/events', async (req, res) => {
+    const controller = new AbortController();
+    res.on('close', () => controller.abort());
+    try {
+      const upstream = await hermesControl.events(req.params.id, AbortSignal.any([controller.signal, AbortSignal.timeout(60_000)]));
+      if (!upstream.body) throw new HermesControlError(502, 'Hermes returned no event stream.');
+      const authorized = () => security.validateSession(req.headers.authorization, false);
+      if (!authorized()) throw new HermesControlError(401, 'Unlock Second Brain first.');
+      res.setHeader('Content-Type', 'text/event-stream');
+      res.setHeader('Cache-Control', 'no-store');
+      res.setHeader('X-Accel-Buffering', 'no');
+      res.flushHeaders();
+      const reader = upstream.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = '';
+      try {
+        while (!controller.signal.aborted && authorized()) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          // SSE supports CRLF and chunk boundaries. Bound an incomplete frame.
+          buffer = buffer.replace(/\r\n/g, '\n');
+          if (buffer.length > 256_000) break;
+          let boundary: number;
+          while ((boundary = buffer.indexOf('\n\n')) >= 0) {
+            const frame = buffer.slice(0, boundary);
+            buffer = buffer.slice(boundary + 2);
+            const lines = frame.split('\n');
+            const event = lines.find(line => line.startsWith('event:'))?.slice(6).trim() || '';
+            const data = lines.filter(line => line.startsWith('data:')).map(line => line.slice(5).trimStart()).join('\n');
+            if (!data) continue;
+            try {
+              const filtered = filterHermesEvent(event, JSON.parse(data));
+              if (filtered && authorized()) res.write(`data: ${JSON.stringify(filtered)}\n\n`);
+            } catch { /* Non-JSON data and unrecognized events are ignored. */ }
+          }
+        }
+      } finally { await reader.cancel().catch(() => {}); }
+      res.end();
+    } catch (error) {
+      if (!res.headersSent && !controller.signal.aborted) hermesError(res, error);
+      else if (!res.writableEnded) res.end();
+    } finally { controller.abort(); }
+  });
+
   app.post('/api/chat/send', async (req, res) => {
+    let releaseHermesChat: (() => void) | undefined;
     try {
       const {
         sessionId,
@@ -3379,6 +3476,7 @@ export function createSecondBrainApp(
           });
           return;
         }
+        releaseHermesChat = hermesControl.beginDirectChat();
       }
       const adapter = providers.getAdapter(pid);
       const status = await adapter.inspectStatus(customBaseUrl);
@@ -3501,6 +3599,10 @@ export function createSecondBrainApp(
       });
     } catch (err: unknown) {
       const e = err as Error & { retryAfterSec?: number | null };
+      if (err instanceof HermesControlError) {
+        hermesError(res, err);
+        return;
+      }
       if (err instanceof ProviderDiagnosticError && err.errorCode.startsWith('HERMES_')) {
         res.status(err.status).json({ error: err.message, errorCode: err.errorCode, troubleshootingSteps: err.troubleshootingSteps });
         return;
@@ -3509,6 +3611,8 @@ export function createSecondBrainApp(
         error: e.message || 'Provider execution failed.',
         retryAfterSec: e.retryAfterSec ?? null,
       });
+    } finally {
+      releaseHermesChat?.();
     }
   });
 

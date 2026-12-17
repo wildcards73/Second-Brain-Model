@@ -328,6 +328,18 @@ export class LocalBrainDatabase {
         applied_at TEXT NOT NULL
       );
 
+      CREATE TABLE IF NOT EXISTS hermes_tasks (
+        id TEXT PRIMARY KEY,
+        status TEXT NOT NULL,
+        run_id TEXT,
+        payload TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+      CREATE UNIQUE INDEX IF NOT EXISTS hermes_one_active_task
+        ON hermes_tasks ((1))
+        WHERE status NOT IN ('queued', 'completed', 'failed', 'cancelled', 'interrupted');
+
       CREATE TABLE IF NOT EXISTS security_audit_log (
         id TEXT PRIMARY KEY,
         event_type TEXT NOT NULL,

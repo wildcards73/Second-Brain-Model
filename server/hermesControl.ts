@@ -1,0 +1,461 @@
+import { randomUUID } from 'node:crypto';
+import { execFile } from 'node:child_process';
+import os from 'node:os';
+import type { LocalBrainDatabase } from './db.ts';
+import { hermesBaseUrl } from './providers/adapters.ts';
+import { redactSensitiveText, type SecurityManager } from './security.ts';
+import type {
+  HermesApproval, HermesHostStats, HermesRunCapabilities, HermesTask,
+  HermesTaskList, HermesTaskState,
+} from '../src/types/hermes.ts';
+
+const TERMINAL = new Set<HermesTaskState>(['completed', 'failed', 'cancelled', 'interrupted']);
+const ACTIVE_SQL = "status NOT IN ('queued', 'completed', 'failed', 'cancelled', 'interrupted')";
+const MAX_TASKS = 500;
+const MAX_OUTPUT = 50_000;
+const now = () => new Date().toISOString();
+
+export class HermesControlError extends Error {
+  constructor(public status: number, message: string) { super(message); }
+}
+
+type Json = Record<string, unknown>;
+const object = (value: unknown): Json => value && typeof value === 'object' && !Array.isArray(value) ? value as Json : {};
+const string = (value: unknown, max = 300) => typeof value === 'string' ? value.slice(0, max) : '';
+const finite = (value: unknown) => typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : undefined;
+const safeId = (value: unknown) => typeof value === 'string' && /^[A-Za-z0-9_-]{1,200}$/.test(value) ? value : '';
+const errorText = (error: unknown) => error instanceof HermesControlError ? error.message : 'Hermes connection failed. Check the gateway.';
+const gatewayState = (input: unknown): HermesTaskState => {
+  const state = string(input, 80);
+  switch (state) {
+    case 'completed': case 'failed': case 'cancelled': case 'interrupted':
+    case 'stopping': case 'waiting_for_approval': case 'waiting_for_clarification':
+    case 'unknown': return state;
+    case 'started': case 'running': case 'queued': case 'pending': case 'in_progress':
+      return 'running'; // Remote queued is still an admitted, active task.
+    default: return 'unknown';
+  }
+};
+
+// The backend owns all routes, the credential and destination. There is no
+// generic proxy, browser-supplied URL, or automatic fallback to chat.
+class Gateway {
+  async request(route: string, options: { body?: Json; idempotencyKey?: string; signal?: AbortSignal; stream?: boolean } = {}) {
+    let base: string;
+    try { base = hermesBaseUrl(); }
+    catch { throw new HermesControlError(400, 'Configure the Hermes numeric loopback endpoint in the backend .env.'); }
+    const key = process.env.HERMES_API_KEY?.trim();
+    if (!key) throw new HermesControlError(400, 'Save your Hermes gateway key in AI Router > API Keys.');
+    let response: Response;
+    try {
+      response = await fetch(base + route, {
+        method: options.body === undefined ? 'GET' : 'POST',
+        headers: {
+          Authorization: `Bearer ${key}`,
+          ...(options.body !== undefined ? { 'Content-Type': 'application/json' } : {}),
+          ...(options.idempotencyKey ? { 'Idempotency-Key': options.idempotencyKey } : {}),
+          ...(options.stream ? { Accept: 'text/event-stream' } : {}),
+        },
+        ...(options.body === undefined ? {} : { body: JSON.stringify(options.body) }),
+        redirect: 'error',
+        signal: options.signal ?? AbortSignal.timeout(options.body === undefined ? 5000 : 15000),
+      });
+    } catch { throw new HermesControlError(502, 'Hermes gateway did not respond. Check it before retrying.'); }
+    if (!response.ok) {
+      // Never send raw gateway error bodies or headers to the frontend.
+      await response.body?.cancel().catch(() => {});
+      if (response.status === 401 || response.status === 403) throw new HermesControlError(401, 'Hermes rejected the configured gateway key.');
+      if (response.status === 404 || response.status === 405) throw new HermesControlError(404, 'Hermes endpoint or run is unavailable.');
+      throw new HermesControlError(response.status, `Hermes returned HTTP ${response.status}.`);
+    }
+    return response;
+  }
+
+  async json(route: string, options?: Parameters<Gateway['request']>[1]): Promise<Json> {
+    try { return object(await (await this.request(route, options)).json()); }
+    catch (error) {
+      if (error instanceof HermesControlError) throw error;
+      throw new HermesControlError(502, 'Hermes returned an unreadable response.');
+    }
+  }
+
+  async capabilities(): Promise<HermesRunCapabilities> {
+    try {
+      const { features: rawFeatures } = await this.json('/capabilities');
+      const features = object(rawFeatures);
+      const runs = features.run_submission === true && features.run_status === true;
+      return {
+        connected: true, runs, stop: features.run_stop === true,
+        events: features.run_events_sse === true, approval: features.run_approval === true,
+        message: runs ? 'Hermes Runs API available.' : 'This gateway does not advertise the Runs API. Phase 1 Direct Chat still works.',
+      };
+    } catch (error) {
+      return { connected: false, runs: false, stop: false, events: false, approval: false,
+        message: error instanceof HermesControlError && error.status === 404
+          ? 'Runs capability discovery is unavailable on this Hermes version. Update Hermes before using Agent Center.'
+          : errorText(error) };
+    }
+  }
+}
+
+type StoredTask = HermesTask & { gatewayBase?: string };
+interface TaskRow { id: string; status: HermesTaskState; run_id: string | null; payload: string; }
+
+export class HermesControl {
+  private gateway = new Gateway();
+  private operation = false;
+  private directChats = 0;
+
+  constructor(private db: LocalBrainDatabase, private security: SecurityManager) {}
+
+  private assertUnlocked() {
+    if (this.security.isLocked()) throw new HermesControlError(401, 'Unlock Second Brain first.');
+  }
+
+  private unpack(row: TaskRow): StoredTask {
+    return JSON.parse(this.security.decryptTextIfEncrypted(row.payload)) as StoredTask;
+  }
+
+  private asPublic(task: StoredTask): HermesTask {
+    const { gatewayBase: _gateway, ...rest } = task;
+    return rest;
+  }
+
+  private get(id: string): StoredTask {
+    this.assertUnlocked();
+    const row = this.db.db.prepare('SELECT * FROM hermes_tasks WHERE id = ?').get(id) as unknown as TaskRow | undefined;
+    if (!row) throw new HermesControlError(404, 'Task not found.');
+    return this.unpack(row);
+  }
+
+  private save(task: StoredTask) {
+    this.assertUnlocked();
+    this.db.db.prepare(`INSERT INTO hermes_tasks (id, status, run_id, payload, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET status=excluded.status,
+      run_id=excluded.run_id, payload=excluded.payload, updated_at=excluded.updated_at`)
+      .run(task.id, task.status, task.runId || null,
+        this.security.encryptTextIfActive(JSON.stringify(task)), task.createdAt, task.updatedAt);
+  }
+
+  private transition(task: StoredTask, status: HermesTaskState, message: string): void {
+    const at = now();
+    task.status = status;
+    task.updatedAt = at;
+    task.history = [...task.history, { at, message }].slice(-80);
+    if (TERMINAL.has(status)) {
+      task.finishedAt = at;
+      task.approvals = [];
+    }
+    this.save(task);
+  }
+
+  private activeRow(): TaskRow | undefined {
+    return this.db.db.prepare(`SELECT * FROM hermes_tasks WHERE ${ACTIVE_SQL} LIMIT 1`).get() as unknown as TaskRow | undefined;
+  }
+
+  hasActive(): boolean { return Boolean(this.activeRow()); }
+
+  // Phase 1 Direct Chat and Phase 2 admission share a local execution slot.
+  beginDirectChat(): () => void {
+    if (this.operation || this.hasActive() || this.directChats > 0) {
+      throw new HermesControlError(409, 'Another Hermes task is active in Second Brain. Finish or stop it first.');
+    }
+    this.directChats++;
+    return () => { this.directChats = Math.max(0, this.directChats - 1); };
+  }
+
+  async capabilities() { return this.gateway.capabilities(); }
+
+  queue(body: Json): HermesTask {
+    this.assertUnlocked();
+    const prompt = typeof body.prompt === 'string' ? body.prompt.trim() : '';
+    const workingFolder = typeof body.workingFolder === 'string' ? body.workingFolder.trim() : '';
+    if (!prompt || prompt.length > 16_000 || workingFolder.length > 1000 || /[\r\n\0]/.test(workingFolder)) {
+      throw new HermesControlError(400, 'Enter a task of 1–16,000 characters and an optional single-line working folder.');
+    }
+    if ((this.db.db.prepare('SELECT count(*) AS count FROM hermes_tasks').get() as { count: number }).count >= MAX_TASKS) {
+      throw new HermesControlError(409, 'Task history is full. Remove a completed task before adding another.');
+    }
+    let sessionId = `second-brain-${randomUUID()}`;
+    let continuedFrom: string | undefined;
+    let gatewayBase: string | undefined;
+    if (body.continueTaskId !== undefined && body.continueTaskId !== '') {
+      if (typeof body.continueTaskId !== 'string') throw new HermesControlError(400, 'Invalid session continuation.');
+      const parent = this.get(body.continueTaskId);
+      if (parent.status !== 'completed' || !parent.runId || !parent.gatewayBase || !safeId(parent.sessionId)) {
+        throw new HermesControlError(409, 'Only a completed Hermes task with a known session can be continued.');
+      }
+      sessionId = parent.sessionId;
+      continuedFrom = parent.id;
+      gatewayBase = parent.gatewayBase;
+    }
+    const at = now();
+    const task: StoredTask = { id: randomUUID(), status: 'queued', prompt, workingFolder: workingFolder || undefined,
+      sessionId, continuedFrom, gatewayBase, createdAt: at, updatedAt: at, approvals: [],
+      history: [{ at, message: 'Added to local queue. Waiting for explicit start.' }] };
+    this.save(task);
+    return this.asPublic(task);
+  }
+
+  async list(detailId?: string): Promise<HermesTaskList> {
+    this.assertUnlocked();
+    let connectionWarning: string | undefined;
+    const row = this.activeRow();
+    if (row && !this.operation) {
+      this.operation = true;
+      try {
+        const task = this.unpack(row);
+        if (!task.runId && task.status === 'submitting') {
+          // A previous process may have died after dispatch. Never replay it.
+          this.transition(task, 'unknown', 'Submission outcome is unknown. Inspect Hermes before acknowledging.');
+        } else if (task.runId) {
+          try { await this.refresh(task); }
+          catch (error) {
+            connectionWarning = errorText(error);
+            if (error instanceof HermesControlError && error.status === 404) {
+              if (task.status !== 'unknown') this.transition(task, 'unknown', 'Run record unavailable. Its actual execution outcome is unknown.');
+            }
+          }
+        }
+      } finally { this.operation = false; }
+    }
+    this.assertUnlocked();
+    const rows = this.db.db.prepare('SELECT * FROM hermes_tasks ORDER BY created_at DESC, id DESC').all() as unknown as TaskRow[];
+    const detailed = detailId ?? rows[0]?.id;
+    return { tasks: rows.map(row => {
+      const task = this.asPublic(this.unpack(row));
+      if (task.id === detailed) return task;
+      // Polling a large history should not repeatedly transfer old outputs.
+      return { ...task, prompt: task.prompt.slice(0, 240), output: undefined,
+        history: task.history.slice(-1), approvals: [] };
+    }), connectionWarning };
+  }
+
+  private requireTaskGateway(task: StoredTask) {
+    if (!task.gatewayBase || task.gatewayBase !== hermesBaseUrl()) throw new HermesControlError(409, 'Hermes endpoint changed. Restore the task’s original local endpoint before controlling it.');
+  }
+
+  private async refresh(task: StoredTask) {
+    this.requireTaskGateway(task);
+    const runId = safeId(task.runId);
+    if (!runId) throw new HermesControlError(409, 'Task has no valid run identifier.');
+    const data = await this.gateway.json('/runs/' + runId);
+    this.assertUnlocked();
+    if (data.run_id !== undefined && data.run_id !== runId) throw new HermesControlError(502, 'Gateway returned a different run identity.');
+    task.sessionId = safeId(data.session_id) || task.sessionId;
+    const next = gatewayState(data.status);
+    task.gatewayStatus = string(data.status, 80) || 'unknown';
+    // No automatic retry or submission is performed by polling.
+    const runtime = object(data.runtime);
+    task.runtime = { provider: string(runtime.provider, 100) || undefined, model: string(runtime.model, 200) || undefined };
+    const usage = object(data.usage);
+    task.usage = { inputTokens: finite(usage.input_tokens), outputTokens: finite(usage.output_tokens) };
+    if (typeof data.output === 'string') {
+      task.output = data.output.slice(0, MAX_OUTPUT);
+      task.outputTruncated = data.output.length > MAX_OUTPUT;
+    }
+    task.error = next === 'failed' ? 'Hermes reported a failed run. Inspect the gateway for detailed diagnostics.' : undefined;
+    // Canonical approval identities only. Never guess or bulk-approve.
+    task.approvals = this.extractApprovals(data.pending_controls);
+    if (next !== task.status) this.transition(task, next, `Hermes reported: ${next.replaceAll('_', ' ')}.`);
+    else {
+      task.updatedAt = now();
+      this.save(task);
+    }
+  }
+
+  private extractApprovals(raw: unknown): HermesApproval[] {
+    if (!Array.isArray(raw)) return [];
+    return raw.slice(0, 20).flatMap(value => {
+      const item = object(value);
+      const kind = string(item.kind ?? item.type ?? item.control_type, 100);
+      if (!kind.toLowerCase().includes('approval')) return [];
+      const requestId = safeId(item.prompt_id ?? item.request_id);
+      const generation = finite(item.execution_generation);
+      // Display meaningful server-supplied context before offering approval.
+      const detail = object(item.payload ?? item.details);
+      const description = [item.command, item.description, item.message, detail.command, detail.description, detail.message]
+        .filter(value => typeof value === 'string' && value.trim()).map(value => String(value)).join('\n').slice(0, 4000);
+      if (!requestId || generation === undefined || !Number.isInteger(generation) || !description) return [];
+      return [{ requestId, generation, description }];
+    });
+  }
+
+  async start(id: string, confirmed: boolean): Promise<HermesTask> {
+    if (!confirmed) throw new HermesControlError(400, 'Explicit agent execution confirmation is required.');
+    if (this.operation || this.directChats || this.hasActive()) throw new HermesControlError(409, 'Another Hermes task is active or unresolved in Second Brain.');
+    this.operation = true;
+    try {
+      const task = this.get(id);
+      if (task.status !== 'queued') throw new HermesControlError(409, 'Only locally queued tasks can be started.');
+      let endpoint: string;
+      try { endpoint = hermesBaseUrl(); } catch { throw new HermesControlError(400, 'Invalid Hermes loopback endpoint.'); }
+      const cap = await this.gateway.capabilities();
+      if (endpoint !== hermesBaseUrl()) throw new HermesControlError(409, 'Gateway endpoint changed; check the connection and start again.');
+      if (!cap.runs || !cap.stop) throw new HermesControlError(409, cap.runs ? 'Gateway does not advertise safe stop controls.' : cap.message);
+      this.assertUnlocked();
+      const input = task.workingFolder ? `Working folder requested by user (not a sandbox): ${task.workingFolder}\n\n${task.prompt}` : task.prompt;
+      // Continuation grants access to the gateway's saved transcript. Check
+      // the locally known prior instructions/output against current policy;
+      // stale or removed ancestry requires a new session.
+      const textSamples = [input];
+      let priorId = task.continuedFrom;
+      const seen = new Set<string>();
+      while (priorId) {
+        if (seen.has(priorId) || seen.size >= MAX_TASKS) throw new HermesControlError(409, 'Invalid session ancestry.');
+        seen.add(priorId);
+        const previous = this.get(priorId);
+        if (previous.sessionId !== task.sessionId || previous.status !== 'completed') throw new HermesControlError(409, 'Prior session no longer matches.');
+        textSamples.push(previous.prompt, previous.output || '');
+        priorId = previous.continuedFrom;
+      }
+      const privacy = this.security.evaluateLocalOnlyPrivacyLock({
+        providerLocality: 'remote', providerName: 'Hermes Agent (upstream unverified)',
+        actionLabel: 'Hermes Agent Center', textSamples,
+      });
+      if (!privacy.allowed) throw new HermesControlError(403, privacy.reason || 'Local-only privacy policy blocks this task.');
+      if (task.gatewayBase) this.requireTaskGateway(task);
+      task.gatewayBase = hermesBaseUrl();
+      task.startedAt = now();
+      this.transition(task, 'submitting', 'Submitting confirmed task to local Hermes gateway.');
+      try {
+        // The task ID also serves as a stable admission key. On timeout,
+        // never auto-retry, even with newer idempotency support.
+        const response = await this.gateway.json('/runs', { body: {
+          input: this.security.getPolicy().redactSecretsBeforeCloud ? redactSensitiveText(input) : input,
+          session_id: task.sessionId,
+        }, idempotencyKey: task.id });
+        this.assertUnlocked();
+        const runId = safeId(response.run_id);
+        if (!runId) throw new HermesControlError(502, 'Gateway did not return a valid run ID.');
+        task.runId = runId;
+        task.sessionId = safeId(response.session_id) || task.sessionId;
+        task.gatewayStatus = string(response.status, 80) || 'started';
+        // Poll the authoritative run receipt for terminal output later.
+        this.transition(task, 'running', 'Hermes accepted the run; monitoring started.');
+      } catch (error) {
+        this.assertUnlocked();
+        task.error = errorText(error);
+        // 4xx other than timeout/conflict indicates rejected submission; all
+        // uncertain responses retain the active slot until reviewed.
+        const definiteRejection = error instanceof HermesControlError && [400, 401, 403, 404, 405, 422].includes(error.status);
+        this.transition(task, definiteRejection ? 'failed' : 'unknown',
+          definiteRejection ? 'Gateway rejected submission.' : 'Submission outcome is unknown. Do not retry without checking Hermes.');
+      }
+      return this.asPublic(task);
+    } finally { this.operation = false; }
+  }
+
+  async stop(id: string, confirmed: boolean): Promise<HermesTask> {
+    if (!confirmed) throw new HermesControlError(400, 'Confirm the stop or queue removal.');
+    if (this.operation) throw new HermesControlError(409, 'Task operation in progress. Try again shortly.');
+    this.operation = true;
+    try {
+      const task = this.get(id);
+      if (task.status === 'queued') {
+        this.transition(task, 'cancelled', 'Removed from local queue; never sent to Hermes.');
+      } else {
+        if (TERMINAL.has(task.status) || !safeId(task.runId)) throw new HermesControlError(409, 'No stoppable run is available. Check Hermes.');
+        this.requireTaskGateway(task);
+        const cap = await this.gateway.capabilities();
+        if (!cap.stop) throw new HermesControlError(409, 'Gateway does not advertise stop controls.');
+        this.assertUnlocked();
+        this.requireTaskGateway(task);
+        await this.gateway.json('/runs/' + task.runId + '/stop', { body: {} });
+        this.transition(task, 'stopping', 'Stop requested; waiting for Hermes to confirm termination.');
+      }
+      return this.asPublic(task);
+    } finally { this.operation = false; }
+  }
+
+  async approval(id: string, body: Json): Promise<HermesTask> {
+    if (body.confirmed !== true || !['once', 'deny'].includes(String(body.choice))) {
+      throw new HermesControlError(400, 'Explicit one-time approval or denial is required.');
+    }
+    if (this.operation) throw new HermesControlError(409, 'Task operation in progress.');
+    this.operation = true;
+    try {
+      const task = this.get(id);
+      this.requireTaskGateway(task);
+      const cap = await this.gateway.capabilities();
+      if (!cap.approval || !safeId(task.runId)) throw new HermesControlError(409, 'Gateway does not advertise approval controls.');
+      await this.refresh(task);
+      const pending = task.approvals.find(a => a.requestId === body.requestId && a.generation === body.generation);
+      if (task.status !== 'waiting_for_approval' || !pending) throw new HermesControlError(409, 'Approval is no longer pending or its identity changed.');
+      this.assertUnlocked();
+      if (body.choice === 'once') {
+        const result = this.security.evaluateLocalOnlyPrivacyLock({
+          providerLocality: 'remote', providerName: 'Hermes Agent (upstream unverified)',
+          actionLabel: 'Hermes tool approval', textSamples: [task.prompt, pending.description],
+        });
+        if (!result.allowed) throw new HermesControlError(403, result.reason || 'Local-only privacy policy blocks approval.');
+      }
+      this.requireTaskGateway(task);
+      await this.gateway.json('/runs/' + task.runId + '/approval', { body: {
+        request_id: pending.requestId, execution_generation: pending.generation, choice: body.choice,
+      } });
+      this.transition(task, 'running', body.choice === 'once' ? 'User approved the specific tool action once.' : 'User denied the tool action.');
+      task.approvals = [];
+      this.save(task);
+      return this.asPublic(task);
+    } finally { this.operation = false; }
+  }
+
+  acknowledge(id: string, confirmed: boolean): HermesTask {
+    if (!confirmed || this.operation) throw new HermesControlError(409, 'Confirm only after inspecting Hermes; no operation may be in progress.');
+    const task = this.get(id);
+    if (task.status !== 'unknown') throw new HermesControlError(409, 'Only unknown execution outcomes can be acknowledged.');
+    this.transition(task, 'interrupted', 'User acknowledged uncertain outcome locally. This does not stop or resolve the gateway run.');
+    return this.asPublic(task);
+  }
+
+  remove(id: string, confirmed: boolean): void {
+    const task = this.get(id);
+    if (!confirmed || !TERMINAL.has(task.status)) throw new HermesControlError(409, 'Only confirmed terminal task history may be removed.');
+    this.db.db.prepare('DELETE FROM hermes_tasks WHERE id = ?').run(id);
+  }
+
+  async events(id: string, signal: AbortSignal): Promise<Response> {
+    const task = this.get(id);
+    if (!safeId(task.runId) || TERMINAL.has(task.status)) throw new HermesControlError(409, 'No live run is available.');
+    this.requireTaskGateway(task);
+    return this.gateway.request('/runs/' + task.runId + '/events', { signal, stream: true });
+  }
+}
+
+// Forward only tool lifecycle names and safe status metadata, never argument
+// previews, raw reasoning, command output or unrelated gateway event content.
+export function filterHermesEvent(event: string, payload: unknown): { event: string; tool?: string; error?: boolean } | null {
+  const data = object(payload);
+  const name = event && event !== 'message' ? event : string(data.type ?? data.event, 100);
+  if (name === 'tool.started' || name === 'tool.completed') {
+    const tool = string(data.tool, 80).replace(/[^\w .-]/g, '');
+    return { event: name, tool: tool || 'tool', error: data.error === true };
+  }
+  if (['run.started', 'run.completed', 'run.failed', 'run.cancelled', 'approval.request'].includes(name)) return { event: name };
+  return null;
+}
+
+let lastCpu: { total: number; idle: number } | undefined;
+export async function hermesHostStats(): Promise<HermesHostStats> {
+  const current = os.cpus().reduce((sum, cpu) => ({
+    total: sum.total + Object.values(cpu.times).reduce((a, b) => a + b, 0),
+    idle: sum.idle + cpu.times.idle,
+  }), { total: 0, idle: 0 });
+  const totalDelta = lastCpu ? current.total - lastCpu.total : 0;
+  const cpuPercent = lastCpu && totalDelta > 0 ? Math.min(100, Math.max(0, 100 * (1 - (current.idle - lastCpu.idle) / totalDelta))) : null;
+  lastCpu = current;
+  const gpus = await new Promise<HermesHostStats['gpus']>(resolve => {
+    execFile('nvidia-smi', ['--query-gpu=name,memory.used,memory.total,utilization.gpu', '--format=csv,noheader,nounits'],
+      { timeout: 2500, windowsHide: true, maxBuffer: 32_000 }, (err, stdout) => {
+        if (err) { resolve([]); return; }
+        resolve(stdout.split(/\r?\n/).flatMap(line => {
+          const cells = line.split(',').map(part => part.trim());
+          const usedMiB = Number(cells[1]), totalMiB = Number(cells[2]), util = Number(cells[3]);
+          if (cells.length !== 4 || !cells[0] || !Number.isFinite(usedMiB) || !Number.isFinite(totalMiB) || totalMiB <= 0) return [];
+          return [{ name: cells[0], usedMiB, totalMiB, utilization: Number.isFinite(util) ? util : null }];
+        }));
+      });
+  });
+  return { ramUsedBytes: os.totalmem() - os.freemem(), ramTotalBytes: os.totalmem(), cpuPercent, gpus };
+}

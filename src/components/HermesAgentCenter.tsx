@@ -1,0 +1,325 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Activity, AlertTriangle, Bot, CheckCircle2, ChevronRight, Clock3, Cpu, HardDrive,
+  ListOrdered, Loader2, Play, Plus, RefreshCw, RotateCcw, ShieldCheck, Square, Trash2,
+} from 'lucide-react';
+import { apiFetch } from '../utils/securityClient';
+import { HERMES_CONSENT_MESSAGE } from '../utils/hermesConsent';
+import type { HermesHostStats, HermesRunCapabilities, HermesTask, HermesTaskList } from '../types/hermes';
+
+const terminal = (task: HermesTask) => ['completed', 'failed', 'cancelled', 'interrupted'].includes(task.status);
+const active = (task: HermesTask) => task.status !== 'queued' && !terminal(task);
+const readable = (text: string) => text.replaceAll('_', ' ');
+const label = (task: HermesTask) => task.prompt.split('\n')[0].slice(0, 88) || 'Untitled task';
+const baseButton = 'inline-flex items-center justify-center gap-1.5 rounded-lg border px-3 py-2 text-xs font-semibold transition-colors disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer';
+const normal = `${baseButton} border-cyan-500/30 text-cyan-100 bg-[#0b1930] hover:border-cyan-300`;
+const primary = `${baseButton} border-cyan-300/60 text-white bg-cyan-500/25 hover:bg-cyan-500/40`;
+const danger = `${baseButton} border-rose-500/35 text-rose-200 bg-rose-500/10 hover:bg-rose-500/20`;
+const formatGb = (bytes: number) => (bytes / 1073741824).toFixed(1);
+const timestamp = (value: string) => new Date(value).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+
+function elapsed(task: HermesTask) {
+  if (!task.startedAt) return '—';
+  const seconds = Math.max(0, Math.floor((Date.parse(task.finishedAt || new Date().toISOString()) - Date.parse(task.startedAt)) / 1000));
+  return `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
+}
+
+function Status({ task }: { task: HermesTask }) {
+  const status = task.status;
+  const tint = status === 'completed' ? 'text-emerald-300 bg-emerald-500/10 border-emerald-500/30'
+    : ['failed', 'unknown'].includes(status) ? 'text-rose-200 bg-rose-500/10 border-rose-500/30'
+      : status === 'queued' || status.startsWith('waiting') || status === 'stopping' ? 'text-amber-200 bg-amber-500/10 border-amber-500/30'
+        : 'text-cyan-200 bg-cyan-500/10 border-cyan-500/30';
+  return <span className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[10px] font-medium capitalize whitespace-nowrap ${tint}`}>
+    {status === 'completed' ? <CheckCircle2 className="size-3" /> : active(task) && status !== 'unknown' ? <span className="size-1.5 rounded-full bg-current animate-pulse" /> : null}
+    {readable(status)}
+  </span>;
+}
+
+function Meter({ label, detail, value }: { label: string; detail: string; value: number | null }) {
+  return <div className="space-y-1.5 min-w-0">
+    <div className="flex justify-between gap-2 text-[11px]"><span className="text-slate-400 truncate">{label}</span><span className="text-slate-200 shrink-0">{detail}</span></div>
+    <div className="h-1.5 bg-slate-800 rounded-full overflow-hidden">
+      {value !== null && <div className={`h-full rounded-full transition-all ${value > 90 ? 'bg-amber-400' : 'bg-cyan-400'}`} style={{ width: `${Math.max(0, Math.min(100, value))}%` }} />}
+    </div>
+  </div>;
+}
+
+async function json<T>(url: string, init?: RequestInit): Promise<T> {
+  const res = await apiFetch(url, init);
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || `Request failed (${res.status}).`);
+  return data as T;
+}
+
+interface LiveEvent { at: string; text: string }
+
+export function HermesAgentCenter({ onOpenAiRouter }: { onOpenAiRouter: () => void }) {
+  const [capability, setCapability] = useState<HermesRunCapabilities | null>(null);
+  const [tasks, setTasks] = useState<HermesTask[]>([]);
+  const [selectedId, setSelectedId] = useState('');
+  const selectedRef = useRef('');
+  const [prompt, setPrompt] = useState('');
+  const [workingFolder, setWorkingFolder] = useState('');
+  const [continuedFrom, setContinuedFrom] = useState<HermesTask | null>(null);
+  const [resources, setResources] = useState<HermesHostStats | null>(null);
+  const [error, setError] = useState('');
+  const [warning, setWarning] = useState('');
+  const [busy, setBusy] = useState(false);
+  const busyRef = useRef(false);
+  const loadingRef = useRef(false);
+  const [loading, setLoading] = useState(true);
+  const [filter, setFilter] = useState<'all' | 'queue' | 'history'>('all');
+  const [liveEvents, setLiveEvents] = useState<LiveEvent[]>([]);
+  const [liveState, setLiveState] = useState('Status polling active');
+  const composeRef = useRef<HTMLTextAreaElement>(null);
+
+  const select = (id: string) => {
+    selectedRef.current = id;
+    setSelectedId(id);
+  };
+  const refreshTasks = useCallback(async () => {
+    if (loadingRef.current) return;
+    loadingRef.current = true;
+    try {
+      const id = selectedRef.current;
+      const data = await json<HermesTaskList>(`/api/hermes/tasks${id ? '?detailId=' + encodeURIComponent(id) : ''}`);
+      setTasks(data.tasks);
+      setWarning(data.connectionWarning || '');
+      if (!data.tasks.some(task => task.id === selectedRef.current)) select(data.tasks.find(active)?.id || data.tasks[0]?.id || '');
+    } catch (err) { setWarning(err instanceof Error ? err.message : 'Task status could not be refreshed.'); }
+    finally { setLoading(false); loadingRef.current = false; }
+  }, []);
+  const refreshCapability = useCallback(async () => {
+    try { setCapability(await json<HermesRunCapabilities>('/api/hermes/capabilities')); }
+    catch (err) { setCapability({ connected: false, runs: false, stop: false, events: false, approval: false,
+      message: err instanceof Error ? err.message : 'Gateway unavailable.' }); }
+  }, []);
+  const refreshStats = useCallback(async () => {
+    try { setResources(await json<HermesHostStats>('/api/hermes/resources')); }
+    catch { setResources(null); }
+  }, []);
+
+  useEffect(() => {
+    void refreshTasks(); void refreshCapability(); void refreshStats();
+    const taskTimer = window.setInterval(() => { if (!busyRef.current) void refreshTasks(); }, 3000);
+    const capTimer = window.setInterval(() => void refreshCapability(), 15000);
+    const statsTimer = window.setInterval(() => void refreshStats(), 10000);
+    return () => { clearInterval(taskTimer); clearInterval(capTimer); clearInterval(statsTimer); };
+  }, [refreshTasks, refreshCapability, refreshStats]);
+
+  const selected = tasks.find(task => task.id === selectedId);
+  const activeTask = tasks.find(active);
+  const queue = useMemo(() => tasks.filter(task => task.status === 'queued').sort((a, b) => a.createdAt.localeCompare(b.createdAt)), [tasks]);
+  const history = tasks.filter(terminal);
+  const filtered = filter === 'queue' ? queue : filter === 'history' ? history : tasks;
+  const canStart = Boolean(capability?.runs && capability.stop && !activeTask && !busy);
+  const liveId = activeTask?.runId ? activeTask.id : undefined;
+  const hasEvents = capability?.events === true;
+
+  useEffect(() => {
+    setLiveEvents([]);
+    if (!liveId || !hasEvents) { setLiveState('Status polling active'); return; }
+    const controller = new AbortController();
+    let retry: number | undefined;
+    const connect = async () => {
+      if (controller.signal.aborted) return;
+      setLiveState('Connecting live event feed…');
+      try {
+        const res = await apiFetch(`/api/hermes/tasks/${encodeURIComponent(liveId)}/events`, { signal: controller.signal });
+        if (!res.ok || !res.body) throw new Error('Event feed unavailable');
+        setLiveState('Receiving Hermes tool events');
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = '';
+        try {
+          while (!controller.signal.aborted) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            buffer += decoder.decode(value, { stream: true });
+            if (buffer.length > 64000) break;
+            let boundary: number;
+            while ((boundary = buffer.indexOf('\n\n')) >= 0) {
+              const frame = buffer.slice(0, boundary); buffer = buffer.slice(boundary + 2);
+              const data = frame.split('\n').find(line => line.startsWith('data:'))?.slice(5);
+              if (!data) continue;
+              try {
+                const event = JSON.parse(data) as { event: string; tool?: string; error?: boolean };
+                const description = event.event === 'tool.started' ? `Tool started: ${event.tool}`
+                  : event.event === 'tool.completed' ? `Tool finished: ${event.tool}${event.error ? ' (reported error)' : ''}`
+                    : readable(event.event.replace('.', ' '));
+                setLiveEvents(previous => [...previous, { at: new Date().toISOString(), text: description }].slice(-80));
+              } catch { /* Ignore incomplete frames */ }
+            }
+          }
+        } finally { await reader.cancel().catch(() => {}); }
+      } catch { if (!controller.signal.aborted) setLiveState('Live feed unavailable; status polling continues'); }
+      if (!controller.signal.aborted) retry = window.setTimeout(() => void connect(), 3500);
+    };
+    void connect();
+    return () => { controller.abort(); if (retry !== undefined) clearTimeout(retry); };
+  }, [liveId, hasEvents]);
+
+  const mutate = async (url: string, body: object, onSuccess?: (task: HermesTask) => void) => {
+    if (busyRef.current) return;
+    busyRef.current = true; setBusy(true); setError('');
+    try {
+      const result = await json<HermesTask>(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+      onSuccess?.(result);
+    } catch (err) { setError(err instanceof Error ? err.message : 'Task operation failed.'); }
+    finally {
+      busyRef.current = false; setBusy(false);
+      await refreshTasks();
+    }
+  };
+  const enqueue = () => {
+    if (!prompt.trim()) return;
+    void mutate('/api/hermes/tasks', { prompt: prompt.trim(), workingFolder: workingFolder.trim(), continueTaskId: continuedFrom?.id },
+      task => { select(task.id); setPrompt(''); setWorkingFolder(''); setContinuedFrom(null); setFilter('all'); });
+  };
+  const taskAction = (task: HermesTask, action: string, confirmation: string, extra: object = {}) => {
+    if (!window.confirm(confirmation)) return;
+    void mutate(`/api/hermes/tasks/${encodeURIComponent(task.id)}/${action}`, { confirmed: true, ...extra });
+  };
+  const start = (task: HermesTask) => taskAction(task, 'start',
+    HERMES_CONSENT_MESSAGE + (task.continuedFrom ? ' This continues a prior Hermes session and Hermes can use its saved session context.' : '') + ' The task may execute while this tab is closed.');
+  const stop = (task: HermesTask) => taskAction(task, 'stop', task.status === 'queued'
+    ? 'Remove this task from the local queue? No request will be sent to Hermes.'
+    : 'Request a stop in Hermes? This will not undo any changes already made. Wait for the gateway to confirm cancellation.');
+
+  return <div className="absolute inset-0 overflow-y-auto p-4 lg:p-5 space-y-4 text-slate-200 bg-[#040d1a]">
+    <header className="flex flex-wrap items-center justify-between gap-3">
+      <div className="flex items-center gap-3">
+        <div className="rounded-xl border border-violet-400/35 bg-violet-500/15 p-2.5"><Bot className="size-6 text-violet-200" /></div>
+        <div><h2 className="text-lg font-semibold text-white tracking-wide">Agent Center</h2>
+          <div className="text-xs text-slate-400 mt-0.5">Hermes Agent · Local gateway</div></div>
+      </div>
+      <div className="flex flex-wrap items-center gap-2">
+        <span className={`inline-flex items-center gap-1.5 text-xs rounded-lg border px-2.5 py-2 ${capability?.runs && capability.stop ? 'border-emerald-500/30 text-emerald-300 bg-emerald-500/10' : 'border-amber-500/30 text-amber-200 bg-amber-500/10'}`}>
+          <span className="size-2 rounded-full bg-current" />{!capability ? 'Checking gateway' : capability.runs && capability.stop ? 'Runs API connected' : 'Runs API unavailable'}
+        </span>
+        <button className={normal} onClick={() => { void refreshCapability(); void refreshTasks(); void refreshStats(); }}><RefreshCw className="size-3.5" /> Refresh</button>
+        <button className={normal} onClick={onOpenAiRouter}>AI Router <ChevronRight className="size-3" /></button>
+      </div>
+    </header>
+
+    {capability && (!capability.runs || !capability.stop) && <div className="flex gap-2 rounded-xl border border-amber-500/25 bg-amber-500/10 p-3 text-xs text-amber-100">
+      <AlertTriangle className="size-4 shrink-0" /><span>{capability.message} {capability.runs && !capability.stop ? 'Stop controls are not advertised, so new runs are disabled.' : ''} Queueing remains available; no fallback to Direct Chat.</span>
+    </div>}
+    {(error || warning) && <div role="alert" className="rounded-xl border border-rose-400/30 bg-rose-500/10 p-3 text-xs text-rose-200 whitespace-pre-wrap">{error || warning}</div>}
+
+    <div className="grid grid-cols-1 lg:grid-cols-3 gap-3">
+      <div className="rounded-xl border border-cyan-500/20 bg-[#07162a] p-3 flex items-center justify-between">
+        <div><div className="text-[11px] text-slate-400">Agent Center execution slot</div><div className="text-lg font-semibold mt-1 text-white">{activeTask ? '1 / 1 active' : '0 / 1 active'}</div></div>
+        <Activity className="size-6 text-cyan-300/80" />
+      </div>
+      <div className="rounded-xl border border-cyan-500/20 bg-[#07162a] p-3 flex items-center justify-between">
+        <div><div className="text-[11px] text-slate-400">Queued tasks</div><div className="text-lg font-semibold mt-1 text-white">{queue.length}</div></div>
+        <ListOrdered className="size-6 text-amber-300/80" />
+      </div>
+      <div className="rounded-xl border border-cyan-500/20 bg-[#07162a] p-3 flex items-center justify-between">
+        <div><div className="text-[11px] text-slate-400">Completed successfully</div><div className="text-lg font-semibold mt-1 text-white">{tasks.filter(task => task.status === 'completed').length}</div></div>
+        <CheckCircle2 className="size-6 text-emerald-300/80" />
+      </div>
+    </div>
+
+    <section className="rounded-xl border border-cyan-500/20 bg-[#07162a] p-4 space-y-3">
+      <div className="flex items-center justify-between gap-2"><h3 className="text-sm font-semibold text-white flex items-center gap-2"><Cpu className="size-4 text-cyan-300" /> Host resources</h3><span className="text-[10px] text-slate-500">Updates every 10s · entire host</span></div>
+      {resources ? <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-4">
+        <Meter label="CPU" value={resources.cpuPercent} detail={resources.cpuPercent === null ? 'Sampling' : `${resources.cpuPercent.toFixed(0)}%`} />
+        <Meter label="System RAM" value={100 * resources.ramUsedBytes / resources.ramTotalBytes} detail={`${formatGb(resources.ramUsedBytes)} / ${formatGb(resources.ramTotalBytes)} GB`} />
+        {resources.gpus.length ? resources.gpus.map(gpu => <Meter key={gpu.name} label={gpu.name + (gpu.utilization !== null ? ` · ${gpu.utilization}% GPU` : '')}
+          value={100 * gpu.usedMiB / gpu.totalMiB} detail={`${(gpu.usedMiB / 1024).toFixed(1)} / ${(gpu.totalMiB / 1024).toFixed(1)} GB VRAM`} />)
+          : <div className="text-xs text-slate-400 flex items-center gap-2"><HardDrive className="size-4" /> NVIDIA telemetry unavailable</div>}
+      </div> : <div className="text-xs text-slate-400">Resource sample unavailable.</div>}
+    </section>
+
+    <div className="grid grid-cols-1 xl:grid-cols-[minmax(260px,0.8fr)_minmax(0,1.4fr)] gap-3">
+      <section className="min-w-0 rounded-xl border border-cyan-500/20 bg-[#07162a] p-3 space-y-3">
+        <div className="flex justify-between items-center gap-2">
+          <h3 className="font-semibold text-sm text-white">Task queue & history</h3>
+          <button className={primary} disabled={!queue.length || !canStart} onClick={() => start(queue[0])}><Play className="size-3.5" /> Start next</button>
+        </div>
+        <div className="flex gap-1 border-b border-slate-700/50 pb-2">
+          {(['all', 'queue', 'history'] as const).map(value => <button key={value} onClick={() => setFilter(value)} className={`rounded-md px-2.5 py-1 text-xs capitalize ${filter === value ? 'bg-cyan-500/15 text-cyan-100' : 'text-slate-400 hover:text-white'}`}>{value}</button>)}
+        </div>
+        <div className="max-h-[420px] overflow-y-auto space-y-1.5">
+          {loading ? <div className="p-4 text-xs text-slate-400 flex gap-2"><Loader2 className="size-4 animate-spin" /> Loading tasks…</div> :
+            !filtered.length ? <div className="p-4 text-xs text-slate-400 text-center">No {filter === 'all' ? 'tasks' : filter === 'queue' ? 'queued tasks' : 'finished tasks'} yet.</div> :
+              filtered.map(task => <button key={task.id} onClick={() => { select(task.id); void refreshTasks(); }} className={`block w-full text-left p-3 rounded-lg border transition-colors ${selectedId === task.id ? 'border-cyan-400/50 bg-cyan-500/10' : 'border-slate-700/50 bg-[#040f20] hover:border-cyan-500/35'}`}>
+                <div className="flex justify-between gap-2 items-center"><span className="text-xs font-medium text-slate-100 truncate">{label(task)}</span><Status task={task} /></div>
+                <div className="mt-1.5 flex justify-between text-[10px] text-slate-400"><span>{new Date(task.createdAt).toLocaleString()}</span><span>{elapsed(task)}</span></div>
+              </button>)}
+        </div>
+        <p className="text-[11px] text-slate-400">Tasks start only when you confirm them. Keep other Hermes, Craft Anything and LM Studio jobs idle while running a large task on your GPU.</p>
+      </section>
+      <section className="min-w-0 rounded-xl border border-violet-500/30 bg-[#07162a] p-4 space-y-3">
+        <h3 className="font-semibold text-sm text-white flex items-center gap-2"><Plus className="size-4 text-violet-300" /> New task</h3>
+        {continuedFrom && <div className="flex justify-between items-center gap-2 bg-violet-500/10 rounded-lg p-2 text-xs text-violet-200">
+          <span className="truncate">Continuing Hermes session: {label(continuedFrom)}</span><button onClick={() => setContinuedFrom(null)} className="text-violet-200 underline shrink-0">New session</button>
+        </div>}
+        <label className="block text-xs text-slate-300">Instructions
+          <textarea ref={composeRef} value={prompt} onChange={event => setPrompt(event.target.value)} rows={5} maxLength={16000}
+            placeholder="Describe exactly what Hermes should do…"
+            className="mt-1.5 w-full resize-y rounded-lg border border-cyan-500/25 bg-[#040d1b] p-3 text-sm text-white placeholder:text-slate-500 focus:outline-none focus:border-cyan-300" />
+        </label>
+        <label className="block text-xs text-slate-300">Working folder (optional)
+          <input value={workingFolder} onChange={event => setWorkingFolder(event.target.value)} maxLength={1000} placeholder="C:\\Users\\you\\Desktop\\Project"
+            className="mt-1.5 w-full rounded-lg border border-cyan-500/25 bg-[#040d1b] px-3 py-2 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-cyan-300" />
+        </label>
+        <div className="flex justify-between gap-3 items-center">
+          <span className="text-[11px] text-slate-400">Folder guidance is not a sandbox. Hermes controls its own tools and file permissions.</span>
+          <button className={primary} onClick={enqueue} disabled={busy || !prompt.trim()}><Plus className="size-4" /> Queue task</button>
+        </div>
+        <div className="rounded-lg bg-amber-500/5 border border-amber-500/20 p-2.5 text-xs text-amber-200 flex gap-2">
+          <ShieldCheck className="size-4 shrink-0" /><span>Only your explicit instructions are sent. Verify Hermes uses LM Studio and has no cloud fallbacks. No vault retrieval is attached.</span>
+        </div>
+      </section>
+    </div>
+    {selected && <section className="rounded-xl border border-cyan-500/25 bg-[#07162a] p-4 space-y-4">
+      <div className="flex flex-wrap justify-between gap-2 items-center">
+        <div className="min-w-0"><h3 className="text-sm font-semibold text-white truncate">{label(selected)}</h3><div className="text-[11px] text-slate-400 mt-1">{new Date(selected.createdAt).toLocaleString()} · Elapsed {elapsed(selected)}</div></div>
+        <div className="flex flex-wrap gap-2 items-center"><Status task={selected} />
+          {selected.status === 'queued' && <><button className={primary} disabled={!canStart} onClick={() => start(selected)}><Play className="size-3.5" /> Start</button><button className={danger} disabled={busy} onClick={() => stop(selected)}><Square className="size-3.5" /> Remove from queue</button></>}
+          {active(selected) && selected.runId && selected.status !== 'stopping' && <button className={danger} disabled={busy || !capability?.stop} onClick={() => stop(selected)}><Square className="size-3.5" /> Stop run</button>}
+          {selected.status === 'unknown' && <button className={danger} disabled={busy} onClick={() => taskAction(selected, 'acknowledge', 'Only continue after checking the Hermes gateway and confirming no work is still running. This clears the local execution slot but does NOT stop or resolve the Hermes run. Acknowledge the uncertain outcome?')}>Acknowledge unknown</button>}
+          {selected.status === 'completed' && <button className={normal} onClick={() => { setContinuedFrom(selected); setWorkingFolder(selected.workingFolder || ''); composeRef.current?.scrollIntoView({ block: 'nearest' }); composeRef.current?.focus(); }}><RotateCcw className="size-3.5" /> Continue session</button>}
+          {terminal(selected) && <button className={danger} disabled={busy} onClick={() => taskAction(selected, 'remove', 'Delete the local task history? This does not delete Hermes session history or files it created.')}><Trash2 className="size-3.5" /> Delete history</button>}
+        </div>
+      </div>
+      {selected.status === 'unknown' && <div className="p-3 rounded-lg border border-rose-500/25 bg-rose-500/10 text-xs text-rose-200">The execution outcome is uncertain. No additional Agent Center task will start until the run is resolved or you explicitly acknowledge it. Inspect Hermes before proceeding.</div>}
+      {selected.status === 'waiting_for_clarification' && <div className="p-3 rounded-lg border border-amber-500/25 bg-amber-500/10 text-xs text-amber-200">Hermes is waiting for clarification. Answer in the Hermes interface that owns this run; this version does not send clarification responses.</div>}
+      {selected.status === 'waiting_for_approval' && <div className="space-y-2 rounded-lg border border-amber-500/35 bg-amber-500/10 p-3">
+        <h4 className="text-xs font-semibold text-amber-200">Approval requested</h4>
+        {!capability?.approval || !selected.approvals.length ? <p className="text-xs text-amber-100">This gateway did not expose a reviewable approval identity and action. Review it in Hermes; approval is intentionally unavailable here.</p> :
+          selected.approvals.map(approval => <div key={approval.requestId} className="rounded-lg bg-[#081323] p-3">
+            <pre className="text-xs text-slate-200 whitespace-pre-wrap break-words">{approval.description}</pre>
+            <div className="flex gap-2 mt-2"><button disabled={busy} className={primary} onClick={() => taskAction(selected, 'approval', `Allow this specific action once?\n\n${approval.description}`, { choice: 'once', requestId: approval.requestId, generation: approval.generation })}>Approve once</button>
+              <button disabled={busy} className={danger} onClick={() => taskAction(selected, 'approval', 'Deny this specific tool action?', { choice: 'deny', requestId: approval.requestId, generation: approval.generation })}>Deny</button></div>
+          </div>)}
+      </div>}
+      {selected.error && <div className="text-xs text-rose-200">{selected.error}</div>}
+      <div className="grid lg:grid-cols-2 gap-4">
+        <div className="min-w-0 space-y-3">
+          <div><h4 className="text-xs font-semibold text-slate-300 mb-1.5">Submitted instructions</h4><pre className="p-3 max-h-56 overflow-y-auto whitespace-pre-wrap break-words bg-[#040d1b] border border-slate-700/50 rounded-lg text-xs text-slate-200">{selected.prompt}</pre>{selected.workingFolder && <p className="text-xs text-slate-400 mt-1 break-all">Requested folder: {selected.workingFolder}</p>}</div>
+          <div><h4 className="text-xs font-semibold text-slate-300 mb-1.5">Agent output</h4><pre className="min-h-24 p-3 max-h-[400px] overflow-y-auto whitespace-pre-wrap break-words bg-[#040d1b] border border-slate-700/50 rounded-lg text-xs text-slate-200">{selected.output || (terminal(selected) ? 'No output returned.' : 'Waiting for the gateway to return output…')}</pre>
+            {selected.outputTruncated && <p className="text-xs text-amber-200">Output truncated in local history. Review full output in Hermes.</p>}
+          </div>
+          <div className="text-[11px] text-slate-400 space-y-1 break-all">
+            <div>Run: {selected.runId || 'Not submitted'}</div><div>Session: {selected.sessionId}</div>
+            <div>Actual runtime: {selected.runtime?.provider || selected.runtime?.model ? [selected.runtime.provider, selected.runtime.model].filter(Boolean).join(' · ') : 'Not reported'}</div>
+            <div>Tokens: {selected.usage?.inputTokens ?? '—'} in · {selected.usage?.outputTokens ?? '—'} out</div>
+          </div>
+        </div>
+        <div className="min-w-0 space-y-2">
+          <h4 className="text-xs font-semibold text-slate-300 flex gap-1.5 items-center"><Clock3 className="size-3.5" /> Run activity</h4>
+          <div className="rounded-lg border border-slate-700/50 bg-[#040d1b] p-3 max-h-[430px] overflow-auto space-y-2">
+            {selected.history.map((event, index) => <div key={event.at + index} className="flex text-xs gap-2"><span className="text-slate-500 whitespace-nowrap">{timestamp(event.at)}</span><span className="text-slate-200">{event.message}</span></div>)}
+            {selected.id === activeTask?.id && liveEvents.map((event, index) => <div key={event.at + index} className="flex text-xs gap-2"><span className="text-slate-500 whitespace-nowrap">{timestamp(event.at)}</span><span className="text-cyan-200">{event.text}</span></div>)}
+          </div>
+          {active(selected) && <p className="text-[11px] text-slate-400">{liveState}. Tool events are live-only without argument or result previews; status changes persist.</p>}
+        </div>
+      </div>
+    </section>}
+  </div>;
+}

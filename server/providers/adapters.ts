@@ -1377,7 +1377,7 @@ function getHermesTimeoutMs(): number {
     : 600_000;
 }
 
-function hermesBaseUrl(): string {
+export function hermesBaseUrl(): string {
   const url = new URL(process.env.HERMES_API_BASE_URL?.trim() || HERMES_DEFAULT_BASE_URL);
   // A numeric loopback host prevents DNS rebinding and avoids sending the
   // gateway credential to arbitrary client-supplied custom endpoints.
