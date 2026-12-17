@@ -5,7 +5,7 @@ export type HermesTaskState =
   | 'waiting_for_clarification' | 'stopping' | 'completed'
   | 'failed' | 'cancelled' | 'interrupted' | 'unknown';
 
-export type HermesToolScope = 'unrestricted' | 'research' | 'knowledge' | 'profile_research' | 'profile_knowledge';
+export type HermesToolScope = 'unrestricted' | 'research' | 'knowledge' | 'profile_research' | 'profile_knowledge' | 'profile_organizer';
 export type HermesProfilePurpose = 'general' | 'research' | 'knowledge' | 'development' | 'mobile' | 'custom';
 export interface HermesProfile {
   id: string;

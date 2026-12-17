@@ -10,14 +10,14 @@ const limits = [
   { key: 'maxToolCalls', label: 'Tool calls', min: 1, max: 200 },
 ] as const;
 
-export function ResearchControlsPanel({ value, onChange, domains, onDomainsChange, eventsAvailable, requireStorageLocked }: {
+export function ResearchControlsPanel({ value, onChange, domains, onDomainsChange, eventsAvailable, requireStorageLocked, organizerMode = false }: {
   value: ResearchControls; onChange: (next: ResearchControls) => void;
-  domains: string; onDomainsChange: (text: string) => void; eventsAvailable: boolean; requireStorageLocked?: boolean;
+  domains: string; onDomainsChange: (text: string) => void; eventsAvailable: boolean; requireStorageLocked?: boolean; organizerMode?: boolean;
 }) {
   const chooseDepth = (depth: ResearchDepth) => onChange({ ...value, depth, ...researchPresets[depth] });
   return <section className="space-y-3 rounded-xl border border-cyan-500/25 bg-[#071324] p-3">
-    <div className="flex items-center gap-2"><Search className="size-4 text-cyan-300" /><h4 className="text-sm font-semibold text-white">Research controls</h4></div>
-    <div className="grid grid-cols-3 gap-1.5" role="group" aria-label="Research depth">
+    <div className="flex items-center gap-2"><Search className="size-4 text-cyan-300" /><h4 className="text-sm font-semibold text-white">{organizerMode ? 'Organization review controls' : 'Research controls'}</h4></div>
+    <div className="grid grid-cols-3 gap-1.5" role="group" aria-label={organizerMode ? "Review depth" : "Research depth"}>
       {(['quick', 'standard', 'deep'] as const).map(depth =>
         <button type="button" key={depth} aria-pressed={value.depth === depth} onClick={() => chooseDepth(depth)}
           className={`rounded-md border px-1.5 py-2 text-xs capitalize transition-colors ${value.depth === depth ? 'border-cyan-400/60 bg-cyan-500/20 text-cyan-100' : 'border-slate-700 text-slate-400 hover:text-white'}`}>
@@ -25,14 +25,14 @@ export function ResearchControlsPanel({ value, onChange, domains, onDomainsChang
         </button>)}
     </div>
     <div className="grid grid-cols-2 lg:grid-cols-4 gap-2">
-      {limits.map(({ key, label, min, max }) => <label key={key} className="text-xs text-slate-300 min-w-0">
-        {label}
+      {limits.filter(limit => !organizerMode || limit.key !== 'maxPages').map(({ key, label, min, max }) => <label key={key} className="text-xs text-slate-300 min-w-0">
+        {organizerMode && key === 'maxSources' ? 'Full notes to inspect' : label}
         <input className={field} type="number" min={min} max={max} step={1} value={Number.isFinite(value[key]) ? value[key] : ''}
-          onChange={event => onChange({ ...value, [key]: event.target.value === '' ? NaN : Number(event.target.value) })} />
+          onChange={event => { const next = event.target.value === '' ? NaN : Number(event.target.value); onChange({ ...value, [key]: next, ...(organizerMode && key === 'maxSources' && Number.isFinite(next) ? { maxPages: Math.max(value.maxPages, next) } : {}) }); }} />
       </label>)}
     </div>
-    {value.maxSources > value.maxPages && <p className="text-xs text-amber-200">Page limit must be at least the source limit.</p>}
-    <label className="block text-xs text-slate-300"><span className="inline-flex items-center gap-1.5"><Globe className="size-3.5 text-cyan-300" /> Allowed domains (optional)</span>
+    {!organizerMode && value.maxSources > value.maxPages && <p className="text-xs text-amber-200">Page limit must be at least the source limit.</p>}
+    {!organizerMode && <><label className="block text-xs text-slate-300"><span className="inline-flex items-center gap-1.5"><Globe className="size-3.5 text-cyan-300" /> Allowed domains (optional)</span>
       <textarea className={field + ' resize-y'} rows={2} placeholder="modelcontextprotocol.io" value={domains} onChange={event => onDomainsChange(event.target.value)} spellCheck={false} />
       <span className="block mt-1 text-[11px] text-slate-500">Comma or newline separated. Leave empty for relevant trusted sources.</span>
     </label>
@@ -45,16 +45,18 @@ export function ResearchControlsPanel({ value, onChange, domains, onDomainsChang
       ] as const).map(([key, label]) => <label key={key} className="flex gap-2 items-center text-xs text-slate-200">
         <input type="checkbox" checked={Boolean(value[key])} disabled={key==='requireStorage' && requireStorageLocked} onChange={event => onChange({ ...value, [key]: event.target.checked })} /> {label}
       </label>)}
-    </div>
+    </div></>}
+    {organizerMode && <p className="text-xs text-slate-400">Review existing notes only. Inventory and full-note reads count toward the tool-call budget; all write options are disabled.</p>}
     <div className="space-y-1.5 rounded-lg border border-slate-700/60 bg-[#040d1b] p-2.5 text-[11px] leading-relaxed text-slate-300">
       <div className="flex gap-2"><Clock3 className="size-3.5 shrink-0 text-emerald-300 mt-0.5" /><span><strong className="text-emerald-200">Automatic stop request:</strong> time limit is monitored by Second Brain while its backend is running. Hermes must confirm termination.</span></div>
       <div className="flex gap-2"><ListChecks className="size-3.5 shrink-0 text-amber-300 mt-0.5" /><span><strong className="text-amber-200">Observed tool calls:</strong> {eventsAvailable ? 'backend counts reported starts and requests stop at the limit. Missing events or concurrent calls may exceed it.' : 'gateway events unavailable; the tool-call limit is prompt guidance only.'}</span></div>
-      <div className="flex gap-2"><ShieldCheck className="size-3.5 shrink-0 text-cyan-300 mt-0.5" /><span><strong className="text-cyan-100">Agent instructions:</strong> sources, pages, allowed domains, duplicate checks, and note saving are not a network sandbox. MCP permissions still apply.</span></div>
+      <div className="flex gap-2"><ShieldCheck className="size-3.5 shrink-0 text-cyan-300 mt-0.5" /><span><strong className="text-cyan-100">Agent instructions:</strong> {organizerMode ? 'The note review limit is guidance, not a hard cap on note reads. The organizer credential denies vault writes; separately configure Hermes to expose only read tools.' : 'Sources, pages, allowed domains, duplicate checks, and note saving are not a network sandbox. MCP permissions still apply.'}</span></div>
     </div>
   </section>;
 }
 
 export function ResearchTaskDetails({ task }: { task: HermesTask }) {
+  const organizer = task.toolScope === 'profile_organizer';
   const r = task.research;
   if (!r) return null;
   const p = task.researchProgress;
@@ -66,14 +68,14 @@ export function ResearchTaskDetails({ task }: { task: HermesTask }) {
     : p?.telemetry === 'unavailable' ? 'Gateway does not report events'
     : p?.telemetry === 'finished' ? 'Observation ended' : 'Awaiting events';
   return <section className="space-y-3 rounded-lg border border-cyan-500/25 bg-[#040d1b] p-3">
-    <div className="flex flex-wrap justify-between gap-2 items-center"><h4 className="text-xs text-white font-semibold flex gap-1.5 items-center"><Search className="size-4 text-cyan-300" /> Research budget</h4><span className="text-xs text-cyan-200 capitalize">{r.depth} research</span></div>
+    <div className="flex flex-wrap justify-between gap-2 items-center"><h4 className="text-xs text-white font-semibold flex gap-1.5 items-center"><Search className="size-4 text-cyan-300" /> {organizer ? 'Organization budget' : 'Research budget'}</h4><span className="text-xs text-cyan-200 capitalize">{r.depth} {organizer ? 'review' : 'research'}</span></div>
     <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
-      <div><div className="text-slate-400">Sources</div><div className="mt-1 text-slate-100">≤ {r.maxSources}</div></div>
-      <div><div className="text-slate-400">Pages</div><div className="mt-1 text-slate-100">≤ {r.maxPages}</div></div>
+      <div><div className="text-slate-400">{organizer ? 'Full notes' : 'Sources'}</div><div className="mt-1 text-slate-100">≤ {r.maxSources}</div></div>
+      {!organizer && <div><div className="text-slate-400">Pages</div><div className="mt-1 text-slate-100">≤ {r.maxPages}</div></div>}
       <div><div className="text-slate-400">Time limit</div><div className="mt-1 text-slate-100">{r.maxMinutes} min</div><div className="text-[10px] text-cyan-300 mt-1">{timeText}</div></div>
       <div><div className="text-slate-400">Observed tools</div><div className="mt-1 text-slate-100">{p?.observedToolCalls ?? 0} / {r.maxToolCalls}</div><div className="h-1 mt-1.5 bg-slate-800 rounded overflow-hidden"><div className="h-full bg-cyan-400" style={{ width: `${Math.min(100, 100 * (p?.observedToolCalls ?? 0) / r.maxToolCalls)}%` }} /></div></div>
     </div>
-    <div className="text-xs text-slate-400 break-words">Domains: <span className="text-slate-200">{r.allowedDomains.length ? r.allowedDomains.join(', ') : 'Relevant credible sources'}</span></div>
+    {organizer ? <p className="text-xs text-cyan-200">Vault review only · no saved note required · review recommendations in Agent output.</p> : <div className="text-xs text-slate-400 break-words">Domains: <span className="text-slate-200">{r.allowedDomains.length ? r.allowedDomains.join(', ') : 'Relevant credible sources'}</span></div>}
     {p && <div className="text-[11px] text-slate-400">{telemetryLabel}. Observed counts are not exact.</div>}
     {p?.stopReason && <div className="p-2 rounded-lg border border-amber-500/30 bg-amber-500/10 text-xs text-amber-100">
       {p.stopReason === 'scope_violation' ? 'Out-of-scope tool activity observed: '+(p.outOfScopeTool||'unknown tool')+'. Execution may already have occurred.' : p.stopReason === 'time_limit' ? 'Time limit reached.' : 'Observed tool-call limit reached.'} {terminal ? 'Run has ended.' : p.stopRequestedAt ? 'Stop requested; awaiting Hermes confirmation.' : 'Watchdog is requesting a stop.'}

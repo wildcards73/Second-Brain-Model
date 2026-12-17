@@ -21,11 +21,12 @@ test('Second Brain MCP uses real SDK discovery, permissions, vault writes, and p
   const base = `http://127.0.0.1:${address.port}`;
   let token = '';
   let client: Client | undefined;
+  let organizer: Client | undefined;
   const api = (name: string, method = 'GET', body?: object, auth?: string) => fetch(base + '/api/' + name, {
     method, headers: { 'Content-Type': 'application/json', ...(auth ? { Authorization: 'Bearer ' + auth } : {}) },
     ...(body ? { body: JSON.stringify(body) } : {}),
   });
-  const rawMcp = (auth?: string, headers?: object) => fetch(base + '/mcp', {
+  const rawMcp = (auth?: string, headers?: object, endpoint = '/mcp') => fetch(base + endpoint, {
     method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream', ...(auth ? { Authorization: 'Bearer ' + auth } : {}), ...headers },
     body: JSON.stringify({jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'test', version: '1' } }}),
   });
@@ -89,6 +90,54 @@ test('Second Brain MCP uses real SDK discovery, permissions, vault writes, and p
     assert.equal((await call('create_note', { title: 'Never', text: 'Never' })).isError, true);
     assert.equal((await api('mcp/config', 'PUT', { enabled: true, readOnly: false, allowedTools: names })).status, 200);
     assert((await active.listTools()).tools.some(t => t.name === 'create_note'));
+    // Dedicated organizer token has a separate read-only endpoint even while primary writes are enabled.
+    const organizerEndpoint = '/mcp/organizer';
+    const generatedOrganizer = await api('mcp/organizer/rotate-token', 'POST').then(r => r.json());
+    const organizerToken = generatedOrganizer.token;
+    assert.match(organizerToken, /^[a-f0-9]{64}$/);
+    assert.notEqual(organizerToken, token);
+    assert(!db.getConfig('secondBrainMcpConfig')!.includes(organizerToken));
+    assert.equal((await rawMcp(token, undefined, organizerEndpoint)).status, 401);
+    assert.equal((await rawMcp(organizerToken)).status, 401);
+    assert.equal((await rawMcp(undefined, undefined, organizerEndpoint)).status, 401);
+    organizer = new Client({ name: 'organizer-test', version: '1' });
+    await organizer.connect(new StreamableHTTPClientTransport(new URL(base + organizerEndpoint), {
+      requestInit: { headers: { Authorization: 'Bearer ' + organizerToken } }
+    }));
+    const orgCall = async (name: string, args: Record<string, unknown> = {}) => {
+      const result = await organizer!.callTool({ name, arguments: args });
+      return { isError: result.isError, data: result.isError ? null : JSON.parse((result.content as {text:string}[])[0].text) };
+    };
+    assert.deepEqual((await organizer.listTools()).tools.map(t => t.name).sort(), ['get_system_status','list_folders','list_notes','search_knowledge','get_note'].sort());
+    assert(!(await active.listTools()).tools.some(t => t.name === 'list_notes'));
+    assert.deepEqual((await orgCall('get_system_status')).data, { connected: true, vaultMode: 'local', readOnly: true, credential: 'organizer' });
+    const first = (await orgCall('list_notes', { limit: 1 })).data;
+    assert.equal(first.notes.length, 1);
+    assert.equal(first.nextAfter, first.notes[0].id);
+    const second = (await orgCall('list_notes', { limit: 1, after: first.nextAfter })).data;
+    assert.equal(second.notes.length, 1); assert.equal(second.nextAfter, null);
+    assert.deepEqual([...first.notes, ...second.notes].map(n => n.id).sort(), ['graph:graph-1', publicNote.docId].sort());
+    assert([...first.notes, ...second.notes].every(n => !('body' in n)));
+    assert.equal((await orgCall('get_note', { id: privateNote.docId })).isError, true);
+    const before = (await orgCall('get_note', { id: publicNote.docId })).data;
+    assert.match(before.body, /\[REDACTED_TOKEN\]/);
+    assert.equal((await orgCall('create_note', { title: 'Forbidden', text: 'Forbidden' })).isError, true);
+    assert.equal((await orgCall('update_note', { id: publicNote.docId, expectedHash: before.contentHash, text: 'Forbidden' })).isError, true);
+    assert.equal((await orgCall('get_note', { id: publicNote.docId })).data.contentHash, before.contentHash);
+    assert.equal((await api('mcp/config', 'PUT', { enabled: true, readOnly: false, allowedTools: names.filter((name:string)=>name!=='search_knowledge') })).status, 200);
+    assert(!(await organizer.listTools()).tools.some(t => t.name === 'list_notes'));
+    assert.equal((await api('mcp/config', 'PUT', { enabled: true, readOnly: false, allowedTools: names })).status, 200);
+    security.updatePolicy({ blockAllCloudAi: true });
+    assert.equal((await rawMcp(organizerToken, undefined, organizerEndpoint)).status, 403);
+    security.updatePolicy({ blockAllCloudAi: false });
+    const rotatedOrganizer = (await api('mcp/organizer/rotate-token', 'POST').then(r => r.json())).token;
+    assert.equal((await rawMcp(organizerToken, undefined, organizerEndpoint)).status, 401);
+    assert.equal((await rawMcp(rotatedOrganizer, undefined, organizerEndpoint)).status, 200);
+    assert.equal((await api('mcp/organizer/revoke-token', 'POST', { confirmed: true })).status, 200);
+    assert.equal((await rawMcp(rotatedOrganizer, undefined, organizerEndpoint)).status, 401);
+    assert.equal((await rawMcp(token)).status, 200);
+    assert((await active.listTools()).tools.some(t => t.name === 'create_note'));
+
     const hiddenCollision = await call('create_note', { title: 'Orchid Private', text: 'Different harmless text' });
     assert.equal(hiddenCollision.isError, undefined);
     assert.notEqual(hiddenCollision.data.docId, privateNote.docId);
@@ -128,6 +177,7 @@ test('Second Brain MCP uses real SDK discovery, permissions, vault writes, and p
     assert(db.listSecurityAuditEvents(100).some(e => e.event_type === 'second_brain_mcp'));
     assert(!JSON.stringify(db.listSecurityAuditEvents(100)).includes('Fictional research findings'));
   } finally {
+    await organizer?.close().catch(() => {});
     await client?.close().catch(() => {});
     await new Promise<void>(resolve => listener.close(() => resolve()));
     db.db.close();

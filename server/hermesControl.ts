@@ -1,7 +1,8 @@
 import { parseToolInventory, scopeProblem, isProfileScope } from './hermesToolScope.ts';
+import { organizerMcpProblem } from './secondBrainMcp.ts';
 import { assertStorageReady, verifyStorage, vaultHash } from './researchStorage.ts';
 import type { VaultManager } from './vaultManager.ts';
-import { ResearchGuard, researchInstructions, validateResearch } from './researchGuard.ts';
+import { ResearchGuard, researchInstructions, organizerInstructions, validateResearch } from './researchGuard.ts';
 import { randomUUID } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import os from 'node:os';
@@ -264,7 +265,7 @@ export class HermesControl {
       catch (error) { throw new HermesControlError(400, error instanceof Error ? error.message : 'Invalid research controls.'); }
     }
     const toolScope = body.toolScope ?? 'unrestricted';
-    if (!['unrestricted', 'research', 'knowledge','profile_research','profile_knowledge'].includes(String(toolScope))) throw new HermesControlError(400, 'Invalid tool scope.');
+    if (!['unrestricted', 'research', 'knowledge','profile_research','profile_knowledge','profile_organizer'].includes(String(toolScope))) throw new HermesControlError(400, 'Invalid tool scope.');
     if (toolScope !== 'unrestricted' && body.continueTaskId) throw new HermesControlError(400, 'Strict tool scopes require a fresh Hermes session.');
     const profileId = body.profileId === undefined ? 'default' : body.profileId;
     if (typeof profileId !== 'string') throw new HermesControlError(400, 'Invalid Hermes profile.');
@@ -273,6 +274,7 @@ export class HermesControl {
       const purpose = toolScope === 'profile_research' ? 'research' : 'knowledge';
       if (profileId === 'default' || profile.purpose !== purpose || !research) throw new HermesControlError(400, 'Profile-observed scope needs a matching registered profile and research controls.');
       if (toolScope === 'profile_research' && research.requireStorage !== true) throw new HermesControlError(400, 'Profile-observed research requires a verified vault receipt.');
+      if (toolScope === 'profile_organizer' && (research.requireStorage || research.saveProgress || research.allowedDomains.length || workingFolder || !research.checkExisting || !research.stopWhenDone)) throw new HermesControlError(400, 'Organizer tasks must be read-only with no working folder, web domains, or storage, and must stop after reviewing existing notes.');
     }
     let sessionId = `second-brain-${randomUUID()}`;
     let continuedFrom: string | undefined;
@@ -416,6 +418,10 @@ export class HermesControl {
       if (task.toolScope && task.toolScope !== 'unrestricted') {
         const inventory = await gateway.inventory();
         this.assertUnlocked();
+        if (task.toolScope === 'profile_organizer') {
+          const problem = organizerMcpProblem(this.db);
+          if (problem) throw new HermesControlError(409, problem);
+        }
         if (isProfileScope(task.toolScope) && !cap.events) throw new HermesControlError(409, 'Profile-observed tasks require Hermes tool event support.');
         const error = scopeProblem(task.toolScope, inventory, task.research?.requireStorage);
         if (error) throw new HermesControlError(409, error);
@@ -427,8 +433,8 @@ export class HermesControl {
       }
       this.resolveProfile(profileId, endpoint);
       const objective = task.workingFolder ? `Working folder requested by user (not a sandbox): ${task.workingFolder}\n\n${task.prompt}` : task.prompt;
-      let input = task.research ? researchInstructions(task.research, objective, task.id) : objective;
-      if (isProfileScope(task.toolScope)) input = 'PROFILE TOOL POLICY: Use only Second Brain MCP' + (task.toolScope === 'profile_research' ? ' and web_search/web_extract/web_fetch' : ' (no web tools)') + '. Do not call any other tool. If necessary tools are unavailable, stop and report the limitation. Second Brain monitors reported tool starts, but cannot prevent all execution.\n\n' + input;
+      let input = task.research ? task.toolScope === 'profile_organizer' ? organizerInstructions(task.research, objective) : researchInstructions(task.research, objective, task.id) : objective;
+      if (isProfileScope(task.toolScope) && task.toolScope !== 'profile_organizer') input = 'PROFILE TOOL POLICY: Use only Second Brain MCP' + (task.toolScope === 'profile_research' ? ' and web_search/web_extract/web_fetch' : ' (no web tools)') + '. Do not call any other tool. If necessary tools are unavailable, stop and report the limitation. Second Brain monitors reported tool starts, but cannot prevent all execution.\n\n' + input;
       // Continuation grants access to the gateway's saved transcript. Check
       // the locally known prior instructions/output against current policy;
       // stale or removed ancestry requires a new session.

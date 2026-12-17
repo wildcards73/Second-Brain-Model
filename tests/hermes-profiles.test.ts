@@ -30,6 +30,7 @@ test('Profile-specific routes and credentials survive queue, stop, approval, SSE
   delete process.env.SECOND_BRAIN_MASTER_PASSWORD;
   delete process.env.SECOND_BRAIN_VAULT_PATH;
   let researchRows: unknown[]=[web,mobile];
+  let organizerRows: unknown[]=[];
   let researchEvents = true;
   let serial=0;
   const traffic: {route:string; auth:string; method:string; body:any}[]=[];
@@ -38,17 +39,17 @@ test('Profile-specific routes and credentials survive queue, stop, approval, SSE
   function gatewayHandler(mode:'shared'|'standalone') {
     return async (req:http.IncomingMessage,res:http.ServerResponse)=>{
       const route=req.url||'';
-      const name = mode==='standalone'?'development':route.startsWith('/p/research/v1/')?'research':'default';
-      const base = name==='research'?'/p/research/v1':'/v1';
+      const name = mode==='standalone'?'development':route.startsWith('/p/research/v1/')?'research':route.startsWith('/p/knowledge-organizer/v1/')?'knowledge-organizer':'default';
+      const base = ['research','knowledge-organizer'].includes(name)?'/p/'+name+'/v1':'/v1';
       const auth = req.headers.authorization||'';
-      const key=name==='research'?'research-key':name==='development'?'dev-key':'default-key';
+      const key=name==='research'?'research-key':name==='development'?'dev-key':name==='knowledge-organizer'?'organizer-key':'default-key';
       let raw='';for await(const chunk of req) raw+=chunk;
       const body=raw?JSON.parse(raw):{};
       traffic.push({route,auth,method:req.method||'',body});
       const answer=(payload:unknown,status=200)=>{res.writeHead(status,{'Content-Type':'application/json'});res.end(JSON.stringify(payload));};
       if(auth!=='Bearer '+key)return answer({},401);
       if(route===base+'/capabilities')return answer({features:{run_submission:true,run_status:true,run_stop:true,run_approval:true,run_events_sse:name==='research'?researchEvents:true}});
-      if(route===base+'/toolsets')return answer(envelope(name==='research'?researchRows:[web,mobile]));
+      if(route===base+'/toolsets')return answer(envelope(name==='research'?researchRows:name==='knowledge-organizer'?organizerRows:[web,mobile]));
       if(route===base+'/runs'&&req.method==='POST') {
         const id='run-'+(++serial);states.set(name+'/'+id,{status:'running',session:body.session_id});
         return answer({run_id:id,status:'started',session_id:body.session_id},202);
@@ -131,6 +132,43 @@ test('Profile-specific routes and credentials survive queue, stop, approval, SSE
     assert.equal(result.status,'completed');assert.equal(result.storageVerification?.status,'verified');
     assert.deepEqual(result.researchProgress?.observedTools,['web_search']);
     assert.throws(()=>control.queue({prompt:'Wrong continuation',profileId:dev.id,continueTaskId:queued.id}),/original profile/);
+
+    const knowledge = await (await api('hermes/profiles',{name:'knowledge-organizer',label:'Knowledge Organizer',purpose:'knowledge',routing:'shared',key:'organizer-key'})).json();
+    const orgControls = {...defaultResearchControls(),requireStorage:false,saveProgress:false,allowedDomains:[],checkExisting:true,stopWhenDone:true};
+    const orgInput = {prompt:'Review notes only.',profileId:knowledge.id,toolScope:'profile_organizer',research:orgControls};
+    assert.throws(()=>control.queue({...orgInput,research:{...orgControls,requireStorage:true}}),/read-only/);
+    assert.throws(()=>control.queue({...orgInput,workingFolder:'C:/files'}),/read-only/);
+    assert.throws(()=>control.queue({...orgInput,profileId:research.id}),/matching registered profile/);
+    const org = control.queue(orgInput);
+    await assert.rejects(control.start(org.id,true),/Organizer token/);
+    assert.equal((await api('mcp/organizer/rotate-token',{})).status,200);
+    organizerRows=[web];await assert.rejects(control.start(org.id,true),/unrelated tools/);
+    organizerRows=[{name:'mcp-second_brain',enabled:true,tools:['mcp__second_brain__create_note']}];
+    await assert.rejects(control.start(org.id,true),/unrelated tools/);
+    organizerRows=[];
+    const orgRun = await control.start(org.id,true);
+    const orgRef='knowledge-organizer/'+orgRun.runId;
+    const submission=traffic.find(t=>t.route==='/p/knowledge-organizer/v1/runs'&&t.method==='POST');
+    assert.equal(submission?.auth,'Bearer organizer-key');
+    assert.match(JSON.stringify(submission?.body),/READ-ONLY REVIEW/);
+    assert.match(JSON.stringify(submission?.body),/list_notes/);
+    await waitFor(()=>streams.has(orgRef));
+    streams.get(orgRef)!.write('event: tool.started\ndata: {"tool":"mcp__second_brain__list_notes"}\n\n');
+    await waitFor(()=>Boolean((db.db.prepare('SELECT observed_tools_json FROM hermes_research_guards WHERE task_id=?').get(org.id) as any).observed_tools_json.includes('list_notes')));
+    states.get(orgRef)!.status='completed';
+    const orgResult=(await control.list(org.id)).tasks.find(t=>t.id===org.id)!;
+    assert.equal(orgResult.status,'completed');assert.equal(orgResult.storageVerification,undefined);
+    assert.deepEqual(orgResult.researchProgress?.observedTools,['mcp__second_brain__list_notes']);
+    const unsafeOrg=control.queue(orgInput);
+    const unsafeOrgRun=await control.start(unsafeOrg.id,true);
+    const unsafeRef='knowledge-organizer/'+unsafeOrgRun.runId;
+    await waitFor(()=>streams.has(unsafeRef));
+    streams.get(unsafeRef)!.write('event: tool.started\ndata: {"tool":"tool_call"}\n\n');
+    await waitFor(()=>Boolean((db.db.prepare('SELECT out_of_scope_tool FROM hermes_research_guards WHERE task_id=?').get(unsafeOrg.id) as any).out_of_scope_tool));
+    await control.tickResearchWatchdog();
+    assert.equal(states.get(unsafeRef)!.status,'stopping');
+    states.get(unsafeRef)!.status='completed';
+    assert.equal((await control.list(unsafeOrg.id)).tasks.find(t=>t.id===unsafeOrg.id)!.status,'failed');
     // Observed unrelated tool: reactive stop targets named profile, including after restart.
     const bad=control.queue({prompt:'Research another topic.',profileId:research.id,toolScope:'profile_research',research:defaultResearchControls()});
     const badRun=await control.start(bad.id,true);const badRef='research/'+badRun.runId;
