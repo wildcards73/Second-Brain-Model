@@ -64,8 +64,8 @@ import {
   AutoTagUpdateItem,
 } from './components/AutoTagModal';
 import {
-  LiveAiChatWidget,
-  type LiveChatWidgetMode,
+  ProgramToolsView,
+  type AskChatMode,
 } from './components/LiveAiChatWidget';
 import {
   mapBackendToRouterProviderId,
@@ -194,8 +194,7 @@ export default function App() {
   const [quickActionsOpen, setQuickActionsOpen] = useState(false);
   const [quickNoteFocusTrigger, setQuickNoteFocusTrigger] = useState(0);
   const [sampleBannerDismissed, setSampleBannerDismissed] = useState(false);
-  const [liveChatOpen, setLiveChatOpen] = useState(false);
-  const [liveChatMode, setLiveChatMode] = useState<LiveChatWidgetMode>('chat');
+  const [askChatMode, setAskChatMode] = useState<AskChatMode>('chat');
   const [ingestionErrorToast, setIngestionErrorToast] =
     useState<ParsedIngestionError | null>(null);
   const [securityReady, setSecurityReady] = useState(false);
@@ -286,7 +285,7 @@ export default function App() {
       setActiveModal(null);
       setSecurityModalOpen(false);
       setQuickActionsOpen(false);
-      setLiveChatOpen(false);
+      setAskChatMode('chat');
       setLockReason('idle-timeout');
       setSecurityStatus((prev) => (prev ? { ...prev, locked: true } : prev));
     });
@@ -339,7 +338,8 @@ export default function App() {
             setSelectedNodeId(null);
             setActiveModal(null);
             setSecurityModalOpen(false);
-            setLiveChatOpen(false);
+            setQuickActionsOpen(false);
+            setAskChatMode('chat');
             setLockReason('idle-timeout');
           }
         } catch {
@@ -503,7 +503,8 @@ export default function App() {
       } else if (e.ctrlKey && e.key === '/') {
         e.preventDefault();
         setQuickActionsOpen(false);
-        setLiveChatOpen((prev) => !prev);
+        setAskChatMode('chat');
+        setCenterTab('ask-chat');
       }
     };
     window.addEventListener('keydown', onGlobalKey);
@@ -568,6 +569,7 @@ export default function App() {
       };
 
       setWorkspaceMode(nextMode);
+      setAskChatMode('chat');
       setBrain(nextState);
       setSelectedDomainFilter(null);
       setSelectedNodeId(null);
@@ -2228,10 +2230,6 @@ export default function App() {
     preferredModelsByProvider,
   ]);
 
-  const activeProviderLabel = activeBackendTarget.canExecuteViaBackend
-    ? activeBackendTarget.displayName
-    : `${activeProvider?.name || 'AI'} (Web Handoff)`;
-
   const handleSelectProvider = (providerId: string) => {
     const target = aiProviders.find((p) => p.id === providerId);
     const resolved = resolveRouterProviderToBackend(
@@ -2701,7 +2699,7 @@ export default function App() {
     setActiveModal(null);
     setQuickActionsOpen(false);
     setSelectedNodeId(null);
-    setLiveChatOpen(false);
+    setAskChatMode('chat');
     try {
       const res = await apiFetch('/api/security/lock', { method: 'POST' });
       const data = (await res.json().catch(() => ({}))) as { status?: SecurityStatusInfo };
@@ -2965,7 +2963,7 @@ export default function App() {
                     <button
                       key={tab.id}
                       type="button"
-                      onClick={() => setCenterTab(tab.id)}
+                      onClick={() => { if (tab.id === 'ask-chat') setAskChatMode('chat'); setCenterTab(tab.id); }}
                       className={`px-3 py-1.5 text-[11px] font-semibold tracking-wider whitespace-nowrap shrink-0 rounded-t transition-colors cursor-pointer border-b-2 ${
                         active
                           ? 'text-white border-cyan-300 bg-cyan-500/15'
@@ -3065,6 +3063,7 @@ export default function App() {
               ) : centerTab === 'agent-center' ? (
                 <HermesAgentCenter onOpenAiRouter={() => setCenterTab('ai-router')} onVaultChanged={() => void syncVaultToMap()} />
               ) : (
+                <div className={centerTab === 'ask-chat' && askChatMode !== 'chat' ? 'hidden' : 'contents'}>
                 <CenterSubViews
                   activeTab={centerTab}
                   activities={brain.activities}
@@ -3085,10 +3084,8 @@ export default function App() {
                   onSelectBackendEngine={handleSelectBackendEngine}
                   onRefreshBackendProviders={() => void loadBackendProviders()}
                   onRescanLocalModels={rescanLocalModels}
-                  onOpenLiveTroubleshoot={() => {
-                    setLiveChatMode('troubleshoot');
-                    setLiveChatOpen(true);
-                  }}
+                  onOpenLiveTroubleshoot={() => setAskChatMode('troubleshoot')}
+                  onOpenPreviewChanges={() => setAskChatMode('preview-changes')}
                   onSelectNode={(id) => {
                     setCenterTab('knowledge-map');
                     setSelectedNodeId(id);
@@ -3135,7 +3132,17 @@ export default function App() {
                   isSyncingSources={isSyncingSources}
                   onSelectInsight={handleSelectInsight}
                 />
+                </div>
               )}
+              <ProgramToolsView
+                key={workspaceMode}
+                isOpen={centerTab === 'ask-chat' && askChatMode !== 'chat'}
+                mode={askChatMode === 'preview-changes' ? 'preview-changes' : 'troubleshoot'}
+                activeBackendTarget={activeBackendTarget}
+                activeRouterProviderName={activeProvider?.name ?? 'AI'}
+                onChangeMode={setAskChatMode}
+                onSelectBackendEngine={handleSelectBackendEngine}
+              />
             </div>
           </section>
 
@@ -3153,17 +3160,16 @@ export default function App() {
         }}
         vaultStatus={vaultStatus}
         recentVaultDocs={recentVaultDocs}
-        activeProviderLabel={activeProviderLabel}
         onOpenVaultNote={(relativePath) => {
           setQuickActionsOpen(false);
           handleOpenVaultNoteFromUi(relativePath);
         }}
         onOpenImportSource={() => { setQuickActionsOpen(false); setCenterTab('sources-web'); }}
-        onOpenAskMyNotes={() => { setQuickActionsOpen(false); setCenterTab('ask-chat'); }}
-        onOpenLiveChat={(nextMode) => {
+        onOpenAskMyNotes={() => { setQuickActionsOpen(false); setAskChatMode('chat'); setCenterTab('ask-chat'); }}
+        onOpenChatMode={(nextMode) => {
           setQuickActionsOpen(false);
-          setLiveChatMode(nextMode);
-          setLiveChatOpen(true);
+          setAskChatMode(nextMode);
+          setCenterTab('ask-chat');
         }}
         onVaultChanged={() => void syncVaultToMap()}
         quickNoteFocusTrigger={quickNoteFocusTrigger}
@@ -3292,22 +3298,6 @@ export default function App() {
             )}
         </div>
       )}
-
-      {/* Global Live AI Chat & Approval-Gated Program Troubleshooter */}
-      <LiveAiChatWidget
-        isOpen={liveChatOpen}
-        mode={liveChatMode}
-        activeBackendTarget={activeBackendTarget}
-        activeRouterProviderName={activeProvider?.name ?? 'AI'}
-        onOpen={(nextMode) => {
-          if (nextMode) setLiveChatMode(nextMode);
-          setLiveChatOpen(true);
-        }}
-        onClose={() => setLiveChatOpen(false)}
-        onChangeMode={(nextMode) => setLiveChatMode(nextMode)}
-        onSelectBackendEngine={handleSelectBackendEngine}
-        onVaultChanged={() => void syncVaultToMap()}
-      />
 
       {/* Security, Master Password & Local-Only AI Privacy Locks Modal */}
       <SecurityModal
