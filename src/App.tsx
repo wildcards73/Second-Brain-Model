@@ -1,4 +1,3 @@
-import { HermesAgentCenter } from './components/HermesAgentCenter';
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import {
   AlertCircle,
@@ -8,6 +7,7 @@ import {
   Maximize2,
   Minimize2,
   RotateCcw,
+  LayoutGrid,
   X,
 } from 'lucide-react';
 import {
@@ -28,6 +28,7 @@ import {
   BrainScanConnectionMove,
   BrainState,
   CenterTab,
+  SettingsSection,
   ConnectedFolder,
   GeminiQueryResult,
   LifeDomain,
@@ -42,7 +43,12 @@ import {
   WorkspaceMode,
 } from './types/brain';
 import { SecurityLockScreen } from './components/SecurityLockScreen';
-import { SecurityModal } from './components/SecurityModal';
+import { SecuritySettings } from './components/SecurityModal';
+import { SettingsWorkspace, PreferencesPanel } from './components/SettingsWorkspace';
+import { AiRouterView } from './components/AiRouterView';
+import { VaultSearchView } from './components/VaultSearchView';
+import { PluginsBackupView } from './components/PluginsBackupView';
+import { SecondBrainMcpPanel } from './components/SecondBrainMcpPanel';
 import {
   apiFetch,
   clearAllBrowserSecrets,
@@ -63,8 +69,8 @@ import {
   AutoTagUpdateItem,
 } from './components/AutoTagModal';
 import {
-  LiveAiChatWidget,
-  type LiveChatWidgetMode,
+  ProgramToolsView,
+  type AskChatMode,
 } from './components/LiveAiChatWidget';
 import {
   mapBackendToRouterProviderId,
@@ -171,6 +177,8 @@ export default function App() {
   const latestDomainsRef = useRef<LifeDomain[]>(brain.domains);
   latestDomainsRef.current = brain.domains;
   const [centerTab, setCenterTab] = useState<CenterTab>('knowledge-map');
+  const [settingsSection, setSettingsSection] = useState<SettingsSection>('providers');
+  const [vaultSettingsRevision, setVaultSettingsRevision] = useState(0);
   const [mapViewMode, setMapViewMode] = useState<MapViewMode>('graph');
   const [isCenterExpanded, setIsCenterExpanded] = useState(false);
   const [focusMode, setFocusMode] = useState(true);
@@ -190,16 +198,15 @@ export default function App() {
   const [preferredModelsByProvider, setPreferredModelsByProvider] = useState<
     Partial<Record<BackendProviderId, string>>
   >({});
+  const [quickActionsOpen, setQuickActionsOpen] = useState(false);
   const [quickNoteFocusTrigger, setQuickNoteFocusTrigger] = useState(0);
   const [sampleBannerDismissed, setSampleBannerDismissed] = useState(false);
-  const [liveChatOpen, setLiveChatOpen] = useState(false);
-  const [liveChatMode, setLiveChatMode] = useState<LiveChatWidgetMode>('chat');
+  const [askChatMode, setAskChatMode] = useState<AskChatMode>('chat');
   const [ingestionErrorToast, setIngestionErrorToast] =
     useState<ParsedIngestionError | null>(null);
   const [securityReady, setSecurityReady] = useState(false);
   const [securityStatus, setSecurityStatus] = useState<SecurityStatusInfo | null>(null);
   const [lockReason, setLockReason] = useState<'manual' | 'idle-timeout' | 'startup' | null>(null);
-  const [securityModalOpen, setSecurityModalOpen] = useState(false);
   const securityConfiguredRef = useRef(false);
   securityConfiguredRef.current = Boolean(securityStatus?.configured);
 
@@ -282,8 +289,8 @@ export default function App() {
       setBrain(createBlankBrainState());
       setSelectedNodeId(null);
       setActiveModal(null);
-      setSecurityModalOpen(false);
-      setLiveChatOpen(false);
+      setQuickActionsOpen(false);
+      setAskChatMode('chat');
       setLockReason('idle-timeout');
       setSecurityStatus((prev) => (prev ? { ...prev, locked: true } : prev));
     });
@@ -335,8 +342,8 @@ export default function App() {
             setBrain(createBlankBrainState());
             setSelectedNodeId(null);
             setActiveModal(null);
-            setSecurityModalOpen(false);
-            setLiveChatOpen(false);
+            setQuickActionsOpen(false);
+            setAskChatMode('chat');
             setLockReason('idle-timeout');
           }
         } catch {
@@ -491,18 +498,22 @@ export default function App() {
 
   useEffect(() => {
     const onGlobalKey = (e: KeyboardEvent) => {
+      if (!securityReady || !workspaceRestored || isVaultLocked || isSwitchingWorkspace) return;
       if ((e.ctrlKey && e.shiftKey && e.key.toLowerCase() === 'n') || (e.altKey && e.key.toLowerCase() === 'n')) {
         e.preventDefault();
-        setCenterTab('knowledge-map');
+        if (activeModal || selectedNodeId) return;
+        setQuickActionsOpen(true);
         setQuickNoteFocusTrigger((c) => c + 1);
       } else if (e.ctrlKey && e.key === '/') {
         e.preventDefault();
-        setLiveChatOpen((prev) => !prev);
+        setQuickActionsOpen(false);
+        setAskChatMode('chat');
+        setCenterTab('ask-chat');
       }
     };
     window.addEventListener('keydown', onGlobalKey);
     return () => window.removeEventListener('keydown', onGlobalKey);
-  }, []);
+  }, [securityReady, workspaceRestored, isVaultLocked, isSwitchingWorkspace, activeModal, selectedNodeId]);
 
   useEffect(() => {
     if (!workspaceRestored || isVaultLocked) return;
@@ -562,6 +573,7 @@ export default function App() {
       };
 
       setWorkspaceMode(nextMode);
+      setAskChatMode('chat');
       setBrain(nextState);
       setSelectedDomainFilter(null);
       setSelectedNodeId(null);
@@ -2222,10 +2234,6 @@ export default function App() {
     preferredModelsByProvider,
   ]);
 
-  const activeProviderLabel = activeBackendTarget.canExecuteViaBackend
-    ? activeBackendTarget.displayName
-    : `${activeProvider?.name || 'AI'} (Web Handoff)`;
-
   const handleSelectProvider = (providerId: string) => {
     const target = aiProviders.find((p) => p.id === providerId);
     const resolved = resolveRouterProviderToBackend(
@@ -2248,7 +2256,7 @@ export default function App() {
         resolved.canExecuteViaBackend
           ? `${target.name} (${resolved.modelId})`
           : `${target.name} (Web Handoff)`,
-        'AI Router'
+        'AI Providers'
       );
     }
   };
@@ -2299,7 +2307,7 @@ export default function App() {
         activeCustomBaseUrl: resolved.customBaseUrl ?? prev.activeCustomBaseUrl,
       };
     });
-    appendActivity('Added AI Engine', `${created.name} (${created.vendor})`, 'AI Router');
+    appendActivity('Added AI Engine', `${created.name} (${created.vendor})`, 'AI Providers');
   };
 
   const handleRemoveProvider = (providerId: string) => {
@@ -2673,17 +2681,20 @@ export default function App() {
     { id: 'ask-chat', label: 'ASK & CHAT' },
     { id: 'vault-search', label: 'VAULT & SEARCH' },
     { id: 'sources-web', label: 'SOURCES & WEB' },
-    { id: 'plugins-backup', label: 'PLUGINS & BACKUP' },
     { id: 'timeline', label: 'TIMELINE' },
     { id: 'projects', label: 'PROJECTS' },
     { id: 'goals', label: 'GOALS' },
     { id: 'agents', label: 'AGENTS' },
-    { id: 'agent-center', label: 'AGENT CENTER' },
     { id: 'context-engine', label: 'CONTEXT ENGINE' },
     { id: 'insights', label: 'INSIGHTS' },
-    { id: 'ai-router', label: 'AI ROUTER' },
+    { id: 'settings', label: 'SETTINGS' },
     { id: 'analytics', label: 'ANALYTICS' },
   ];
+
+  const openSettings = (section: SettingsSection) => {
+    setSettingsSection(section);
+    setCenterTab('settings');
+  };
 
   const handleOpenVaultNoteFromUi = (relativePath: string) => {
     setOpenVaultPath(relativePath);
@@ -2691,10 +2702,10 @@ export default function App() {
   };
 
   const handleLockNow = useCallback(async () => {
-    setSecurityModalOpen(false);
     setActiveModal(null);
+    setQuickActionsOpen(false);
     setSelectedNodeId(null);
-    setLiveChatOpen(false);
+    setAskChatMode('chat');
     try {
       const res = await apiFetch('/api/security/lock', { method: 'POST' });
       const data = (await res.json().catch(() => ({}))) as { status?: SecurityStatusInfo };
@@ -2793,10 +2804,10 @@ export default function App() {
         activeBackendTarget={activeBackendTarget}
         onSelectBackendEngine={handleSelectBackendEngine}
         onSelectProvider={handleSelectProvider}
-        onOpenAiRouter={() => setCenterTab('ai-router')}
+        onOpenAiProviders={() => openSettings('providers')}
         onRescanLocalModels={rescanLocalModels}
         securityStatus={securityStatus}
-        onOpenSecurity={() => setSecurityModalOpen(true)}
+        onOpenSecurity={() => openSettings('security')}
         onLockNow={() => void handleLockNow()}
       />
 
@@ -2945,7 +2956,7 @@ export default function App() {
           />
         )}
 
-        {/* Center Main Viewport + Bottom Activity/Upcoming/Quick Actions */}
+        {/* Center Main Viewport */}
         <div className="flex-1 min-w-0 flex flex-col gap-3">
           {/* Center HUD Frame */}
           <section className="hud-panel hud-panel-glow flex-1 flex flex-col overflow-hidden min-h-[520px]">
@@ -2958,7 +2969,7 @@ export default function App() {
                     <button
                       key={tab.id}
                       type="button"
-                      onClick={() => setCenterTab(tab.id)}
+                      onClick={() => { if (tab.id === 'ask-chat') setAskChatMode('chat'); setCenterTab(tab.id); }}
                       className={`px-3 py-1.5 text-[11px] font-semibold tracking-wider whitespace-nowrap shrink-0 rounded-t transition-colors cursor-pointer border-b-2 ${
                         active
                           ? 'text-white border-cyan-300 bg-cyan-500/15'
@@ -2992,6 +3003,19 @@ export default function App() {
                   </div>
                 )}
 
+                {centerTab === 'knowledge-map' && (
+                  <button
+                    type="button"
+                    onClick={() => { setQuickActionsOpen(true); setQuickNoteFocusTrigger((c) => c + 1); }}
+                    disabled={isSwitchingWorkspace}
+                    aria-haspopup="dialog"
+                    aria-expanded={quickActionsOpen}
+                    title="Open note capture and workspace actions (Ctrl+Shift+N)"
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-cyan-500/30 bg-[#040c1a] text-cyan-200 hover:text-white hover:border-cyan-400 disabled:opacity-50 transition-colors cursor-pointer text-[11px] font-medium"
+                  >
+                    <LayoutGrid className="w-3.5 h-3.5" /> Actions
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => setIsCenterExpanded((v) => !v)}
@@ -3042,33 +3066,76 @@ export default function App() {
                   onOpenVaultTab={() => setCenterTab('vault-search')}
                   onOpenSimulationTab={() => void handleSwitchWorkspaceMode('simulation')}
                 />
-              ) : centerTab === 'agent-center' ? (
-                <HermesAgentCenter onOpenAiRouter={() => setCenterTab('ai-router')} onVaultChanged={() => void syncVaultToMap()} />
+              ) : centerTab === 'settings' ? (
+                <SettingsWorkspace section={settingsSection} onChange={setSettingsSection}>
+                  {settingsSection === 'providers' && <AiRouterView
+                    providers={aiProviders}
+                    activeProviderId={activeProviderId}
+                    activeBackendTarget={activeBackendTarget}
+                    backendStatuses={backendStatuses}
+                    localDiscovery={localDiscovery}
+                    nodes={brain.nodes}
+                    domains={brain.domains}
+                    objectives={brain.objectives}
+                    profile={brain.profile}
+                    onSelectProvider={handleSelectProvider}
+                    onSelectBackendEngine={handleSelectBackendEngine}
+                    onAddProvider={handleAddProvider}
+                    onRemoveProvider={handleRemoveProvider}
+                    onRunProviderQuery={(prompt, provider, domainScopeId) =>
+                      handleRunAIQuery(prompt, undefined, { provider, domainScopeId })
+                    }
+                    onRefreshBackendProviders={() => void loadBackendProviders()}
+                    onRescanLocalModels={rescanLocalModels}
+                  />}
+                  {settingsSection === 'mcp' && <SecondBrainMcpPanel onVaultChanged={() => void syncVaultToMap()} />}
+                  {settingsSection === 'security' && <SecuritySettings
+                    status={securityStatus}
+                    domains={brain.domains}
+                    nodes={brain.nodes}
+                    onStatusUpdated={handleSecurityStatusUpdated}
+                    onToggleDomainLocalOnlyPrivacy={handleToggleDomainLocalOnlyPrivacy}
+                    onLockNow={handleLockNow}
+                  />}
+                  {settingsSection === 'storage' && <>
+                    <VaultSearchView key={workspaceMode + ':' + vaultSettingsRevision} mode="settings"
+                      onVaultChanged={() => { setOpenVaultPath(null); void syncVaultToMap(); }} />
+                    <PluginsBackupView section="storage" onVaultChanged={() => {
+                      setOpenVaultPath(null);
+                      setVaultSettingsRevision(previous => previous + 1);
+                      void syncVaultToMap();
+                    }} />
+                  </>}
+                  {settingsSection === 'plugins' && <PluginsBackupView section="plugins" onVaultChanged={() => void syncVaultToMap()} />}
+                  {settingsSection === 'preferences' && <PreferencesPanel
+                    focusMode={focusMode}
+                    onToggleFocusMode={() => setFocusMode(value => !value)}
+                    motto={brain.profile.headerMotto}
+                    onUpdateMotto={headerMotto => setBrain(previous => ({
+                      ...previous, profile: { ...previous.profile, headerMotto },
+                    }))}
+                    onEditProfile={() => setActiveModal({ type: 'edit-profile' })}
+                  />}
+                </SettingsWorkspace>
               ) : (
+                <div className={centerTab === 'ask-chat' && askChatMode !== 'chat' ? 'hidden' : 'contents'}>
                 <CenterSubViews
                   activeTab={centerTab}
                   activities={brain.activities}
                   projects={brain.projects}
                   objectives={brain.objectives}
                   agents={brain.agents}
-                  providers={aiProviders}
-                  activeProviderId={activeProviderId}
                   activeBackendTarget={activeBackendTarget}
-                  backendStatuses={backendStatuses}
-                  localDiscovery={localDiscovery}
                   domains={brain.domains}
                   nodes={brain.nodes}
                   profile={brain.profile}
                   openVaultPath={openVaultPath}
                   onVaultChanged={() => void syncVaultToMap()}
+                  onOpenSettings={openSettings}
                   onOpenVaultNote={handleOpenVaultNoteFromUi}
                   onSelectBackendEngine={handleSelectBackendEngine}
-                  onRefreshBackendProviders={() => void loadBackendProviders()}
-                  onRescanLocalModels={rescanLocalModels}
-                  onOpenLiveTroubleshoot={() => {
-                    setLiveChatMode('troubleshoot');
-                    setLiveChatOpen(true);
-                  }}
+                  onOpenLiveTroubleshoot={() => setAskChatMode('troubleshoot')}
+                  onOpenPreviewChanges={() => setAskChatMode('preview-changes')}
                   onSelectNode={(id) => {
                     setCenterTab('knowledge-map');
                     setSelectedNodeId(id);
@@ -3093,12 +3160,6 @@ export default function App() {
                   onAddAgent={handleAddAgent}
                   onUpdateAgent={handleUpdateAgent}
                   onDeleteAgent={handleDeleteAgent}
-                  onSelectProvider={handleSelectProvider}
-                  onAddProvider={handleAddProvider}
-                  onRemoveProvider={handleRemoveProvider}
-                  onRunProviderQuery={(prompt, provider, domainScopeId) =>
-                    handleRunAIQuery(prompt, undefined, { provider, domainScopeId })
-                  }
                   contextSources={brain.contextSources}
                   insights={brain.insights}
                   connectedFoldersCount={(brain.connectedFolders ?? []).length}
@@ -3115,30 +3176,48 @@ export default function App() {
                   isSyncingSources={isSyncingSources}
                   onSelectInsight={handleSelectInsight}
                 />
+                </div>
               )}
+              <ProgramToolsView
+                key={workspaceMode}
+                isOpen={centerTab === 'ask-chat' && askChatMode !== 'chat'}
+                mode={askChatMode === 'preview-changes' ? 'preview-changes' : 'troubleshoot'}
+                activeBackendTarget={activeBackendTarget}
+                activeRouterProviderName={activeProvider?.name ?? 'AI'}
+                onChangeMode={setAskChatMode}
+                onSelectBackendEngine={handleSelectBackendEngine}
+              />
             </div>
           </section>
 
-          {/* Bottom Strip (Quick Note Bar + Quick Actions) */}
-          {!isCenterExpanded && (
-            <BottomCenterStrip
-              onQuickAction={handleQuickAction}
-              vaultStatus={vaultStatus}
-              recentVaultDocs={recentVaultDocs}
-              activeProviderLabel={activeProviderLabel}
-              onOpenVaultNote={handleOpenVaultNoteFromUi}
-              onOpenImportSource={() => setCenterTab('sources-web')}
-              onOpenAskMyNotes={() => setCenterTab('ask-chat')}
-              onOpenLiveChat={(nextMode) => {
-                setLiveChatMode(nextMode);
-                setLiveChatOpen(true);
-              }}
-              onVaultChanged={() => void syncVaultToMap()}
-              quickNoteFocusTrigger={quickNoteFocusTrigger}
-            />
-          )}
         </div>
       </main>
+
+      {/* On-demand note capture and actions; never part of the page layout. */}
+      <BottomCenterStrip
+        key={workspaceMode}
+        open={quickActionsOpen && !isSwitchingWorkspace}
+        onClose={() => setQuickActionsOpen(false)}
+        onQuickAction={(action) => {
+          setQuickActionsOpen(false);
+          handleQuickAction(action);
+        }}
+        vaultStatus={vaultStatus}
+        recentVaultDocs={recentVaultDocs}
+        onOpenVaultNote={(relativePath) => {
+          setQuickActionsOpen(false);
+          handleOpenVaultNoteFromUi(relativePath);
+        }}
+        onOpenImportSource={() => { setQuickActionsOpen(false); setCenterTab('sources-web'); }}
+        onOpenAskMyNotes={() => { setQuickActionsOpen(false); setAskChatMode('chat'); setCenterTab('ask-chat'); }}
+        onOpenChatMode={(nextMode) => {
+          setQuickActionsOpen(false);
+          setAskChatMode(nextMode);
+          setCenterTab('ask-chat');
+        }}
+        onVaultChanged={() => void syncVaultToMap()}
+        quickNoteFocusTrigger={quickNoteFocusTrigger}
+      />
 
       {/* Node Inspector Drawer */}
       <NodeInspectorModal
@@ -3264,33 +3343,7 @@ export default function App() {
         </div>
       )}
 
-      {/* Global Live AI Chat & Approval-Gated Program Troubleshooter */}
-      <LiveAiChatWidget
-        isOpen={liveChatOpen}
-        mode={liveChatMode}
-        activeBackendTarget={activeBackendTarget}
-        activeRouterProviderName={activeProvider?.name ?? 'AI'}
-        onOpen={(nextMode) => {
-          if (nextMode) setLiveChatMode(nextMode);
-          setLiveChatOpen(true);
-        }}
-        onClose={() => setLiveChatOpen(false)}
-        onChangeMode={(nextMode) => setLiveChatMode(nextMode)}
-        onSelectBackendEngine={handleSelectBackendEngine}
-        onVaultChanged={() => void syncVaultToMap()}
-      />
 
-      {/* Security, Master Password & Local-Only AI Privacy Locks Modal */}
-      <SecurityModal
-        isOpen={securityModalOpen}
-        onClose={() => setSecurityModalOpen(false)}
-        status={securityStatus}
-        domains={brain.domains}
-        nodes={brain.nodes}
-        onStatusUpdated={handleSecurityStatusUpdated}
-        onToggleDomainLocalOnlyPrivacy={handleToggleDomainLocalOnlyPrivacy}
-        onLockNow={handleLockNow}
-      />
     </div>
   );
 }

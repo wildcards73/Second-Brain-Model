@@ -299,13 +299,13 @@ export function classifyLlmError(
         ? [
             'Start Ollama (`ollama serve` or launch the Ollama desktop app).',
             `Verify Ollama is listening at ${endpoint} and run \`ollama pull ${modelLabel}\` if the model is not pulled yet.`,
-            'Click Rescan Local Models in AI Router to confirm Ollama shows as Reachable.',
+            'Click Rescan Local Models in Settings > AI Providers to confirm Ollama shows as Reachable.',
           ]
         : context.providerId === 'custom'
           ? [
               'Start your local AI runtime server (LM Studio, Jan, llama-server, or vLLM) and enable its local OpenAI-compatible API.',
               `Verify the configured server URL (${endpoint}) matches the active port. Models detected only on disk cannot infer until a runtime server is running.`,
-              'Click Rescan Local Models in AI Router to refresh live runtime endpoints.',
+              'Click Rescan Local Models in Settings > AI Providers to refresh live runtime endpoints.',
             ]
           : [`Verify the ${context.providerName} endpoint (${endpoint}) is running and reachable.`];
 
@@ -343,7 +343,7 @@ export function classifyLlmError(
       errorCode: 'PATH_NOT_FOUND',
       details: `Cause: ${code || sanitizeDiagnosticText(causeMsg || rawMessage, 140)}`,
       troubleshootingSteps: [
-        'Check your endpoint URL in AI Router or .env (local servers typically use http://127.0.0.1:11434 or http://127.0.0.1:1234/v1).',
+        'Check your endpoint URL in Settings > AI Providers or .env (local servers typically use http://127.0.0.1:11434 or http://127.0.0.1:1234/v1).',
       ],
     });
   }
@@ -368,7 +368,7 @@ export function classifyLlmError(
     details: `Endpoint: ${endpoint} · Model: ${modelLabel}${code ? ` · Code: ${code}` : ''}`,
     troubleshootingSteps: [
       `Confirm ${context.providerName} is running and healthy at ${endpoint}.`,
-      'Click Rescan Local Models in AI Router or Top Header to verify active local servers.',
+      'Click Rescan Local Models in Settings > AI Providers or Top Header to verify active local servers.',
     ],
   });
 }
@@ -411,8 +411,8 @@ function buildHttpStatusDiagnosticError(opts: {
       troubleshootingSteps: isModelMissing
         ? [
             opts.providerId === 'ollama'
-              ? `Pull the model first with \`ollama pull ${opts.modelId}\`, or pick an active installed model in AI Router.`
-              : `Load "${opts.modelId}" in your local AI server or choose a loaded model in AI Router.`,
+              ? `Pull the model first with \`ollama pull ${opts.modelId}\`, or pick an active installed model in Settings > AI Providers.`
+              : `Load "${opts.modelId}" in your local AI server or choose a loaded model in Settings > AI Providers.`,
           ]
         : [
             `Verify the base URL (${opts.endpointUrl}) includes the expected API path (for OpenAI-compatible servers this usually ends in /v1).`,
@@ -450,7 +450,7 @@ function buildHttpStatusDiagnosticError(opts: {
     errorCode: 'LLM_PROVIDER_ERROR',
     details: `Endpoint: ${opts.endpointUrl}`,
     troubleshootingSteps: [
-      `Check the ${opts.providerName} logs for "${opts.modelId}" or test another model in AI Router.`,
+      `Check the ${opts.providerName} logs for "${opts.modelId}" or test another model in Settings > AI Providers.`,
     ],
   });
 }
@@ -1411,7 +1411,7 @@ export class HermesAdapter implements ProviderAdapter {
       // internal tool details, or user data.
       throw new ProviderDiagnosticError({
         message: response.status === 401 || response.status === 403
-          ? 'Hermes gateway rejected the local API key. Check AI Router > API Keys.'
+          ? 'Hermes gateway rejected the local API key. Check Settings > AI Providers > API Keys.'
           : `Hermes gateway returned HTTP ${response.status}.`,
         status: 502,
         errorCode: 'HERMES_GATEWAY_ERROR',
@@ -1426,7 +1426,7 @@ export class HermesAdapter implements ProviderAdapter {
     let baseUrl: string | undefined;
     let models: ProviderModelOption[] = [];
     let reachable = false;
-    let statusMessage = 'Set the Hermes gateway API key in AI Router > API Keys.';
+    let statusMessage = 'Set the Hermes gateway API key in Settings > AI Providers > API Keys.';
     try {
       baseUrl = hermesBaseUrl();
       if (key) {
@@ -1578,7 +1578,7 @@ export function parseStructuredJsonResponse<T = Record<string, unknown>>(rawText
       details: preview ? `Model output preview: "${preview}"` : 'Empty output from model.',
       troubleshootingSteps: [
         'Ensure the selected model is an instruction/chat model capable of returning JSON (not an embedding-only model).',
-        'Try reducing the number of files in the batch or switching to a stronger model in AI Router.',
+        'Try reducing the number of files in the batch or switching to a stronger model in Settings > AI Providers.',
       ],
     });
   }
@@ -1722,7 +1722,7 @@ export class ProviderRegistry {
       const apiKey = process.env.GEMINI_API_KEY?.trim();
       if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') {
         throw makeStatusError(
-          'Gemini API key is not configured. Open API Keys in AI Router to add GEMINI_API_KEY, or switch to another configured AI engine.',
+          'Gemini API key is not configured. Open API Keys in Settings > AI Providers to add GEMINI_API_KEY, or switch to another configured AI engine.',
           503
         );
       }
@@ -1784,7 +1784,7 @@ export class ProviderRegistry {
       const apiKey = process.env.OPENAI_API_KEY?.trim();
       if (!apiKey) {
         throw makeStatusError(
-          'OpenAI API key is not configured. Open API Keys in AI Router to add OPENAI_API_KEY, or switch AI engines.',
+          'OpenAI API key is not configured. Open API Keys in Settings > AI Providers to add OPENAI_API_KEY, or switch AI engines.',
           503
         );
       }
@@ -1878,7 +1878,7 @@ export class ProviderRegistry {
       const apiKey = process.env.ANTHROPIC_API_KEY?.trim();
       if (!apiKey) {
         throw makeStatusError(
-          'Anthropic API key is not configured. Open API Keys in AI Router to add ANTHROPIC_API_KEY, or switch AI engines.',
+          'Anthropic API key is not configured. Open API Keys in Settings > AI Providers to add ANTHROPIC_API_KEY, or switch AI engines.',
           503
         );
       }
@@ -1999,7 +1999,7 @@ export class ProviderRegistry {
           troubleshootingSteps: [
             'Start Ollama (`ollama serve` or launch the Ollama desktop app).',
             `Ensure "${modelHint}" is pulled (\`ollama pull ${modelHint}\`) and port 11434 is free.`,
-            'Click Rescan Local Models in AI Router or switch AI engines.',
+            'Click Rescan Local Models in Settings > AI Providers or switch AI engines.',
           ],
         });
       }

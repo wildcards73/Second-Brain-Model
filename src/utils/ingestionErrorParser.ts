@@ -53,7 +53,7 @@ function classifyTitleAndSteps(
       title: 'Permission Denied',
       defaultSteps: [
         'Grant folder or file read permissions when prompted by your browser or OS.',
-        'If using a protected AI endpoint, verify your credentials in AI Router or .env.',
+        'If using a protected AI endpoint, verify your credentials in Settings > AI Providers or .env.',
       ],
     };
   }
@@ -65,7 +65,7 @@ function classifyTitleAndSteps(
     return {
       title: 'Model Not Found',
       defaultSteps: [
-        'Pull or load the selected model in your local AI runtime (e.g., `ollama pull <model>`), or choose a detected active model in AI Router.',
+        'Pull or load the selected model in your local AI runtime (e.g., `ollama pull <model>`), or choose a detected active model in Settings > AI Providers.',
       ],
     };
   }
@@ -108,7 +108,7 @@ function classifyTitleAndSteps(
       title: 'LLM Connection Refused',
       defaultSteps: [
         'Start your local AI service (Ollama `ollama serve`, LM Studio, Jan, or llama-server).',
-        'Verify the endpoint port in AI Router and click Rescan Local Models.',
+        'Verify the endpoint port in Settings > AI Providers and click Rescan Local Models.',
       ],
     };
   }
@@ -147,7 +147,7 @@ function classifyTitleAndSteps(
       title: 'Invalid Model Response',
       defaultSteps: [
         'Ensure the chosen model supports chat/JSON formatting (not an embedding-only model).',
-        'Try analyzing a smaller batch or switching to another model in AI Router.',
+        'Try analyzing a smaller batch or switching to another model in Settings > AI Providers.',
       ],
     };
   }
@@ -161,7 +161,7 @@ function classifyTitleAndSteps(
       title: 'Local LLM Unavailable',
       defaultSteps: [
         'Check that your selected local AI server is running and reachable from this machine.',
-        'Click Rescan Local Models in AI Router to verify active runtimes.',
+        'Click Rescan Local Models in Settings > AI Providers to verify active runtimes.',
       ],
     };
   }

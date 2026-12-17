@@ -37,7 +37,9 @@ interface BrowseDirectoriesPayload {
 }
 
 interface VaultSearchViewProps {
+  mode?: 'search' | 'settings';
   initialOpenPath?: string | null;
+  onOpenStorageSettings?: () => void;
   onVaultChanged?: () => void;
 }
 
@@ -56,9 +58,12 @@ function renderHighlightedSnippet(snippet: string): React.ReactNode {
 }
 
 export const VaultSearchView: React.FC<VaultSearchViewProps> = ({
+  mode = 'search',
   initialOpenPath,
+  onOpenStorageSettings,
   onVaultChanged,
 }) => {
+  const settingsOnly = mode === 'settings';
   const [status, setStatus] = useState<VaultStatusInfo | null>(null);
   const [docs, setDocs] = useState<VaultDocSummary[]>([]);
   const [rules, setRules] = useState<FilingRuleItem[]>([]);
@@ -141,14 +146,14 @@ export const VaultSearchView: React.FC<VaultSearchViewProps> = ({
 
   useEffect(() => {
     void fetchVaultStatus();
-    void runSearch('');
-  }, [fetchVaultStatus, runSearch]);
+    if (!settingsOnly) void runSearch('');
+  }, [fetchVaultStatus, runSearch, settingsOnly]);
 
   useEffect(() => {
-    if (initialOpenPath) {
+    if (!settingsOnly && initialOpenPath) {
       void openNote(initialOpenPath);
     }
-  }, [initialOpenPath, openNote]);
+  }, [initialOpenPath, openNote, settingsOnly]);
 
   const openVaultAtPath = useCallback(
     async (targetPath: string, mode: 'open' | 'create') => {
@@ -175,7 +180,7 @@ export const VaultSearchView: React.FC<VaultSearchViewProps> = ({
             : `Opened existing vault without modifying layout: ${data.status.vaultPath}`
         );
         await fetchVaultStatus();
-        await runSearch(query);
+        if (!settingsOnly) await runSearch(query);
         onVaultChanged?.();
       } catch (err) {
         setErrorMsg(err instanceof Error ? err.message : 'Unable to open vault.');
@@ -183,7 +188,7 @@ export const VaultSearchView: React.FC<VaultSearchViewProps> = ({
         setBusy(false);
       }
     },
-    [fetchVaultStatus, runSearch, query, onVaultChanged]
+    [fetchVaultStatus, runSearch, query, onVaultChanged, settingsOnly]
   );
 
   const loadBrowserDir = useCallback(async (dir?: string) => {
@@ -285,7 +290,7 @@ export const VaultSearchView: React.FC<VaultSearchViewProps> = ({
       await apiFetch('/api/vault/sample', { method: 'POST' });
       setNotice('Loaded fictional sample vault (no real user data touched).');
       await fetchVaultStatus();
-      await runSearch('');
+      if (!settingsOnly) await runSearch('');
       onVaultChanged?.();
     } finally {
       setBusy(false);
@@ -305,7 +310,7 @@ export const VaultSearchView: React.FC<VaultSearchViewProps> = ({
           : `Rebuilt SQLite FTS5 index from scratch (${s.indexed} files).`
       );
       await fetchVaultStatus();
-      await runSearch(query);
+      if (!settingsOnly) await runSearch(query);
       onVaultChanged?.();
     } finally {
       setBusy(false);
@@ -349,7 +354,7 @@ export const VaultSearchView: React.FC<VaultSearchViewProps> = ({
       }
       await openNote(data.saved.conflictCreated ? data.saved.conflictPath : selectedDoc.relativePath);
       await fetchVaultStatus();
-      await runSearch(query);
+      if (!settingsOnly) await runSearch(query);
       onVaultChanged?.();
     } finally {
       setBusy(false);
@@ -388,7 +393,7 @@ export const VaultSearchView: React.FC<VaultSearchViewProps> = ({
   };
 
   return (
-    <div className="h-full overflow-y-auto p-4 space-y-4 bg-[#040c1a]/60">
+    <div className={settingsOnly ? "space-y-4" : "h-full overflow-y-auto p-4 space-y-4 bg-[#040c1a]/60"}>
       {/* Vault Path & Status Bar */}
       <div className="p-3.5 rounded-lg border border-cyan-500/25 bg-[#051022]/95 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -396,9 +401,9 @@ export const VaultSearchView: React.FC<VaultSearchViewProps> = ({
             <div className="flex items-center gap-2">
               <Database className="w-4 h-4 text-cyan-300" />
               <h3 className="text-sm font-semibold text-white">
-                Local Markdown Vault &amp; SQLite FTS5 Index
+                {settingsOnly ? 'Vault location & index' : 'Vault search'}
               </h3>
-              {status?.isSampleVault ? (
+              {status && (status.isSampleVault ? (
                 <span className="px-2 py-0.5 rounded text-[10px] font-mono bg-amber-500/15 border border-amber-400/40 text-amber-200">
                   SAMPLE VAULT
                 </span>
@@ -406,7 +411,7 @@ export const VaultSearchView: React.FC<VaultSearchViewProps> = ({
                 <span className="px-2 py-0.5 rounded text-[10px] font-mono bg-emerald-500/15 border border-emerald-400/40 text-emerald-200">
                   LOCAL PC VAULT
                 </span>
-              )}
+              ))}
             </div>
             <p className="text-[11px] text-slate-400 mt-0.5 font-mono">
               {status ? `${status.docCount} files (${status.searchableCount} searchable · ${status.nonSearchableCount} non-text preserved)` : 'Loading vault...'}
@@ -422,7 +427,7 @@ export const VaultSearchView: React.FC<VaultSearchViewProps> = ({
               <RefreshCw className="w-3.5 h-3.5" />
               <span>Refresh Index</span>
             </button>
-            <button
+            {settingsOnly ? <button
               type="button"
               disabled={busy}
               onClick={() => void handleRefreshOrRebuild('rebuild')}
@@ -430,10 +435,12 @@ export const VaultSearchView: React.FC<VaultSearchViewProps> = ({
             >
               <RotateCcw className="w-3.5 h-3.5" />
               <span>Rebuild FTS5</span>
-            </button>
+            </button> : <button type="button" onClick={onOpenStorageSettings}
+              className="px-2.5 py-1.5 rounded border border-cyan-500/35 bg-[#061428] text-xs text-cyan-200 hover:border-cyan-300 cursor-pointer">Vault &amp; Storage settings</button>}
           </div>
         </div>
 
+        {settingsOnly ? <>
         <div className="flex flex-wrap items-center gap-2">
           <form
             onSubmit={(e) => {
@@ -510,6 +517,7 @@ export const VaultSearchView: React.FC<VaultSearchViewProps> = ({
           />
           <span>Allow automatic folder creation during filing (off uses existing folders only)</span>
         </label>
+        </> : status && <p className="text-xs text-slate-400 break-all">{status.vaultPath}</p>}
       </div>
 
       {notice && (
@@ -526,7 +534,7 @@ export const VaultSearchView: React.FC<VaultSearchViewProps> = ({
       )}
 
       {/* Search + Note Editor Split */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+      {!settingsOnly && <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
         {/* Search Results Column */}
         <div className="lg:col-span-5 space-y-2.5">
           <form
@@ -682,10 +690,10 @@ export const VaultSearchView: React.FC<VaultSearchViewProps> = ({
             </div>
           )}
         </div>
-      </div>
+      </div>}
 
       {/* Visible & Editable Automatic Filing Rules */}
-      <div className="p-3.5 rounded-lg border border-cyan-500/25 bg-[#051022]/95 space-y-3">
+      {settingsOnly && <div className="p-3.5 rounded-lg border border-cyan-500/25 bg-[#051022]/95 space-y-3">
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2">
             <Sparkles className="w-4 h-4 text-cyan-300" />
@@ -758,10 +766,10 @@ export const VaultSearchView: React.FC<VaultSearchViewProps> = ({
             </div>
           ))}
         </div>
-      </div>
+      </div>}
 
       {/* Fallback Interactive Folder Browser Modal (used when native Explorer is unavailable) */}
-      {browserMode && (
+      {settingsOnly && browserMode && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-sm">
           <div className="w-full max-w-xl hud-panel hud-panel-glow p-5 space-y-3.5">
             <div className="flex items-center justify-between border-b border-cyan-500/20 pb-2.5">

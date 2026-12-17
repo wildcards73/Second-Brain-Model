@@ -11,12 +11,12 @@
    .\launch-windows.bat
    ```
    If dependencies are missing, run `npm install` first. The launcher uses tsx to load the TypeScript backend on supported Node versions.
-5. Open Second Brain at http://127.0.0.1:3000 and refresh the page. Go to Hermes Agent Center.
+5. Open Second Brain at http://127.0.0.1:3000 and refresh the page. Go to Agents → Task Center.
 
 Existing settings, notes, tokens and run history are retained. The database creates the receipt table automatically. No MCP token rotation is required. Restart/reconnect Hermes if it has cached the six old tool schemas; `create_note`, `update_note`, and `get_note` now accept `researchTaskId`.
 
 ## 1. Reduce Hermes' tool inventory
-The Agent Center displays the inventory returned by Hermes' authenticated GET /v1/toolsets, not a model-generated guess. General tasks can still use the full current gateway. Research and Knowledge-only scopes require a fresh session and refuse to start if that inventory is unavailable or contains any tools outside the selected scope. Research permits web_search and web extraction/fetch tools plus the six Second Brain MCP tools; Knowledge permits only those six MCP tools. Required research storage additionally needs both create and update tools.
+The Task Center displays the inventory returned by Hermes' authenticated GET /v1/toolsets, not a model-generated guess. General tasks can still use the full current gateway. Research and Knowledge-only scopes require a fresh session and refuse to start if that inventory is unavailable or contains any tools outside the selected scope. Research permits web_search and web extraction/fetch tools plus the six Second Brain MCP tools; Knowledge permits only those six MCP tools. Required research storage additionally needs both create and update tools.
 
 The current Hermes Runs API does not expose a documented per-run toolset override. Second Brain does **not** silently modify your Hermes config or send an invented parameter. For strict research, merge this into the active Hermes profile's config.yaml (preserve your existing platform settings and all MCP registrations):
 
@@ -34,7 +34,7 @@ platform_toolsets:
 
 Back up the existing config first; do not duplicate the platform_toolsets key. Restart the Hermes gateway using your existing method. Refresh inventory in Second Brain. For a research task with web_search, web_extract and the six MCP tools, the expected count is 8 (actual tools depend on the Hermes version). If Hermes returns additional tools or does not report the needed tools, strict admission blocks the run before submission. Restore your original api_server toolset settings when you want all integrations available again. This configuration affects the entire active Hermes API profile, including API Direct Chat; it does not remove MCP servers or edit their credentials.
 
-This is a **preflight inventory check**, not a sandbox, not a network domain allowlist, and not an enforcement mechanism for toolset changes after admission. Profile routing is now available through the Agent Center profile registry; see the profile management guide. If you choose General/unrestricted, all gateway tools may be exposed. Tool scope reduction can reduce prompt size but does not guarantee token usage, because saved context and model behavior also contribute.
+This is a **preflight inventory check**, not a sandbox, not a network domain allowlist, and not an enforcement mechanism for toolset changes after admission. Profile routing is now available through the Agents → Connections profile registry; see the profile management guide. If you choose General/unrestricted, all gateway tools may be exposed. Tool scope reduction can reduce prompt size but does not guarantee token usage, because saved context and model behavior also contribute.
 
 Hermes documentation:
 - https://hermesagent.com/docs/user-guide/features/api-server
@@ -57,7 +57,7 @@ The checkbox can be disabled if you intentionally want output-only research. Oth
 ## Verification checklist
 
 ### A. Confirm the connection
-Use Hermes Agent Center > MCP panel. Confirm enabled, read-only off, token configured, and the six tools available. If necessary, restart/reconnect Hermes to reload tool schemas.
+Use Settings → MCP → Second Brain MCP panel. Confirm enabled, read-only off, token configured, and the six tools available. If necessary, restart/reconnect Hermes to reload tool schemas.
 
 ### B. Confirm strict scope
 Choose Research task; tool scope defaults to Research. With the original broad inventory, queue a task and press Start. Expect a scope blocked message if unrelated tools are enabled, with no run submitted. After configuring the narrower API toolset and restarting Hermes, refresh inventory and start the same queued task. It must have no unrelated tools.

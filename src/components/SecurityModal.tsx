@@ -13,7 +13,6 @@ import {
   ShieldCheck,
   Smartphone,
   Unlock,
-  X,
 } from 'lucide-react';
 import type {
   BrainNode,
@@ -29,9 +28,7 @@ import {
   setMemoryAuthToken,
 } from '../utils/securityClient';
 
-interface SecurityModalProps {
-  isOpen: boolean;
-  onClose: () => void;
+interface SecuritySettingsProps {
   status: SecurityStatusInfo | null;
   domains: LifeDomain[];
   nodes: BrainNode[];
@@ -48,9 +45,7 @@ const TIMEOUT_OPTIONS = [
   { label: '60 minutes', value: 60 },
 ];
 
-export const SecurityModal: React.FC<SecurityModalProps> = ({
-  isOpen,
-  onClose,
+export const SecuritySettings: React.FC<SecuritySettingsProps> = ({
   status,
   domains,
   nodes,
@@ -90,13 +85,12 @@ export const SecurityModal: React.FC<SecurityModalProps> = ({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   useEffect(() => {
-    if (!isOpen) return;
     setNotice(null);
     setErrorMsg(null);
     if (status?.policy) {
       setPolicyDraft(status.policy);
     }
-  }, [isOpen, status?.policy]);
+  }, [status?.policy]);
 
   const loadAuditEvents = useCallback(async () => {
     setLoadingAudit(true);
@@ -113,12 +107,11 @@ export const SecurityModal: React.FC<SecurityModalProps> = ({
   }, []);
 
   useEffect(() => {
-    if (isOpen && activeTab === 'mfa-audit') {
+    if (activeTab === 'mfa-audit') {
       void loadAuditEvents();
     }
-  }, [isOpen, activeTab, loadAuditEvents]);
+  }, [activeTab, loadAuditEvents]);
 
-  if (!isOpen) return null;
 
   const handleSetupPassword = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -303,8 +296,7 @@ export const SecurityModal: React.FC<SecurityModalProps> = ({
   const lockedDomainsCount = domains.filter((d) => d.privateLocalOnly).length;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-sm">
-      <div className="w-full max-w-2xl rounded-xl border border-cyan-400/45 bg-[#040d1d] shadow-[0_24px_64px_rgba(0,0,0,0.9)] max-h-[90vh] flex flex-col overflow-hidden">
+    <div className="rounded-xl border border-cyan-500/25 bg-[#040d1d]">
         {/* Header */}
         <div className="flex items-center justify-between px-5 py-3.5 border-b border-cyan-500/25 bg-[#051022]">
           <div className="flex items-center gap-2.5">
@@ -321,18 +313,10 @@ export const SecurityModal: React.FC<SecurityModalProps> = ({
               </p>
             </div>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Close security modal"
-            className="p-1.5 rounded-md text-slate-400 hover:text-white hover:bg-cyan-500/10 cursor-pointer"
-          >
-            <X className="w-4 h-4" />
-          </button>
         </div>
 
         {/* Navigation Tabs */}
-        <div className="px-5 pt-3 border-b border-cyan-500/20 bg-[#040c1a] flex items-center gap-2">
+        <div className="px-5 pt-3 border-b border-cyan-500/20 bg-[#040c1a] flex flex-wrap items-center gap-2">
           <button
             type="button"
             onClick={() => setActiveTab('master')}
@@ -369,7 +353,7 @@ export const SecurityModal: React.FC<SecurityModalProps> = ({
         </div>
 
         {/* Body */}
-        <div className="p-5 overflow-y-auto space-y-4">
+        <div className="p-4 space-y-4">
           {notice && (
             <div className="rounded-lg border border-emerald-400/40 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-200 flex items-center gap-2">
               <CheckCircle2 className="w-4 h-4 shrink-0" />
@@ -833,7 +817,6 @@ export const SecurityModal: React.FC<SecurityModalProps> = ({
             </div>
           )}
         </div>
-      </div>
     </div>
   );
 };

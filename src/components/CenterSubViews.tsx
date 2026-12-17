@@ -29,7 +29,6 @@ import {
 import {
   ActiveObjective,
   ActivityEvent,
-  AiProvider,
   BackendProviderId,
   BrainAgent,
   BrainInsight,
@@ -38,42 +37,36 @@ import {
   CenterTab,
   ContextSource,
   LifeDomain,
-  LocalDiscoverySummary,
-  ProviderStatusItem,
   UserProfile,
+  SettingsSection,
 } from '../types/brain';
 import type { SelectedBackendTarget } from '../utils/aiProviderSync';
-import { AiRouterView } from './AiRouterView';
 import { AskChatView } from './AskChatView';
 import { VaultSearchView } from './VaultSearchView';
 import { SourcesResearchView } from './SourcesResearchView';
-import { PluginsBackupView } from './PluginsBackupView';
+import { AgentsWorkspace } from './HermesAgentCenter';
 
 interface CenterSubViewsProps {
-  activeTab: Exclude<CenterTab, 'knowledge-map'>;
+  activeTab: Exclude<CenterTab, 'knowledge-map' | 'settings'>;
   activities: ActivityEvent[];
   projects: BrainProject[];
   objectives: ActiveObjective[];
   agents: BrainAgent[];
-  providers: AiProvider[];
-  activeProviderId: string;
   activeBackendTarget: SelectedBackendTarget;
-  backendStatuses?: ProviderStatusItem[];
-  localDiscovery?: LocalDiscoverySummary | null;
   domains: LifeDomain[];
   nodes: BrainNode[];
   profile: UserProfile;
   openVaultPath?: string | null;
   onVaultChanged?: () => void;
+  onOpenSettings: (section: SettingsSection) => void;
   onOpenVaultNote?: (relativePath: string) => void;
   onSelectBackendEngine?: (
     providerId: BackendProviderId,
     modelId: string,
     customBaseUrl?: string
   ) => void;
-  onRefreshBackendProviders?: () => void;
-  onRescanLocalModels?: () => Promise<void> | void;
   onOpenLiveTroubleshoot?: () => void;
+  onOpenPreviewChanges?: () => void;
   onSelectNode: (nodeId: string) => void;
   onToggleObjective: (id: string) => void;
   onAddObjective: (title: string) => void;
@@ -88,14 +81,6 @@ interface CenterSubViewsProps {
     updates: { name: string; role: string; personality: string; accentColor: string }
   ) => void;
   onDeleteAgent: (id: string) => void;
-  onSelectProvider: (providerId: string) => void;
-  onAddProvider: (provider: Omit<AiProvider, 'id' | 'isBuiltIn'>) => void;
-  onRemoveProvider: (providerId: string) => void;
-  onRunProviderQuery: (
-    prompt: string,
-    provider: AiProvider,
-    domainScopeId?: string
-  ) => void;
   contextSources: ContextSource[];
   insights: BrainInsight[];
   connectedFoldersCount: number;
@@ -112,21 +97,17 @@ export const CenterSubViews: React.FC<CenterSubViewsProps> = ({
   projects,
   objectives,
   agents,
-  providers,
-  activeProviderId,
   activeBackendTarget,
-  backendStatuses = [],
-  localDiscovery = null,
   domains,
   nodes,
   profile,
   openVaultPath,
   onVaultChanged,
+  onOpenSettings,
   onOpenVaultNote,
   onSelectBackendEngine,
-  onRefreshBackendProviders,
-  onRescanLocalModels,
   onOpenLiveTroubleshoot,
+  onOpenPreviewChanges,
   onSelectNode,
   onToggleObjective,
   onAddObjective,
@@ -138,10 +119,6 @@ export const CenterSubViews: React.FC<CenterSubViewsProps> = ({
   onAddAgent,
   onUpdateAgent,
   onDeleteAgent,
-  onSelectProvider,
-  onAddProvider,
-  onRemoveProvider,
-  onRunProviderQuery,
   contextSources,
   insights,
   connectedFoldersCount,
@@ -184,6 +161,7 @@ export const CenterSubViews: React.FC<CenterSubViewsProps> = ({
         onVaultChanged={onVaultChanged}
         onOpenVaultNote={onOpenVaultNote}
         onOpenLiveTroubleshoot={onOpenLiveTroubleshoot}
+        onOpenPreviewChanges={onOpenPreviewChanges}
       />
     );
   }
@@ -193,6 +171,7 @@ export const CenterSubViews: React.FC<CenterSubViewsProps> = ({
       <VaultSearchView
         initialOpenPath={openVaultPath}
         onVaultChanged={onVaultChanged}
+        onOpenStorageSettings={() => onOpenSettings('storage')}
       />
     );
   }
@@ -205,10 +184,6 @@ export const CenterSubViews: React.FC<CenterSubViewsProps> = ({
         onOpenVaultNote={onOpenVaultNote}
       />
     );
-  }
-
-  if (activeTab === 'plugins-backup') {
-    return <PluginsBackupView onVaultChanged={onVaultChanged} />;
   }
 
   if (activeTab === 'timeline') {
@@ -643,12 +618,13 @@ export const CenterSubViews: React.FC<CenterSubViewsProps> = ({
     };
 
     return (
-      <div className="h-full overflow-y-auto p-5 space-y-4">
+      <AgentsWorkspace onOpenSettings={onOpenSettings}>
+      <div className="space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-cyan-500/20 pb-3">
           <div>
-            <h3 className="text-base font-semibold text-white">AI Agent Command Deck</h3>
+            <h3 className="text-base font-semibold text-white">Native agents</h3>
             <p className="text-xs text-slate-400 mt-0.5 tabular-nums">
-              Add, remove, or tune agent personalities · {agents.length} active agent(s)
+              {agents.length} configured · Prompt-based agents use your selected AI provider, without requiring Hermes.
             </p>
           </div>
           <button
@@ -657,10 +633,14 @@ export const CenterSubViews: React.FC<CenterSubViewsProps> = ({
             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-cyan-400/45 bg-cyan-500/15 hover:bg-cyan-500/25 text-xs font-semibold text-cyan-100 cursor-pointer whitespace-nowrap shrink-0"
           >
             <Plus className="w-3.5 h-3.5" />
-            <span>New Agent</span>
+            <span>New Native Agent</span>
           </button>
         </div>
 
+        <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-300">
+          <span>Selected provider: <strong className="text-cyan-100">{activeBackendTarget.displayName}</strong>{activeBackendTarget.providerId === 'hermes' ? ' · Select a non-Hermes provider to run native prompts.' : ''}</span>
+          <button type="button" onClick={() => onOpenSettings('providers')} className="text-cyan-200 underline underline-offset-2">AI Providers</button>
+        </div>
         {showNewAgent && (
           <form
             onSubmit={(e) => {
@@ -911,7 +891,7 @@ export const CenterSubViews: React.FC<CenterSubViewsProps> = ({
         ) : (
           <div className="rounded-lg border border-cyan-500/20 bg-[#051022]/60 px-4 py-6 text-center space-y-2.5">
             <p className="text-xs text-slate-400">
-              No agents configured. Create a custom agent with your preferred role and personality.
+              No native agents configured. Create an agent with your preferred role and personality.
             </p>
             <button
               type="button"
@@ -919,11 +899,12 @@ export const CenterSubViews: React.FC<CenterSubViewsProps> = ({
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-cyan-400/45 bg-cyan-500/15 hover:bg-cyan-500/25 text-xs font-semibold text-cyan-100 cursor-pointer whitespace-nowrap"
             >
               <Plus className="w-3.5 h-3.5" />
-              <span>Create First Agent</span>
+              <span>Create First Native Agent</span>
             </button>
           </div>
         )}
       </div>
+      </AgentsWorkspace>
     );
   }
 
@@ -1087,29 +1068,6 @@ export const CenterSubViews: React.FC<CenterSubViewsProps> = ({
           </div>
         )}
       </div>
-    );
-  }
-
-  if (activeTab === 'ai-router') {
-    return (
-      <AiRouterView
-        providers={providers}
-        activeProviderId={activeProviderId}
-        activeBackendTarget={activeBackendTarget}
-        backendStatuses={backendStatuses}
-        localDiscovery={localDiscovery}
-        nodes={nodes}
-        domains={domains}
-        objectives={objectives}
-        profile={profile}
-        onSelectProvider={onSelectProvider}
-        onSelectBackendEngine={onSelectBackendEngine}
-        onAddProvider={onAddProvider}
-        onRemoveProvider={onRemoveProvider}
-        onRunProviderQuery={onRunProviderQuery}
-        onRefreshBackendProviders={onRefreshBackendProviders}
-        onRescanLocalModels={onRescanLocalModels}
-      />
     );
   }
 

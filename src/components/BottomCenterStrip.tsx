@@ -18,12 +18,15 @@ import {
   Wrench,
   ScanSearch,
   Tags,
+  X,
 } from 'lucide-react';
 import type { QuickNoteSaveResult, VaultDocSummary, VaultStatusInfo } from '../types/brain';
 import { apiFetch } from '../utils/securityClient';
-import type { LiveChatWidgetMode } from './LiveAiChatWidget';
+import type { AskChatMode } from './LiveAiChatWidget';
 
 interface BottomCenterStripProps {
+  open: boolean;
+  onClose: () => void;
   onQuickAction: (
     action:
       | 'new-note'
@@ -38,24 +41,24 @@ interface BottomCenterStripProps {
   ) => void;
   vaultStatus: VaultStatusInfo | null;
   recentVaultDocs: VaultDocSummary[];
-  activeProviderLabel: string;
   onOpenVaultNote: (relativePath: string) => void;
   onOpenImportSource: () => void;
   onOpenAskMyNotes: () => void;
-  onOpenLiveChat?: (mode: LiveChatWidgetMode) => void;
+  onOpenChatMode?: (mode: AskChatMode) => void;
   onVaultChanged: () => void;
   quickNoteFocusTrigger: number;
 }
 
 export const BottomCenterStrip: React.FC<BottomCenterStripProps> = ({
+  open,
+  onClose,
   onQuickAction,
   vaultStatus,
   recentVaultDocs,
-  activeProviderLabel,
   onOpenVaultNote,
   onOpenImportSource,
   onOpenAskMyNotes,
-  onOpenLiveChat,
+  onOpenChatMode,
   onVaultChanged,
   quickNoteFocusTrigger,
 }) => {
@@ -69,15 +72,21 @@ export const BottomCenterStrip: React.FC<BottomCenterStripProps> = ({
   const [alwaysRuleChecked, setAlwaysRuleChecked] = useState(false);
   const [rulePatternInput, setRulePatternInput] = useState('');
 
+  const dialogRef = useRef<HTMLDialogElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const pendingTokenRef = useRef<string | null>(null);
   const inFlightRef = useRef(false);
 
   useEffect(() => {
-    if (quickNoteFocusTrigger > 0) {
+    const dialog = dialogRef.current;
+    if (!dialog) return;
+    if (open) {
+      if (!dialog.open) dialog.showModal();
       inputRef.current?.focus();
+    } else if (dialog.open) {
+      dialog.close();
     }
-  }, [quickNoteFocusTrigger]);
+  }, [open, quickNoteFocusTrigger]);
 
   const handleSaveQuickNote = async () => {
     const trimmed = noteDraft.trim();
@@ -201,8 +210,20 @@ export const BottomCenterStrip: React.FC<BottomCenterStripProps> = ({
   ];
 
   return (
-    <div className="grid grid-cols-1 gap-3">
-      {/* HOME QUICK NOTE & 3 PRIMARY ACTIONS */}
+    <dialog
+      ref={dialogRef}
+      aria-labelledby="workspace-actions-title"
+      onCancel={(event) => { event.preventDefault(); onClose(); }}
+      className="m-auto w-[94vw] max-w-5xl max-h-[90vh] overflow-y-auto rounded-xl border border-cyan-500/35 bg-[#030812] p-3 text-slate-100 shadow-2xl backdrop:bg-black/70"
+    >
+      <div className="flex items-center justify-between gap-2 px-1 pb-3">
+        <h2 id="workspace-actions-title" className="text-sm font-semibold text-white">Workspace actions</h2>
+        <button type="button" onClick={onClose} aria-label="Close workspace actions" className="p-1.5 rounded-lg border border-cyan-500/30 text-cyan-200 hover:text-white hover:border-cyan-400 cursor-pointer">
+          <X className="w-4 h-4" />
+        </button>
+      </div>
+      <div className="grid grid-cols-1 gap-3">
+      {/* Quick Note editor (on demand) */}
       <section className="hud-panel p-3.5 flex flex-col gap-2.5">
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-cyan-500/20 pb-2">
           <div className="flex items-center gap-2">
@@ -260,12 +281,12 @@ export const BottomCenterStrip: React.FC<BottomCenterStripProps> = ({
               <Tags className="w-3 h-3 text-emerald-300" />
               <span>Auto-Tag</span>
             </button>
-            {onOpenLiveChat && (
+            {onOpenChatMode && (
               <>
                 <button
                   type="button"
-                  onClick={() => onOpenLiveChat('preview-changes')}
-                  title="Open Preview Changes mode to stage and approve AI edits to local source files"
+                  onClick={() => onOpenChatMode('preview-changes')}
+                  title="Open Preview Changes in Ask & Chat"
                   className="flex items-center gap-1 px-2.5 py-1 rounded border border-amber-400/40 bg-amber-500/10 hover:border-amber-300 text-[11px] text-amber-200 cursor-pointer whitespace-nowrap"
                 >
                   <GitCompare className="w-3 h-3" />
@@ -273,8 +294,8 @@ export const BottomCenterStrip: React.FC<BottomCenterStripProps> = ({
                 </button>
                 <button
                   type="button"
-                  onClick={() => onOpenLiveChat('troubleshoot')}
-                  title="Open Live AI Chat & Approval-Gated Program Troubleshooter (Ctrl+/)"
+                  onClick={() => onOpenChatMode('troubleshoot')}
+                  title="Open approval-gated troubleshooting in Ask & Chat"
                   className="flex items-center gap-1 px-2.5 py-1 rounded border border-cyan-500/35 bg-[#061326] hover:border-cyan-300 text-[11px] text-cyan-200 cursor-pointer whitespace-nowrap"
                 >
                   <Wrench className="w-3 h-3" />
@@ -282,14 +303,6 @@ export const BottomCenterStrip: React.FC<BottomCenterStripProps> = ({
                 </button>
               </>
             )}
-            <button
-              type="button"
-              onClick={() => onOpenLiveChat?.('chat')}
-              title="Open Live AI Chat with active provider"
-              className="text-[10px] font-mono text-slate-300 hover:text-cyan-200 pl-1 cursor-pointer"
-            >
-              AI: {activeProviderLabel}
-            </button>
           </div>
         </div>
 
@@ -475,6 +488,7 @@ export const BottomCenterStrip: React.FC<BottomCenterStripProps> = ({
           ))}
         </div>
       </section>
-    </div>
+      </div>
+    </dialog>
   );
 };

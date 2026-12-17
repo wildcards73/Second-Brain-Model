@@ -133,7 +133,7 @@ export function resolveRouterProviderToBackend(
       modelId: provider.modelLabel,
       displayName: provider.name,
       canExecuteViaBackend: false,
-      reasonIfUnsupported: `${provider.name} is a web-only assistant without an automated local API adapter. Use "Copy Grounded Prompt" + "Open ${provider.name}" in AI Router, or switch to Ollama, Gemini, ChatGPT (OpenAI), Claude (Anthropic), or a Custom OpenAI-compatible endpoint.`,
+      reasonIfUnsupported: `${provider.name} is a web-only assistant without an automated local API adapter. Use "Copy Grounded Prompt" + "Open ${provider.name}" in Settings > AI Providers, or switch to Ollama, Gemini, ChatGPT (OpenAI), Claude (Anthropic), or a Custom OpenAI-compatible endpoint.`,
     };
   }
 
