@@ -74,6 +74,7 @@ interface CenterSubViewsProps {
   onRefreshBackendProviders?: () => void;
   onRescanLocalModels?: () => Promise<void> | void;
   onOpenLiveTroubleshoot?: () => void;
+  onOpenPreviewChanges?: () => void;
   onSelectNode: (nodeId: string) => void;
   onToggleObjective: (id: string) => void;
   onAddObjective: (title: string) => void;
@@ -127,6 +128,7 @@ export const CenterSubViews: React.FC<CenterSubViewsProps> = ({
   onRefreshBackendProviders,
   onRescanLocalModels,
   onOpenLiveTroubleshoot,
+  onOpenPreviewChanges,
   onSelectNode,
   onToggleObjective,
   onAddObjective,
@@ -184,6 +186,7 @@ export const CenterSubViews: React.FC<CenterSubViewsProps> = ({
         onVaultChanged={onVaultChanged}
         onOpenVaultNote={onOpenVaultNote}
         onOpenLiveTroubleshoot={onOpenLiveTroubleshoot}
+        onOpenPreviewChanges={onOpenPreviewChanges}
       />
     );
   }
