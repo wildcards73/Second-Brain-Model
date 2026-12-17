@@ -28,6 +28,7 @@ import {
   BrainScanConnectionMove,
   BrainState,
   CenterTab,
+  SettingsSection,
   ConnectedFolder,
   GeminiQueryResult,
   LifeDomain,
@@ -42,7 +43,12 @@ import {
   WorkspaceMode,
 } from './types/brain';
 import { SecurityLockScreen } from './components/SecurityLockScreen';
-import { SecurityModal } from './components/SecurityModal';
+import { SecuritySettings } from './components/SecurityModal';
+import { SettingsWorkspace, PreferencesPanel } from './components/SettingsWorkspace';
+import { AiRouterView } from './components/AiRouterView';
+import { VaultSearchView } from './components/VaultSearchView';
+import { PluginsBackupView } from './components/PluginsBackupView';
+import { SecondBrainMcpPanel } from './components/SecondBrainMcpPanel';
 import {
   apiFetch,
   clearAllBrowserSecrets,
@@ -171,6 +177,8 @@ export default function App() {
   const latestDomainsRef = useRef<LifeDomain[]>(brain.domains);
   latestDomainsRef.current = brain.domains;
   const [centerTab, setCenterTab] = useState<CenterTab>('knowledge-map');
+  const [settingsSection, setSettingsSection] = useState<SettingsSection>('providers');
+  const [vaultSettingsRevision, setVaultSettingsRevision] = useState(0);
   const [mapViewMode, setMapViewMode] = useState<MapViewMode>('graph');
   const [isCenterExpanded, setIsCenterExpanded] = useState(false);
   const [focusMode, setFocusMode] = useState(true);
@@ -199,7 +207,6 @@ export default function App() {
   const [securityReady, setSecurityReady] = useState(false);
   const [securityStatus, setSecurityStatus] = useState<SecurityStatusInfo | null>(null);
   const [lockReason, setLockReason] = useState<'manual' | 'idle-timeout' | 'startup' | null>(null);
-  const [securityModalOpen, setSecurityModalOpen] = useState(false);
   const securityConfiguredRef = useRef(false);
   securityConfiguredRef.current = Boolean(securityStatus?.configured);
 
@@ -282,7 +289,6 @@ export default function App() {
       setBrain(createBlankBrainState());
       setSelectedNodeId(null);
       setActiveModal(null);
-      setSecurityModalOpen(false);
       setQuickActionsOpen(false);
       setAskChatMode('chat');
       setLockReason('idle-timeout');
@@ -336,7 +342,6 @@ export default function App() {
             setBrain(createBlankBrainState());
             setSelectedNodeId(null);
             setActiveModal(null);
-            setSecurityModalOpen(false);
             setQuickActionsOpen(false);
             setAskChatMode('chat');
             setLockReason('idle-timeout');
@@ -496,7 +501,7 @@ export default function App() {
       if (!securityReady || !workspaceRestored || isVaultLocked || isSwitchingWorkspace) return;
       if ((e.ctrlKey && e.shiftKey && e.key.toLowerCase() === 'n') || (e.altKey && e.key.toLowerCase() === 'n')) {
         e.preventDefault();
-        if (activeModal || securityModalOpen || selectedNodeId) return;
+        if (activeModal || selectedNodeId) return;
         setQuickActionsOpen(true);
         setQuickNoteFocusTrigger((c) => c + 1);
       } else if (e.ctrlKey && e.key === '/') {
@@ -508,7 +513,7 @@ export default function App() {
     };
     window.addEventListener('keydown', onGlobalKey);
     return () => window.removeEventListener('keydown', onGlobalKey);
-  }, [securityReady, workspaceRestored, isVaultLocked, isSwitchingWorkspace, activeModal, securityModalOpen, selectedNodeId]);
+  }, [securityReady, workspaceRestored, isVaultLocked, isSwitchingWorkspace, activeModal, selectedNodeId]);
 
   useEffect(() => {
     if (!workspaceRestored || isVaultLocked) return;
@@ -2251,7 +2256,7 @@ export default function App() {
         resolved.canExecuteViaBackend
           ? `${target.name} (${resolved.modelId})`
           : `${target.name} (Web Handoff)`,
-        'AI Router'
+        'AI Providers'
       );
     }
   };
@@ -2302,7 +2307,7 @@ export default function App() {
         activeCustomBaseUrl: resolved.customBaseUrl ?? prev.activeCustomBaseUrl,
       };
     });
-    appendActivity('Added AI Engine', `${created.name} (${created.vendor})`, 'AI Router');
+    appendActivity('Added AI Engine', `${created.name} (${created.vendor})`, 'AI Providers');
   };
 
   const handleRemoveProvider = (providerId: string) => {
@@ -2676,16 +2681,20 @@ export default function App() {
     { id: 'ask-chat', label: 'ASK & CHAT' },
     { id: 'vault-search', label: 'VAULT & SEARCH' },
     { id: 'sources-web', label: 'SOURCES & WEB' },
-    { id: 'plugins-backup', label: 'PLUGINS & BACKUP' },
     { id: 'timeline', label: 'TIMELINE' },
     { id: 'projects', label: 'PROJECTS' },
     { id: 'goals', label: 'GOALS' },
     { id: 'agents', label: 'AGENTS' },
     { id: 'context-engine', label: 'CONTEXT ENGINE' },
     { id: 'insights', label: 'INSIGHTS' },
-    { id: 'ai-router', label: 'AI ROUTER' },
+    { id: 'settings', label: 'SETTINGS' },
     { id: 'analytics', label: 'ANALYTICS' },
   ];
+
+  const openSettings = (section: SettingsSection) => {
+    setSettingsSection(section);
+    setCenterTab('settings');
+  };
 
   const handleOpenVaultNoteFromUi = (relativePath: string) => {
     setOpenVaultPath(relativePath);
@@ -2693,7 +2702,6 @@ export default function App() {
   };
 
   const handleLockNow = useCallback(async () => {
-    setSecurityModalOpen(false);
     setActiveModal(null);
     setQuickActionsOpen(false);
     setSelectedNodeId(null);
@@ -2796,10 +2804,10 @@ export default function App() {
         activeBackendTarget={activeBackendTarget}
         onSelectBackendEngine={handleSelectBackendEngine}
         onSelectProvider={handleSelectProvider}
-        onOpenAiRouter={() => setCenterTab('ai-router')}
+        onOpenAiProviders={() => openSettings('providers')}
         onRescanLocalModels={rescanLocalModels}
         securityStatus={securityStatus}
-        onOpenSecurity={() => setSecurityModalOpen(true)}
+        onOpenSecurity={() => openSettings('security')}
         onLockNow={() => void handleLockNow()}
       />
 
@@ -3058,6 +3066,57 @@ export default function App() {
                   onOpenVaultTab={() => setCenterTab('vault-search')}
                   onOpenSimulationTab={() => void handleSwitchWorkspaceMode('simulation')}
                 />
+              ) : centerTab === 'settings' ? (
+                <SettingsWorkspace section={settingsSection} onChange={setSettingsSection}>
+                  {settingsSection === 'providers' && <AiRouterView
+                    providers={aiProviders}
+                    activeProviderId={activeProviderId}
+                    activeBackendTarget={activeBackendTarget}
+                    backendStatuses={backendStatuses}
+                    localDiscovery={localDiscovery}
+                    nodes={brain.nodes}
+                    domains={brain.domains}
+                    objectives={brain.objectives}
+                    profile={brain.profile}
+                    onSelectProvider={handleSelectProvider}
+                    onSelectBackendEngine={handleSelectBackendEngine}
+                    onAddProvider={handleAddProvider}
+                    onRemoveProvider={handleRemoveProvider}
+                    onRunProviderQuery={(prompt, provider, domainScopeId) =>
+                      handleRunAIQuery(prompt, undefined, { provider, domainScopeId })
+                    }
+                    onRefreshBackendProviders={() => void loadBackendProviders()}
+                    onRescanLocalModels={rescanLocalModels}
+                  />}
+                  {settingsSection === 'mcp' && <SecondBrainMcpPanel onVaultChanged={() => void syncVaultToMap()} />}
+                  {settingsSection === 'security' && <SecuritySettings
+                    status={securityStatus}
+                    domains={brain.domains}
+                    nodes={brain.nodes}
+                    onStatusUpdated={handleSecurityStatusUpdated}
+                    onToggleDomainLocalOnlyPrivacy={handleToggleDomainLocalOnlyPrivacy}
+                    onLockNow={handleLockNow}
+                  />}
+                  {settingsSection === 'storage' && <>
+                    <VaultSearchView key={workspaceMode + ':' + vaultSettingsRevision} mode="settings"
+                      onVaultChanged={() => { setOpenVaultPath(null); void syncVaultToMap(); }} />
+                    <PluginsBackupView section="storage" onVaultChanged={() => {
+                      setOpenVaultPath(null);
+                      setVaultSettingsRevision(previous => previous + 1);
+                      void syncVaultToMap();
+                    }} />
+                  </>}
+                  {settingsSection === 'plugins' && <PluginsBackupView section="plugins" onVaultChanged={() => void syncVaultToMap()} />}
+                  {settingsSection === 'preferences' && <PreferencesPanel
+                    focusMode={focusMode}
+                    onToggleFocusMode={() => setFocusMode(value => !value)}
+                    motto={brain.profile.headerMotto}
+                    onUpdateMotto={headerMotto => setBrain(previous => ({
+                      ...previous, profile: { ...previous.profile, headerMotto },
+                    }))}
+                    onEditProfile={() => setActiveModal({ type: 'edit-profile' })}
+                  />}
+                </SettingsWorkspace>
               ) : (
                 <div className={centerTab === 'ask-chat' && askChatMode !== 'chat' ? 'hidden' : 'contents'}>
                 <CenterSubViews
@@ -3066,21 +3125,15 @@ export default function App() {
                   projects={brain.projects}
                   objectives={brain.objectives}
                   agents={brain.agents}
-                  providers={aiProviders}
-                  activeProviderId={activeProviderId}
                   activeBackendTarget={activeBackendTarget}
-                  backendStatuses={backendStatuses}
-                  localDiscovery={localDiscovery}
                   domains={brain.domains}
                   nodes={brain.nodes}
                   profile={brain.profile}
                   openVaultPath={openVaultPath}
                   onVaultChanged={() => void syncVaultToMap()}
-                  onOpenAiRouter={() => setCenterTab('ai-router')}
+                  onOpenSettings={openSettings}
                   onOpenVaultNote={handleOpenVaultNoteFromUi}
                   onSelectBackendEngine={handleSelectBackendEngine}
-                  onRefreshBackendProviders={() => void loadBackendProviders()}
-                  onRescanLocalModels={rescanLocalModels}
                   onOpenLiveTroubleshoot={() => setAskChatMode('troubleshoot')}
                   onOpenPreviewChanges={() => setAskChatMode('preview-changes')}
                   onSelectNode={(id) => {
@@ -3107,12 +3160,6 @@ export default function App() {
                   onAddAgent={handleAddAgent}
                   onUpdateAgent={handleUpdateAgent}
                   onDeleteAgent={handleDeleteAgent}
-                  onSelectProvider={handleSelectProvider}
-                  onAddProvider={handleAddProvider}
-                  onRemoveProvider={handleRemoveProvider}
-                  onRunProviderQuery={(prompt, provider, domainScopeId) =>
-                    handleRunAIQuery(prompt, undefined, { provider, domainScopeId })
-                  }
                   contextSources={brain.contextSources}
                   insights={brain.insights}
                   connectedFoldersCount={(brain.connectedFolders ?? []).length}
@@ -3296,17 +3343,7 @@ export default function App() {
         </div>
       )}
 
-      {/* Security, Master Password & Local-Only AI Privacy Locks Modal */}
-      <SecurityModal
-        isOpen={securityModalOpen}
-        onClose={() => setSecurityModalOpen(false)}
-        status={securityStatus}
-        domains={brain.domains}
-        nodes={brain.nodes}
-        onStatusUpdated={handleSecurityStatusUpdated}
-        onToggleDomainLocalOnlyPrivacy={handleToggleDomainLocalOnlyPrivacy}
-        onLockNow={handleLockNow}
-      />
+
     </div>
   );
 }

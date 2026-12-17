@@ -94,7 +94,7 @@ export class HermesProfilesStore {
   rotate(id: string, key: unknown) {
     if (!keyValid(key)) throw new Error('Enter a valid profile API key.');
     const data = this.read(), p = data.profiles.find(p => p.id === id);
-    if (!p) throw new Error('Named profile not found. Manage the default API key in AI Router.');
+    if (!p) throw new Error('Named profile not found. Manage the default API key in Settings > AI Providers.');
     if (key === process.env.HERMES_API_KEY?.trim() || data.profiles.some(p => p.id !== id && p.key === key)) throw new Error('Use a distinct API_SERVER_KEY for each Hermes profile.');
     p.key = key; this.write(data);
   }

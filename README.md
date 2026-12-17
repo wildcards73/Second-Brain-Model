@@ -22,7 +22,7 @@ A local-first personal AI knowledge vault, Markdown organizer, multi-provider AI
    - [Web & YouTube Research (`SOURCES & WEB`)](#web--youtube-research-sources--web)
    - [Security, Encryption, Privacy Locks & MFA Readiness](#security-encryption-privacy-locks--mfa-readiness)
    - [Command Center Tabs (`TIMELINE` to `ANALYTICS`)](#command-center-tabs-timeline-to-analytics)
-   - [Plugins, Encrypted Backups & Updates (`PLUGINS & BACKUP`)](#plugins-encrypted-backups--updates-plugins--backup)
+   - [Application Settings](#application-settings-settings)
 4. [Step-by-Step How-To Guides](#step-by-step-how-to-guides)
 5. [Keyboard Shortcuts](#keyboard-shortcuts)
 6. [Configuration & Environment Variables](#configuration--environment-variables)
@@ -128,13 +128,13 @@ Click any node on the Knowledge Map (or pick it from header search) to open the 
 
 ### Machine-Wide Local AI Discovery & Multi-Provider Router
 
-Click the **AI Selector Dropdown** in the top header (left of the search bar) or open the **`AI ROUTER`** tab:
+Click the **AI Selector Dropdown** in the top header (left of the search bar) or open **Settings → AI Providers**:
 
 - **One-Click `Scan Local Models`**: Automatically discovers installed models and running local inference servers across your machine:
   - **Running Servers**: Ollama (`11434`), LM Studio (`1234`), Jan (`1337`), llama.cpp / `llama-server` (`8080`), vLLM (`8000`), LocalAI (`8081`), GPT4All (`4891`).
   - **On-Disk Model Stores**: Ollama manifest directories (`OLLAMA_MODELS`), custom local model folders (`LOCAL_MODELS_DIR`), GGUF shards, and HuggingFace Hub cache (`~/.cache/huggingface/hub`), with symlink-escape & SSRF metadata guards.
-- **Multi-Provider Support**: Built-in adapters for **Ollama**, **Google Gemini**, **OpenAI**, **Anthropic Claude**, **Custom OpenAI-Compatible** endpoints, and **Hermes Agent** (confirmed Direct Chat only), plus optional web-handoff providers in `AI ROUTER`.
-- **Zero-Restart Key Management**: Add, mask-check, or remove cloud API keys in the **API Keys** modal inside `AI ROUTER`, via `configure-keys.bat`, or via `npm run keys`.
+- **Multi-Provider Support**: Built-in adapters for **Ollama**, **Google Gemini**, **OpenAI**, **Anthropic Claude**, **Custom OpenAI-Compatible** endpoints, and **Hermes Agent** (confirmed Direct Chat only), plus optional web-handoff providers in Settings → AI Providers.
+- **Zero-Restart Key Management**: Add, mask-check, or remove cloud API keys in the **API Keys** modal inside Settings → AI Providers, via `configure-keys.bat`, or via `npm run keys`.
 
 ### Hermes Agent (Phase 1)
 
@@ -142,11 +142,11 @@ Use LM Studio as a normal reasoning model and Hermes as a separate action-capabl
 
 1. Start LM Studio's local server at `http://127.0.0.1:1234/v1` with your chosen model loaded. In Hermes, verify the model/provider points to LM Studio, not a cloud portal, and disable cloud fallback.
 2. Enable the OpenAI-compatible API server in Hermes. In the Hermes environment set `API_SERVER_ENABLED=true`, `API_SERVER_HOST=127.0.0.1`, `API_SERVER_PORT=8642`, and a strong private `API_SERVER_KEY`. Start the gateway with `hermes gateway`. See [Hermes API server documentation](https://hermes-agent.nousresearch.com/docs/user-guide/features/api-server).
-3. In Second Brain, open **AI ROUTER → API Keys** and enter the same private gateway key under **Hermes Agent**. Save. The default endpoint is `http://127.0.0.1:8642/v1`; if using a different port, set `HERMES_API_BASE_URL` in the Second Brain backend's local `.env` and restart. Do not change the existing LM Studio custom endpoint.
+3. In Second Brain, open **Settings → AI Providers → API Keys** and enter the same private gateway key under **Hermes Agent**. Save. The default endpoint is `http://127.0.0.1:8642/v1`; if using a different port, set `HERMES_API_BASE_URL` in the Second Brain backend's local `.env` and restart. Do not change the existing LM Studio custom endpoint.
 4. Scan/refresh provider status, then select the advertised Hermes model in the **Hermes Agent gateway** panel or chat model picker. In **Ask & Chat → Direct Chat**, send a simple request, such as "Reply with HERMES_CONNECTED without using tools." Confirm the agent request when asked.
 5. Select LM Studio again when using Ask My Notes, ingestion, knowledge organization, or other structured AI features.
 
-**Privacy and limitations:** the loopback connection verifies the gateway, not its upstream provider. Existing Strict Local-Only AI and protected-material rules treat Hermes conservatively as unverified upstream and may block it. Every Hermes request needs explicit confirmation, and only the current message is forwarded (no automatic vault excerpts or chat history). Hermes can independently access tools, files, and network resources according to its own configuration; this integration does not sandbox it. Do not grant unrestricted access to your vault. Direct Chat does not implement session continuation or run controls; use **Agents → Task Center** for those capabilities where the gateway supports them. Optional Second Brain MCP access is configured separately in Agents → Settings. The agent request timeout defaults to ten minutes. If a request times out, inspect Hermes before retrying; timeouts do not cancel agent work.
+**Privacy and limitations:** the loopback connection verifies the gateway, not its upstream provider. Existing Strict Local-Only AI and protected-material rules treat Hermes conservatively as unverified upstream and may block it. Every Hermes request needs explicit confirmation, and only the current message is forwarded (no automatic vault excerpts or chat history). Hermes can independently access tools, files, and network resources according to its own configuration; this integration does not sandbox it. Do not grant unrestricted access to your vault. Direct Chat does not implement session continuation or run controls; use **Agents → Task Center** for those capabilities where the gateway supports them. Optional Second Brain MCP access is configured separately in Settings → MCP. The agent request timeout defaults to ten minutes. If a request times out, inspect Hermes before retrying; timeouts do not cancel agent work.
 
 ### Agents workspace
 
@@ -154,7 +154,7 @@ The **AGENTS** tab combines native agents and the optional Hermes integration:
 - **Agent Library:** create, edit, and run native prompt-based agents using the selected non-Hermes AI provider. Registered Hermes profiles are listed separately; Create task opens their task composer.
 - **Task Center:** queue, start, stop, and review Hermes runs with per-task execution profile, scope, and research controls.
 - **Connections:** register, test, select, rotate keys, and unlink external Hermes profiles.
-- **Settings:** configure the research task default and the existing Second Brain MCP server and permissions.
+- **Settings:** configure the research task default. Application-wide MCP access is managed in Settings → MCP.
 
 Native agents do not require Hermes. The existing Hermes profile registry, history, credentials, and MCP configuration are retained; no autonomous native execution engine is added.
 
@@ -175,10 +175,10 @@ After completing the Phase 1 connection, open **AGENTS → Task Center**. This u
 
 ### Second Brain MCP (Phase 3)
 
-The **AGENTS → Settings → Second Brain MCP → Configure** panel exposes the existing knowledge base to Hermes and other MCP-compatible local clients. The inbound MCP connection is independent of the working outbound Runs API and uses the official MCP SDK's stateless Streamable HTTP transport at `http://127.0.0.1:3000/mcp` (the same application port).
+The **Settings → MCP → Second Brain MCP** panel exposes the existing knowledge base to Hermes and other MCP-compatible local clients. The inbound MCP connection is independent of the working outbound Runs API and uses the official MCP SDK's stateless Streamable HTTP transport at `http://127.0.0.1:3000/mcp` (the same application port).
 
 1. Stop Second Brain and install updated dependencies (`npm install`), then launch normally. The Windows launcher also checks for the new dependencies.
-2. Unlock Second Brain if Master Password protection is configured. In Agents → Settings, in the Second Brain MCP panel, generate an **access token** and copy the generated Hermes configuration. Enable the server; keep read-only mode enabled for the initial test.
+2. Unlock Second Brain if Master Password protection is configured. In Settings → MCP, in the Second Brain MCP panel, generate an **access token** and copy the generated Hermes configuration. Enable the server; keep read-only mode enabled for the initial test.
 3. In the Hermes installation's `~/.hermes/config.yaml`, merge the copied `second_brain` entry into the existing `mcp_servers` mapping. Do not create two `mcp_servers` keys or replace existing servers. Use the generated private token instead of the placeholder below:
 
    ```yaml
@@ -232,11 +232,11 @@ Enter optional domains as comma- or newline-separated hostnames (no URL, IP, wil
 
 ### Vault & Full-Text Search (`VAULT & SEARCH`)
 
-- **Open Any Folder or Starter Vault**: Point Second Brain OS at an existing Obsidian/Markdown directory without rearranging your folders, or initialize a clean starter layout (`Inbox`, `Projects`, `Reference`, `Sources`).
+- **Open Any Folder or Starter Vault (Settings → Vault & Storage)**: Point Second Brain OS at an existing Obsidian/Markdown directory without rearranging your folders, or initialize a clean starter layout (`Inbox`, `Projects`, `Reference`, `Sources`).
 - **Built-in Folder Browser & OS Picker**: Browse directories directly in the UI or launch the OS native folder dialog.
 - **External Edit Conflict Protection**: Detects concurrent edits from Obsidian, Notepad, or VS Code and saves conflict copies (`conflict-*.md`) instead of silently overwriting your writing.
-- **Filing Rules Manager**: Create pattern-to-folder rules (`Explicit Folder -> Filing Rules -> Confident Local Match -> Inbox`) that automatically route Quick Notes.
-- **FTS5 Index Maintenance**: Verify or rebuild the SQLite FTS5 index anytime.
+- **Filing Rules Manager (Settings → Vault & Storage)**: Create pattern-to-folder rules (`Explicit Folder -> Filing Rules -> Confident Local Match -> Inbox`) that automatically route Quick Notes.
+- **FTS5 Index Maintenance**: Refresh the index here or rebuild from Settings → Vault & Storage.
 
 ### Ask My Notes (`ASK & CHAT`) & Live AI Troubleshooter
 
@@ -255,7 +255,7 @@ Enter optional domains as comma- or newline-separated hostnames (no URL, IP, wil
 
 ### Security, Encryption, Privacy Locks & MFA Readiness
 
-Open **`Security`** (shield button in the top-right header) to manage all local security controls:
+Open **Settings → Security & Privacy** (or use the shield shortcut in the top-right header) to manage all local security controls:
 
 - **Local Master Password & Screen Lock**:
   - Set a Master Password (minimum 8 characters) stored as a salted `scrypt` hash verified with `crypto.timingSafeEqual`, or supply `SECOND_BRAIN_MASTER_PASSWORD` in `.env` as a local override.
@@ -282,10 +282,20 @@ Open **`Security`** (shield button in the top-right header) to manage all local 
 - **`AGENTS`**: Manage your **Agent Roster** with custom names, roles, accent colors, and personality voices that shape `/api/brain/query` responses, plus select active agents directly from the AI Agent bar.
 - **`CONTEXT ENGINE`**: Toggle connected context sources and sync status.
 - **`INSIGHTS`**: Inspect synthesized insights surfaced from your graph.
-- **`AI ROUTER`**: Inspect backend provider connectivity, trigger machine-wide local model discovery, manage API keys, and configure Custom OpenAI-Compatible base URLs/models.
+- **Settings → AI Providers**: Inspect backend provider connectivity, trigger machine-wide local model discovery, manage API keys, and configure Custom OpenAI-Compatible base URLs/models.
 - **`ANALYTICS`**: Graph metrics, domain coverage, and growth statistics.
 
-### Plugins, Encrypted Backups & Updates (`PLUGINS & BACKUP`)
+### Application Settings (`SETTINGS`)
+
+The single Settings workspace replaces the former AI Router and Plugins & Backup tabs:
+- **AI Providers** — provider/model selection, discovery, API keys and custom endpoints.
+- **MCP** — enable/disable the Second Brain MCP server, generate or rotate its access token, and set permissions.
+- **Security & Privacy** — master password, timeout, local-only AI policy and audit log; the header shield opens this section.
+- **Vault & Storage** — change or create a vault, maintain its index and filing rules, export and restore backups. Vault & Search retains note search/editing and quick index refresh.
+- **Plugins & Updates** — declarative plugin management, GitHub application updates and Windows setup guidance.
+- **Preferences** — existing focus mode (session-only), workspace header motto and identity/mission editor.
+
+Agent-specific research defaults remain under Agents → Settings; setting a provider does not automatically change a dedicated Hermes profile.
 
 - **Safe Declarative Plugins**: Install, toggle, or remove declarative JSON plugins (zero remote JavaScript execution). See [`docs/PLUGIN_AUTHORING.md`](./docs/PLUGIN_AUTHORING.md).
 - **Backup & Restore**: Create standard or password-encrypted `.zip` backups (excluding `.env` and hidden files) and restore them safely to an empty vault path without overwriting existing files.
@@ -297,12 +307,12 @@ Open **`Security`** (shield button in the top-right header) to manage all local 
 
 ### 1. Start Your Personal Vault cleanly
 1. Switch the top workspace bar to **`My Brain`** (click **`Blank Start`** if you want to clear any starter state; **`Simulation`** stays untouched).
-2. Open the **`VAULT & SEARCH`** tab.
+2. Open **Settings → Vault & Storage** (also accessible from Vault & Search).
 3. Click **Open Existing Folder** (or browse/pick a directory) to connect an existing Markdown/Obsidian folder, or create a fresh starter vault.
 
 ### 2. Connect Local AI Models Automatically
 1. Start Ollama (`ollama serve`, with `ollama pull qwen3:4b`) or launch LM Studio / Jan / `llama-server`.
-2. Open the top-header AI dropdown (next to **SECOND BRAIN OS**) or go to **`AI ROUTER`**.
+2. Open the top-header AI dropdown (next to **SECOND BRAIN OS**) or go to **Settings → AI Providers**.
 3. Click **`Scan Local Models`** to detect running local servers plus GGUF / Ollama / HuggingFace model caches across your machine.
 4. Select any discovered local model to use it across Quick Query, Folder Ingestion, Brain Scan, Auto-Tag, Ask My Notes, and Node Inspector.
 
@@ -326,12 +336,12 @@ Open **`Security`** (shield button in the top-right header) to manage all local 
 4. Use the header **Lock** button anytime to zero active keys from memory and show the lock screen.
 
 ### 6. Export & Restore an Encrypted Backup
-1. Open **`PLUGINS & BACKUP`**.
-2. Check **`Encrypt Backup Archive (AES-256-GCM + scrypt)`**, enter a backup password (6+ characters), and click **Download Backup ZIP**.
+1. Open **Settings → Vault & Storage**.
+2. Check **`Encrypt Backup Archive (AES-256-GCM + scrypt)`**, enter a backup password (8+ characters), and click **Export Encrypted ZIP**.
 3. To restore on a new folder/machine, select the `.zip`, enter your backup password when prompted, choose a clean destination folder, and restore.
 
 ### 7. Add Optional Cloud AI Keys (No Restart Needed)
-- **In the UI**: Go to **`AI ROUTER`** -> click **`API Keys`**, enter your Gemini / OpenAI / Anthropic key, and save.
+- **In the UI**: Go to **Settings → AI Providers** -> click **`API Keys`**, enter your Gemini / OpenAI / Anthropic key, and save.
 - **From Windows / CLI**: Double-click **`configure-keys.bat`** or run `npm run keys`. Keys are written to backend `.env` and hot-reloaded on the next request.
 
 ---
@@ -376,7 +386,7 @@ Copy `.env.example` to `.env` (automatic on first run of `launch-windows.bat`). 
 
 ## Troubleshooting & Extending
 
-- **Local LLM "Connection Refused" / "Timeout" during folder ingestion**: Verify Ollama/LM Studio/Jan is running and listening on the configured localhost port, click **`Scan Local Models`** in `AI ROUTER`, or reduce the batch size when analyzing large folders on limited VRAM.
+- **Local LLM "Connection Refused" / "Timeout" during folder ingestion**: Verify Ollama/LM Studio/Jan is running and listening on the configured localhost port, click **`Scan Local Models`** in Settings → AI Providers, or reduce the batch size when analyzing large folders on limited VRAM.
 - **Forgot Master Password**: Remove or reset `SECOND_BRAIN_MASTER_PASSWORD` in `.env` if set via env override; for UI-configured passwords, data encrypted with the wrapped DEK cannot be decrypted without the original Master Password (plaintext Markdown vault files on disk remain accessible unless backed up only inside an encrypted archive).
 - **Run Automated Tests & Typechecks**:
   ```bash

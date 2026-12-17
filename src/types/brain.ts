@@ -3,15 +3,16 @@ export type CenterTab =
   | 'ask-chat'
   | 'vault-search'
   | 'sources-web'
-  | 'plugins-backup'
   | 'timeline'
   | 'projects'
   | 'goals'
   | 'agents'
   | 'context-engine'
   | 'insights'
-  | 'ai-router'
+  | 'settings'
   | 'analytics';
+
+export type SettingsSection = 'providers' | 'mcp' | 'security' | 'storage' | 'plugins' | 'preferences';
 
 export type MapViewMode = 'graph' | 'list' | 'map';
 

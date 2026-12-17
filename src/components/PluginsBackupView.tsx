@@ -57,6 +57,7 @@ interface GitCheckSummary {
 }
 
 interface PluginsBackupViewProps {
+  section: 'storage' | 'plugins';
   onVaultChanged?: () => void;
 }
 
@@ -80,7 +81,7 @@ interface PluginPreviewResponse {
   compatibilityNote: string;
 }
 
-export const PluginsBackupView: React.FC<PluginsBackupViewProps> = ({ onVaultChanged }) => {
+export const PluginsBackupView: React.FC<PluginsBackupViewProps> = ({ section, onVaultChanged }) => {
   const [plugins, setPlugins] = useState<PluginItem[]>([]);
   const [githubUrl, setGithubUrl] = useState('');
   const [manifestText, setManifestText] = useState('');
@@ -136,9 +137,10 @@ export const PluginsBackupView: React.FC<PluginsBackupViewProps> = ({ onVaultCha
   }, [repoConnectUrl]);
 
   useEffect(() => {
+    if (section !== 'plugins') return;
     void loadPlugins();
     void loadUpdateStatus();
-  }, [loadPlugins, loadUpdateStatus]);
+  }, [section, loadPlugins, loadUpdateStatus]);
 
   const handleConnectGitRepo = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -482,7 +484,7 @@ export const PluginsBackupView: React.FC<PluginsBackupViewProps> = ({ onVaultCha
   };
 
   return (
-    <div className="h-full overflow-y-auto p-4 space-y-4 bg-[#040c1a]/60">
+    <div className="space-y-4">
       {notice && (
         <div className="p-2.5 rounded-lg border border-emerald-400/40 bg-emerald-500/10 text-xs text-emerald-200 flex items-center gap-2">
           <CheckCircle2 className="w-4 h-4 shrink-0" />
@@ -496,6 +498,96 @@ export const PluginsBackupView: React.FC<PluginsBackupViewProps> = ({ onVaultCha
         </div>
       )}
 
+      {section === 'storage' && <>
+      {/* Portable ZIP Backup & Restore */}
+        <section className="p-3.5 rounded-lg border border-cyan-500/25 bg-[#051022]/95 space-y-3">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-2">
+              <Archive className="w-4 h-4 text-cyan-300" />
+              <h3 className="text-xs font-bold tracking-wider uppercase text-white">
+                Portable Vault Backup &amp; Restore
+              </h3>
+            </div>
+            <span className="flex items-center gap-1 text-[10px] font-mono text-emerald-300">
+              <Lock className="w-3 h-3" />
+              <span>Hidden Files Excluded</span>
+            </span>
+          </div>
+          <p className="text-xs text-slate-300 leading-relaxed">
+            Export a ZIP containing vault files, filing rules, source records, and chat history.
+            Hidden files such as <code>.env</code> are excluded. Enable AES-256-GCM encryption to
+            protect notes and conversations inside the backup archive.
+          </p>
+
+          <div className="p-2.5 rounded border border-cyan-500/20 bg-[#030916] space-y-2">
+            <label className="inline-flex items-center gap-2 text-xs text-slate-200 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={encryptBackup}
+                onChange={(e) => setEncryptBackup(e.target.checked)}
+                className="accent-emerald-400"
+              />
+              <span>Encrypt Backup Archive (AES-256-GCM + scrypt)</span>
+            </label>
+            {encryptBackup && (
+              <input
+                type="password"
+                value={backupPassword}
+                onChange={(e) => setBackupPassword(e.target.value)}
+                placeholder="Backup encryption password (min 8 characters)..."
+                className="w-full px-2.5 py-1.5 rounded border border-cyan-500/30 bg-[#051022] text-xs text-white"
+              />
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => void handleDownloadBackup()}
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded bg-cyan-500 hover:bg-cyan-400 text-[#031020] font-semibold text-xs cursor-pointer disabled:opacity-50"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>{encryptBackup ? 'Export Encrypted ZIP' : 'Export ZIP Backup'}</span>
+            </button>
+
+            <label className="flex items-center gap-1.5 px-3 py-1.5 rounded border border-cyan-500/35 bg-[#061428] text-xs text-cyan-100 cursor-pointer">
+              <Upload className="w-3.5 h-3.5" />
+              <span>{restoreFileName || 'Choose Backup .zip'}</span>
+              <input type="file" accept=".zip" onChange={handleSelectRestoreZip} className="hidden" />
+            </label>
+          </div>
+
+          {restoreZipBase64 && (
+            <div className="p-2.5 rounded border border-cyan-400/35 bg-[#030916] space-y-2">
+              <input
+                type="password"
+                value={restorePassword}
+                onChange={(e) => setRestorePassword(e.target.value)}
+                placeholder="Backup decryption password (required if archive is encrypted)"
+                className="w-full px-2.5 py-1.5 rounded border border-cyan-500/30 bg-[#051022] text-xs text-white"
+              />
+              <input
+                type="text"
+                value={restoreTargetPath}
+                onChange={(e) => setRestoreTargetPath(e.target.value)}
+                placeholder="Optional target Windows folder (e.g. C:\Users\You\RestoredBrain)"
+                className="w-full px-2.5 py-1.5 rounded border border-cyan-500/30 bg-[#051022] text-xs font-mono text-white"
+              />
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void handleRestoreZip()}
+                className="px-3 py-1.5 rounded bg-emerald-400 text-slate-950 font-semibold text-xs cursor-pointer"
+              >
+                Restore Archive &amp; Rebuild FTS5
+              </button>
+            </div>
+          )}
+        </section>
+
+      </>}
+      {section === 'plugins' && <>
       {/* GitHub Direct Updates (No ZIP Re-Downloads) */}
       <section className="p-3.5 rounded-lg border border-cyan-500/25 bg-[#051022]/95 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -683,94 +775,6 @@ export const PluginsBackupView: React.FC<PluginsBackupViewProps> = ({ onVaultCha
         )}
       </section>
 
-      {/* Portable ZIP Backup & Restore + Windows Setup Info */}
-      <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
-        <section className="p-3.5 rounded-lg border border-cyan-500/25 bg-[#051022]/95 space-y-3">
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-2">
-              <Archive className="w-4 h-4 text-cyan-300" />
-              <h3 className="text-xs font-bold tracking-wider uppercase text-white">
-                Portable Vault Backup &amp; Restore
-              </h3>
-            </div>
-            <span className="flex items-center gap-1 text-[10px] font-mono text-emerald-300">
-              <Lock className="w-3 h-3" />
-              <span>Hidden Files Excluded</span>
-            </span>
-          </div>
-          <p className="text-xs text-slate-300 leading-relaxed">
-            Export a ZIP containing vault files, filing rules, source records, and chat history.
-            Hidden files such as <code>.env</code> are excluded. Enable AES-256-GCM encryption to
-            protect notes and conversations inside the backup archive.
-          </p>
-
-          <div className="p-2.5 rounded border border-cyan-500/20 bg-[#030916] space-y-2">
-            <label className="inline-flex items-center gap-2 text-xs text-slate-200 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={encryptBackup}
-                onChange={(e) => setEncryptBackup(e.target.checked)}
-                className="accent-emerald-400"
-              />
-              <span>Encrypt Backup Archive (AES-256-GCM + scrypt)</span>
-            </label>
-            {encryptBackup && (
-              <input
-                type="password"
-                value={backupPassword}
-                onChange={(e) => setBackupPassword(e.target.value)}
-                placeholder="Backup encryption password (min 8 characters)..."
-                className="w-full px-2.5 py-1.5 rounded border border-cyan-500/30 bg-[#051022] text-xs text-white"
-              />
-            )}
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() => void handleDownloadBackup()}
-              className="flex items-center gap-1.5 px-3 py-1.5 rounded bg-cyan-500 hover:bg-cyan-400 text-[#031020] font-semibold text-xs cursor-pointer disabled:opacity-50"
-            >
-              <Download className="w-3.5 h-3.5" />
-              <span>{encryptBackup ? 'Export Encrypted ZIP' : 'Export ZIP Backup'}</span>
-            </button>
-
-            <label className="flex items-center gap-1.5 px-3 py-1.5 rounded border border-cyan-500/35 bg-[#061428] text-xs text-cyan-100 cursor-pointer">
-              <Upload className="w-3.5 h-3.5" />
-              <span>{restoreFileName || 'Choose Backup .zip'}</span>
-              <input type="file" accept=".zip" onChange={handleSelectRestoreZip} className="hidden" />
-            </label>
-          </div>
-
-          {restoreZipBase64 && (
-            <div className="p-2.5 rounded border border-cyan-400/35 bg-[#030916] space-y-2">
-              <input
-                type="password"
-                value={restorePassword}
-                onChange={(e) => setRestorePassword(e.target.value)}
-                placeholder="Backup decryption password (required if archive is encrypted)"
-                className="w-full px-2.5 py-1.5 rounded border border-cyan-500/30 bg-[#051022] text-xs text-white"
-              />
-              <input
-                type="text"
-                value={restoreTargetPath}
-                onChange={(e) => setRestoreTargetPath(e.target.value)}
-                placeholder="Optional target Windows folder (e.g. C:\Users\You\RestoredBrain)"
-                className="w-full px-2.5 py-1.5 rounded border border-cyan-500/30 bg-[#051022] text-xs font-mono text-white"
-              />
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() => void handleRestoreZip()}
-                className="px-3 py-1.5 rounded bg-emerald-400 text-slate-950 font-semibold text-xs cursor-pointer"
-              >
-                Restore Archive &amp; Rebuild FTS5
-              </button>
-            </div>
-          )}
-        </section>
-
         {/* Windows PC Local Setup Guide */}
         <section className="p-3.5 rounded-lg border border-cyan-500/25 bg-[#051022]/95 space-y-2.5">
           <div className="flex items-center gap-2">
@@ -792,8 +796,6 @@ export const PluginsBackupView: React.FC<PluginsBackupViewProps> = ({ onVaultCha
             <strong>ASK &amp; CHAT</strong>).
           </p>
         </section>
-      </div>
-
       {/* Declarative Plugin Inspector & Installer */}
       <section className="p-3.5 rounded-lg border border-cyan-500/25 bg-[#051022]/95 space-y-3">
         <div className="flex items-center justify-between">
@@ -932,6 +934,7 @@ export const PluginsBackupView: React.FC<PluginsBackupViewProps> = ({ onVaultCha
           })}
         </div>
       </section>
+      </>}
     </div>
   );
 };

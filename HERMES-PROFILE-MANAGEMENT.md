@@ -7,7 +7,7 @@
 4. In Second Brain, open **Agents → Connections → Hermes Profile Management**.
 
 ## What is managed
-- Default Hermes remains the existing AI Router connection. It cannot be removed or redirected here. Direct Chat is unchanged.
+- Default Hermes remains the existing Settings → AI Providers connection. It cannot be removed or redirected here. Direct Chat is unchanged.
 - Register a named Hermes profile (shared gateway) or a separately running local gateway. Choose its purpose: General Assistant, Research Agent, Knowledge Organizer, Game Development, Mobile Assistant, or Custom.
 - Each registration has its own API_SERVER_KEY. Keys are never sent back in API responses and are not stored in tasks, vault notes, or portable vault backups. They are kept in a hidden backend-only local settings file in the Second Brain data directory, in plaintext like the existing .env credential, with restrictive file mode where supported; protect the PC and your Windows user account. The watchdog needs the credential even when the UI is locked. Manual full-folder backups can contain this file.
 - Test a registration, select it for a task, designate one as the research default in Agents → Settings, rotate the local key, or unlink a connection. Unlinking does not delete the agent, its files, or its sessions in Hermes. Unlinking is blocked while that profile has queued/active tasks. To change a route, register the correct connection; no queued task silently changes destination. Profile names/routes are deliberately immutable after registration. If a route moves, finish the old runs first and re-register.

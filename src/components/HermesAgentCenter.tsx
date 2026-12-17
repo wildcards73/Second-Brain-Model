@@ -1,7 +1,7 @@
 import { ResearchControlsPanel, ResearchTaskDetails } from './ResearchControlsPanel';
 import { defaultResearchControls, type ResearchControls } from '../types/research';
 import { HermesProfilesPanel } from './HermesProfilesPanel';
-import { SecondBrainMcpPanel } from './SecondBrainMcpPanel';
+import type { SettingsSection } from '../types/brain';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity, AlertTriangle, Bot, CheckCircle2, ChevronRight, Clock3, Cpu, HardDrive,
@@ -66,8 +66,8 @@ const sections = [
 ] as const;
 type AgentSection = typeof sections[number]['id'];
 
-export function AgentsWorkspace({ onOpenAiRouter, onVaultChanged, children }: {
-  onOpenAiRouter: () => void; onVaultChanged: () => void; children: React.ReactNode;
+export function AgentsWorkspace({ onOpenSettings, children }: {
+  onOpenSettings: (section: SettingsSection) => void; children: React.ReactNode;
 }) {
   const [section, setSection] = useState<AgentSection>('library');
   const [profileError, setProfileError] = useState('');
@@ -317,7 +317,8 @@ export function AgentsWorkspace({ onOpenAiRouter, onVaultChanged, children }: {
         onCapability={cap => setCapabilitiesByProfile(previous=>({...previous,[cap.profileId || profileId]:cap}))}/>
       <div className="flex flex-wrap gap-2">
         <button type="button" className={normal} onClick={() => setSection('tasks')}>Open Task Center <ChevronRight className="size-3" /></button>
-        <button type="button" className={normal} onClick={() => setSection('settings')}>MCP access &amp; research defaults <ChevronRight className="size-3" /></button>
+        <button type="button" className={normal} onClick={() => setSection('settings')}>Research defaults <ChevronRight className="size-3" /></button>
+        <button type="button" className={normal} onClick={() => onOpenSettings('mcp')}>MCP access settings <ChevronRight className="size-3" /></button>
       </div>
     </>}
 
@@ -336,7 +337,7 @@ export function AgentsWorkspace({ onOpenAiRouter, onVaultChanged, children }: {
         <p className="text-xs text-slate-400">New research tasks use this default when Research task is selected. Individual tasks retain their saved profile, tool scope, and research budgets.</p>
         <button type="button" className={normal} onClick={() => setSection('tasks')}>Configure task scope &amp; research controls <ChevronRight className="size-3" /></button>
       </section>
-      <SecondBrainMcpPanel onVaultChanged={onVaultChanged} />
+
     </>}
 
     {section === 'tasks' && <>
@@ -351,7 +352,7 @@ export function AgentsWorkspace({ onOpenAiRouter, onVaultChanged, children }: {
           <span className="size-2 rounded-full bg-current" />{!capability ? 'Checking gateway' : capability.runs && capability.stop ? 'Runs API connected' : 'Runs API unavailable'}
         </span>
         <button className={normal} onClick={() => { void refreshCapability(profileId); void refreshProfiles(); void refreshTasks(); void refreshStats(); }}><RefreshCw className="size-3.5" /> Refresh</button>
-        <button className={normal} onClick={onOpenAiRouter}>AI Router <ChevronRight className="size-3" /></button>
+        <button className={normal} onClick={() => onOpenSettings('providers')}>AI Providers <ChevronRight className="size-3" /></button>
       </div>
     </header>
 
@@ -419,7 +420,7 @@ export function AgentsWorkspace({ onOpenAiRouter, onVaultChanged, children }: {
             {profileId!=='default' && !composeProfile && <option value={profileId}>Profile unavailable — select another explicitly</option>}
             {(profiles?.profiles || [{id:'default',label:'Default Hermes'}]).map(p=><option key={p.id} value={p.id}>{p.label}</option>)}
           </select>
-          <span className="block text-[11px] text-slate-400 mt-1 break-all">{composeProfile?.endpoint || 'Existing AI Router gateway'} · Saved with this task</span>
+          <span className="block text-[11px] text-slate-400 mt-1 break-all">{composeProfile?.endpoint || 'Existing default gateway'} · Saved with this task</span>
         </label>
         <section className="rounded-lg border border-slate-700 bg-[#040d1b] p-3 space-y-2 text-xs">
           <label className="block text-slate-300">Hermes tool scope

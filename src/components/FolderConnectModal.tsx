@@ -439,7 +439,7 @@ export const FolderConnectModal: React.FC<FolderConnectModalProps> = ({
         title: 'AI Engine Not Ready',
         message: activeBackendTarget.reasonIfUnsupported || 'Selected assistant is web-only.',
         troubleshootingSteps: [
-          'Open AI Router or the Top Header engine selector to choose an active local or cloud AI model.',
+          'Open Settings > AI Providers or the Top Header engine selector to choose an active local or cloud AI model.',
         ],
       });
       return;

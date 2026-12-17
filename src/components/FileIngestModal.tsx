@@ -268,7 +268,7 @@ export const FileIngestModal: React.FC<FileIngestModalProps> = ({
         title: 'AI Engine Not Ready',
         message: activeBackendTarget.reasonIfUnsupported || 'Selected assistant is web-only.',
         troubleshootingSteps: [
-          'Select an active local or cloud AI engine in AI Router or the top bar.',
+          'Select an active local or cloud AI engine in Settings > AI Providers or the top bar.',
         ],
       });
       return;

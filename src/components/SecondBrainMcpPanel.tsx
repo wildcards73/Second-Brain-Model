@@ -22,7 +22,6 @@ export function SecondBrainMcpPanel({ onVaultChanged }: { onVaultChanged: () => 
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [copyMessage, setCopyMessage] = useState('');
-  const [expanded, setExpanded] = useState(false);
   const endpoint = `http://127.0.0.1:${window.location.port || (window.location.protocol === 'https:' ? '443' : '80')}/mcp`;
   const refresh = useCallback(async () => {
     try { setStatus(await request<McpState>('status')); }
@@ -49,7 +48,7 @@ export function SecondBrainMcpPanel({ onVaultChanged }: { onVaultChanged: () => 
       const result = await request<McpState & { token: string }>('rotate-token', { method: 'POST' });
       setToken(result.token);
       const { token: _token, ...next } = result;
-      setStatus(next); setExpanded(true);
+      setStatus(next);
     } catch (err) { setError(err instanceof Error ? err.message : 'Token generation failed.'); }
     finally { setBusy(false); }
   };
@@ -70,7 +69,6 @@ export function SecondBrainMcpPanel({ onVaultChanged }: { onVaultChanged: () => 
           {status?.privacyBlocked ? 'Privacy blocked' : status?.locked ? 'Locked' : status?.enabled ? 'Enabled' : status ? 'Disabled' : 'Checking'}
         </span>
         <button className={button} onClick={() => void refresh()} aria-label="Refresh MCP status"><RefreshCw className="size-3.5" /></button>
-        <button className={button} onClick={() => setExpanded(value => !value)} aria-expanded={expanded}>{expanded ? 'Hide settings' : 'Configure'}</button>
       </div>
     </div>
     {error && <p role="alert" className="text-xs text-rose-300">{error}</p>}
@@ -79,7 +77,7 @@ export function SecondBrainMcpPanel({ onVaultChanged }: { onVaultChanged: () => 
       <span>Client activity: <strong className="text-slate-100">{status.lastSeen ? new Date(status.lastSeen).toLocaleString() : 'No requests since startup'}</strong></span>
       <span>Saved token: <strong className="text-slate-100">{status.tokenConfigured ? 'Configured' : 'Not generated'}</strong></span>
     </div>}
-    {expanded && status && <div className="space-y-4 border-t border-slate-700/70 pt-4">
+    {status && <div className="space-y-4 border-t border-slate-700/70 pt-4">
       <div className="flex flex-wrap gap-4 items-center">
         <label className="flex items-center gap-2 text-xs text-slate-200"><input type="checkbox" checked={status.enabled} disabled={busy || !status.tokenConfigured} onChange={e => void change({ enabled: e.target.checked })} /> Enable MCP server</label>
         <label className="flex items-center gap-2 text-xs text-slate-200"><input type="checkbox" checked={status.readOnly} disabled={busy} onChange={e => {

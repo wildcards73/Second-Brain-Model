@@ -57,7 +57,7 @@ The checkbox can be disabled if you intentionally want output-only research. Oth
 ## Verification checklist
 
 ### A. Confirm the connection
-Use Agents → Settings → Second Brain MCP panel. Confirm enabled, read-only off, token configured, and the six tools available. If necessary, restart/reconnect Hermes to reload tool schemas.
+Use Settings → MCP → Second Brain MCP panel. Confirm enabled, read-only off, token configured, and the six tools available. If necessary, restart/reconnect Hermes to reload tool schemas.
 
 ### B. Confirm strict scope
 Choose Research task; tool scope defaults to Research. With the original broad inventory, queue a task and press Start. Expect a scope blocked message if unrelated tools are enabled, with no run submitted. After configuring the narrower API toolset and restarting Hermes, refresh inventory and start the same queued task. It must have no unrelated tools.

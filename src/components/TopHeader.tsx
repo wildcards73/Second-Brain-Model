@@ -52,7 +52,7 @@ interface TopHeaderProps {
     customBaseUrl?: string
   ) => void;
   onSelectProvider?: (providerId: string) => void;
-  onOpenAiRouter?: () => void;
+  onOpenAiProviders?: () => void;
   onRescanLocalModels?: () => Promise<void> | void;
   securityStatus?: SecurityStatusInfo | null;
   onOpenSecurity?: () => void;
@@ -79,7 +79,7 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
   activeBackendTarget,
   onSelectBackendEngine,
   onSelectProvider,
-  onOpenAiRouter,
+  onOpenAiProviders,
   onRescanLocalModels,
   securityStatus,
   onOpenSecurity,
@@ -416,18 +416,18 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
                 )}
               </div>
 
-              {onOpenAiRouter && (
+              {onOpenAiProviders && (
                 <div className="p-1.5 border-t border-cyan-500/20 bg-[#061224]">
                   <button
                     type="button"
                     onClick={() => {
                       setAiDropdownOpen(false);
-                      onOpenAiRouter();
+                      onOpenAiProviders();
                     }}
                     className="w-full flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded border border-cyan-500/30 bg-[#040c1a] hover:border-cyan-400 text-[11px] font-medium text-cyan-200 cursor-pointer"
                   >
                     <SlidersHorizontal className="w-3 h-3" />
-                    <span>Open AI Router &amp; Keys</span>
+                    <span>Open AI Providers &amp; Keys</span>
                   </button>
                 </div>
               )}

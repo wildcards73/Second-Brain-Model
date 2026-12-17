@@ -47,7 +47,7 @@ const PROVIDER_FIELDS: Array<{
     label: 'OpenAI',
     envVar: 'OPENAI_API_KEY',
     placeholder: 'sk-...',
-    helpText: 'Enables GPT-4o mini and GPT-4.1 mini inside Ask & Chat and AI Router.',
+    helpText: 'Enables GPT-4o mini and GPT-4.1 mini inside Ask & Chat and Settings > AI Providers.',
   },
   {
     id: 'anthropic',
