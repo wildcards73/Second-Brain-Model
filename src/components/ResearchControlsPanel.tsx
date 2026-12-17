@@ -87,6 +87,7 @@ export function ResearchTaskDetails({ task }: { task: HermesTask }) {
       {review?.emptyInventory && <div className="mt-1">The first inventory page was empty.</div>}
       {!!review?.readNoteIds.length && <details className="mt-1"><summary>Actual note IDs read ({review.readNoteIds.length})</summary><div className="break-all">{review.readNoteIds.join(', ')}</div></details>}
       {!!review?.truncatedNoteIds.length && <div className="mt-1">Truncated note reads: {review.truncatedNoteIds.join(', ')}</div>}
+      {!!review?.rejectedUnlinkedTools?.length && <div className="mt-1 text-amber-200">Rejected unlinked calls: {review.rejectedUnlinkedTools.join(', ')}. Retry must include the task ID.</div>}
       {!!review?.unknownNoteIds.length && <div className="mt-1">Unverified note IDs in output: {review.unknownNoteIds.join(', ')}</div>}
       {review?.lastActivityAt && <div className="mt-1">Last recorded MCP evidence: {new Date(review.lastActivityAt).toLocaleString()}</div>}
       <div className="mt-1 text-[11px]">Checks authenticated task-linked reads, not the accuracy of every recommendation. A nonempty inventory requires a real note read cited in the output.</div>

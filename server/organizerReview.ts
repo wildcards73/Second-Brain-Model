@@ -6,10 +6,25 @@ import type { OrganizerReviewVerification } from '../src/types/hermes.ts';
 
 // A task reference is correlation, not authentication. These functions run only
 // after the dedicated Organizer bearer credential and privacy policy pass.
+// The app permits only one active task. Do not infer a receipt from a shared
+// credential: require its explicit ID so an idle Desktop call cannot count.
+export function activeReviewTask(db: LocalBrainDatabase, security: SecurityManager): {id:string;status:string}|undefined {
+  const row = db.db.prepare("SELECT id,status,payload FROM hermes_tasks WHERE status NOT IN ('queued','completed','failed','cancelled','interrupted') LIMIT 1").get() as {id:string;status:string;payload:string}|undefined;
+  if (!row) return;
+  const task = JSON.parse(security.decryptTextIfEncrypted(row.payload));
+  return task.toolScope==='profile_organizer' ? {id:row.id,status:row.status} : undefined;
+}
+
 export function assertReviewTask(db: LocalBrainDatabase, security: SecurityManager, vault: VaultManager, taskId: string) {
   const row = db.db.prepare("SELECT payload FROM hermes_tasks WHERE id=? AND status IN ('submitting','running','waiting_for_approval','waiting_for_clarification')").get(taskId) as {payload:string}|undefined;
   const task = row && JSON.parse(security.decryptTextIfEncrypted(row.payload));
   if (task?.toolScope !== 'profile_organizer' || task.organizerVaultHash !== vaultHash(vault)) throw new Error('Organizer task reference is not active or does not match the current vault.');
+}
+
+export function recordUnlinkedAttempt(db: LocalBrainDatabase, taskId: string, tool: string) {
+  // Distinct blocked tool names only, no arguments or caller identity.
+  db.db.prepare('INSERT OR IGNORE INTO hermes_organizer_receipts (task_id,tool,note_id,detail,observed_at) VALUES (?,?,?,?,?)')
+    .run(taskId,'unlinked:'+tool,'','blocked',new Date().toISOString());
 }
 
 type Receipt = {tool:string; note_id:string; detail:string; observed_at:string};
@@ -44,6 +59,7 @@ export function verifyReview(db: LocalBrainDatabase, taskId: string, output?:str
   // A nonempty inventory alone is not a content review. At least one actual
   // note must have been read AND referenced in the delivered recommendations.
   const citedRead = readNoteIds.some(id=>output?.includes(id));
+  const rejectedUnlinkedTools = rows.filter(r=>r.tool.startsWith('unlinked:')).map(r=>r.tool.slice('unlinked:'.length));
   const enough = statusChecked && Boolean(first) && (emptyInventory || (reads.length>0 && citedRead)) && !unknownNoteIds.length;
-  return {status:enough?'verified':rows.length?'partial':'missing',statusChecked,inventoryChecked:Boolean(first),inventoryNoteCount:notes.length,readNoteIds:readNoteIds.slice(0,100),truncatedNoteIds:reads.filter(r=>r.detail==='truncated').map(r=>r.note_id).slice(0,100),emptyInventory,unknownNoteIds,lastActivityAt:rows.at(-1)?.observed_at};
+  return {status:enough?'verified':rows.some(r=>!r.tool.startsWith('unlinked:'))?'partial':'missing',statusChecked,inventoryChecked:Boolean(first),inventoryNoteCount:notes.length,rejectedUnlinkedTools,readNoteIds:readNoteIds.slice(0,100),truncatedNoteIds:reads.filter(r=>r.detail==='truncated').map(r=>r.note_id).slice(0,100),emptyInventory,unknownNoteIds,lastActivityAt:rows.at(-1)?.observed_at};
 }

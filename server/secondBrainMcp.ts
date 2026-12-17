@@ -6,7 +6,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { z } from 'zod';
 import type { LocalBrainDatabase, VaultDocRow } from './db.ts';
-import { assertReviewTask, recordReview } from './organizerReview.ts';
+import { activeReviewTask, assertReviewTask, recordReview, recordUnlinkedAttempt } from './organizerReview.ts';
 import { assertStorageTask, storageReceipt, recordStorage, confirmStorageRead } from './researchStorage.ts';
 import { folderToDomainId, STARTER_FOLDERS, parseMarkdownNote, resolveVaultPath, sha256, type VaultManager } from './vaultManager.ts';
 import { redactSensitiveText, type SecurityManager } from './security.ts';
@@ -213,6 +213,11 @@ export function installSecondBrainMcp(app: Express, db: LocalBrainDatabase, vaul
     }
     try {
       const taskId = organizer && args && typeof args === 'object' && 'organizerTaskId' in args ? (args as {organizerTaskId?:string}).organizerTaskId : undefined;
+      const active = organizer ? activeReviewTask(db,security) : undefined;
+      if (active && taskId !== active.id) {
+        recordUnlinkedAttempt(db,active.id,name);
+        throw new ToolError('This Organizer review is active. Retry '+name+' with organizerTaskId="'+active.id+'" in the tool arguments. Reads without the matching task ID are blocked during Agent Center reviews.');
+      }
       if (taskId) {
         try { assertReviewTask(db, security, vault, taskId); }
         catch { throw new ToolError('Organizer task reference is not active or does not match the current vault.'); }
@@ -220,7 +225,11 @@ export function installSecondBrainMcp(app: Express, db: LocalBrainDatabase, vaul
       const result = fn(args);
       if (taskId) recordReview(db, taskId, name, args, result);
       audit(action, true);
-      return publicResult(result);
+      // Echo a non-secret correlation ID to help the model pass it on
+      // subsequent calls. Standalone Desktop responses stay unchanged.
+      return publicResult(taskId && name==='get_system_status'
+        ? {...(result as object), organizerTaskId:taskId, reviewInstruction:'Pass this exact organizerTaskId in every subsequent Organizer tool call.'}
+        : result);
     } catch (error) {
       audit(action, false);
       return genericFailure(error instanceof ToolError ? error.message : 'Tool could not complete the request.');
@@ -235,8 +244,9 @@ export function installSecondBrainMcp(app: Express, db: LocalBrainDatabase, vaul
     const server = new McpServer({ name: organizer ? 'second-brain-organizer' : 'second-brain', version: '1.0.0' });
     const guard = <T>(name: ToolName, fn: (args: T) => unknown) => guarded(name, tokenHash, organizer, fn);
     const annotation = (name: ToolName) => ({ readOnlyHint: !tools.find(t => t.name === name)?.write, destructiveHint: false, openWorldHint: false });
-    const reviewArg: z.ZodRawShape = organizer ? { organizerTaskId: taskReference.describe('Supply the active Second Brain organization task ID from your instructions to record verified read evidence.') } : {};
-    const desc = (name: ToolName) => (name === 'list_notes' ? 'List accessible vault and knowledge-map note metadata, using nextAfter to paginate. No note content is modified.' : organizer && name==='get_note' ? 'Read an accessible note by ID.' : tools.find(t => t.name === name)!.description) + (organizer ? ' Include organizerTaskId for task-linked verification.' : '');
+    const schemaTask = organizer ? activeReviewTask(db,security) : undefined;
+    const reviewArg: z.ZodRawShape = organizer ? { organizerTaskId: (schemaTask ? z.string().uuid() : taskReference).describe('REQUIRED during Agent Center reviews: exact organizerTaskId from your instructions/status. For standalone Desktop calls only, omit when no review is active.') } : {};
+    const desc = (name: ToolName) => (name === 'list_notes' ? 'List accessible vault and knowledge-map note metadata, using nextAfter to paginate. No note content is modified.' : organizer && name==='get_note' ? 'Read an accessible note by ID.' : tools.find(t => t.name === name)!.description) + (organizer ? ' During Agent Center reviews organizerTaskId is required for every call, even if cached schema marks it optional.' : '');
     if (permitted(c, 'get_system_status', organizer)) server.registerTool('get_system_status', { description: desc('get_system_status'), ...(organizer ? {inputSchema: reviewArg} : {}), annotations: annotation('get_system_status') },
       guard('get_system_status', () => ({ connected: true, vaultMode: vault.getActiveVaultConfig().isSampleVault ? 'sample' : 'local', readOnly: organizer || config().readOnly, ...(organizer ? { credential: 'organizer' } : {}) })));
     if (permitted(c, 'search_knowledge', organizer)) server.registerTool('search_knowledge', {

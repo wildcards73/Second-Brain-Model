@@ -52,6 +52,7 @@ export interface OrganizerReviewVerification {
   statusChecked: boolean;
   inventoryChecked: boolean;
   inventoryNoteCount: number;
+  rejectedUnlinkedTools?: string[];
   readNoteIds: string[];
   truncatedNoteIds: string[];
   emptyInventory: boolean;

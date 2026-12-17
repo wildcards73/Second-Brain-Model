@@ -170,7 +170,22 @@ test('Profile-specific routes and credentials survive queue, stop, approval, SSE
     const realOrgRun=await control.start(realOrg.id,true);
     const realRef='knowledge-organizer/'+realOrgRun.runId;
     assert((await orgCall('get_system_status',{organizerTaskId:org.id})).isError);
-    assert(!(await orgCall('get_system_status',{organizerTaskId:realOrg.id})).isError);
+    // Active reviews reject omissions even when the client cached idle schemas.
+    const missingIdResult=await orgCall('list_notes',{limit:5});
+    assert(missingIdResult.isError);
+    assert((await orgCall('get_note',{id:saved.docId})).isError);
+    assert((await orgCall('list_folders')).isError);
+    assert((await orgCall('search_knowledge',{query:'Profile research'})).isError);
+    assert((await orgCall('get_system_status',{})).isError);
+    const noEvidence=(await control.list(realOrg.id)).tasks.find(t=>t.id===realOrg.id)!.organizerVerification!;
+    assert.equal(noEvidence.status,'missing');assert.equal(noEvidence.inventoryNoteCount,0);assert.deepEqual(noEvidence.readNoteIds,[]);
+    assert.deepEqual(noEvidence.rejectedUnlinkedTools,['get_system_status']); // a valid but wrong ID reached the defensive handler
+    const statusResult=await orgCall('get_system_status',{organizerTaskId:realOrg.id});
+    assert(!statusResult.isError);
+    assert.equal(JSON.parse((statusResult.content as {text:string}[])[0].text).organizerTaskId,realOrg.id);
+    // Publishing a schema for an active review marks the reference required.
+    const activeSchemas=(await orgClient.listTools()).tools;
+    assert(activeSchemas.every(t=>t.inputSchema.required?.includes('organizerTaskId')));
     assert(!(await orgCall('list_notes',{organizerTaskId:realOrg.id,limit:5})).isError);
     assert(!(await orgCall('get_note',{organizerTaskId:realOrg.id,id:saved.docId})).isError);
     assert((await orgCall('get_note',{organizerTaskId:realOrg.id,id:'note-1000000000000-x'})).isError);
@@ -179,6 +194,8 @@ test('Profile-specific routes and credentials survive queue, stop, approval, SSE
     states.get(realRef)!.output='Recommend tags for '+saved.docId;states.get(realRef)!.status='completed';
     const valid=(await control.list(realOrg.id)).tasks.find(t=>t.id===realOrg.id)!;
     assert.equal(valid.status,'completed');assert.equal(valid.organizerVerification?.status,'verified');
+    assert(!(await orgCall('list_notes',{limit:5})).isError); // standalone reads still work once no task is active
+    assert((await orgCall('get_note',{organizerTaskId:realOrg.id,id:saved.docId})).isError); // terminal receipt cannot be retroactively changed
     const forgedOrg=control.queue(orgInput);
     const forgedRun=await control.start(forgedOrg.id,true);const forgedRef='knowledge-organizer/'+forgedRun.runId;
     await orgCall('get_system_status',{organizerTaskId:forgedOrg.id});await orgCall('list_notes',{organizerTaskId:forgedOrg.id});await orgCall('get_note',{organizerTaskId:forgedOrg.id,id:saved.docId});
