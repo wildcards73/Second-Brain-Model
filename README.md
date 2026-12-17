@@ -163,6 +163,59 @@ After completing the Phase 1 connection, open **AGENT CENTER**. This uses the He
 
 **Smoke test:** with Hermes and LM Studio running, queue "Reply AGENT_CENTER_CONNECTED; do not use tools." Start it, verify completion and reported runtime, then continue that session. For cancellation, queue a harmless sufficiently long request and press Stop; wait for the gateway to report a terminal status. Do not test cancellation with destructive operations.
 
+### Second Brain MCP (Phase 3)
+
+The **Agent Center → Second Brain MCP → Configure** panel exposes the existing knowledge base to Hermes and other MCP-compatible local clients. The inbound MCP connection is independent of the working outbound Runs API and uses the official MCP SDK's stateless Streamable HTTP transport at `http://127.0.0.1:3000/mcp` (the same application port).
+
+1. Stop Second Brain and install updated dependencies (`npm install`), then launch normally. The Windows launcher also checks for the new dependencies.
+2. Unlock Second Brain if Master Password protection is configured. In the Agent Center's MCP panel, generate an **access token** and copy the generated Hermes configuration. Enable the server; keep read-only mode enabled for the initial test.
+3. In the Hermes installation's `~/.hermes/config.yaml`, merge the copied `second_brain` entry into the existing `mcp_servers` mapping. Do not create two `mcp_servers` keys or replace existing servers. Use the generated private token instead of the placeholder below:
+
+   ```yaml
+   mcp_servers:
+     second_brain:
+       url: "http://127.0.0.1:3000/mcp"
+       headers:
+         Authorization: "Bearer REPLACE_WITH_GENERATED_TOKEN"
+       timeout: 120
+   ```
+
+4. Save securely, restart the Hermes agent/gateway (or use its MCP reload command if supported by your installed version), then ask: "Use the Second Brain MCP get_system_status tool. Tell me whether you're connected and whether the vault is read-only." Confirm successful tool activity in Agent Center.
+5. Ask Hermes to search for a keyword you know is in your vault. In the UI, turn off read-only access only if you want Hermes to create or append notes. Enable only the tools you want. Then ask Hermes to create a fictional test note, and use **Sync vault to map** to refresh visible notes.
+
+| MCP tool | Behavior |
+| --- | --- |
+| `get_system_status` | Returns connection, vault mode, and access mode |
+| `search_knowledge` | Keyword search over indexed Markdown and saved non-connected graph notes in My Brain |
+| `get_note` | Reads an eligible note by ID, with a content hash for vault notes |
+| `list_folders` | Lists folders containing eligible Markdown notes |
+| `create_note` | Creates an attributed Markdown note in the existing Inbox |
+| `update_note` | Appends a dated update to a vault note if its expected content hash matches |
+
+Security: MCP is disabled until explicitly enabled and generates a distinct 256-bit bearer token; only its hash is stored. Rotation immediately revokes the old token. Do not share the YAML or commit it to Git. MCP cannot unlock Second Brain or keep its master-password session alive. Only direct loopback clients are accepted; browser Origins, foreign Host headers, forwarded requests, and strict local-only AI mode are rejected. Hermes may route calls to a cloud model, so protected notes/domains/tags are excluded and recognizable credentials are redacted. Keep data that should never be shared tagged private or use strict local-only mode. No raw connected files, personal profile, simulation graph, task prompts, deletion, bulk updates, or arbitrary file paths are exposed. Read-only mode is the default; writing is opt-in and appends existing content rather than replacing it. MCP activity logs include only tool name, time, and success/failure, not note content or credentials. Client activity is a last-request timestamp rather than a persistent connection indicator.
+
+The endpoint deliberately accepts localhost only. If Hermes runs in WSL or a container, use a local networking arrangement that genuinely reaches the Windows application's loopback endpoint (for example, a supported WSL mirrored networking setup); do not expose the server to the LAN or internet. If external changes make an indexed Markdown file stale, refresh the Vault Search index before accessing it through MCP. Notes above 256 KiB are excluded; the tool returns up to 24,000 characters of the note body. Only the knowledge read/append phase is implemented here; task and research-record mutation, graph relationship management, and autonomous maintenance are future extensions.
+
+### Research controls (Phase 3.1)
+
+Open **Agent Center → New task → Research task** to choose a preset and customize the budgets before queueing. General tasks still submit exactly the original instructions. Each research task saves its own controls, including when continued in a new turn.
+
+| Preset | Sources | Pages | Time | Observed tool calls |
+| --- | ---: | ---: | ---: | ---: |
+| Quick | 3 | 3 | 5 min | 25 |
+| Standard | 5 | 10 | 10 min | 40 |
+| Deep | 12 | 25 | 30 min | 100 |
+
+Enter optional domains as comma- or newline-separated hostnames (no URL, IP, wildcard, or path); the research instructions permit the listed hosts and their subdomains. Check existing knowledge first, save verified findings incrementally when MCP writes are available, and end on objective completion by default. Disable incremental storage to request only the final note when explicitly called for in the task. These instructions are sent with the confirmed user prompt, not as unsupported gateway API fields.
+
+**Enforcement boundaries:**
+- The Second Brain backend monitors each admitted research run independently of the Agent Center tab. On reaching the stored deadline it requests stop through the authenticated Hermes run stop endpoint; it does not kill processes or claim that the run has ended until Hermes confirms a terminal status. It still works while Second Brain's master lock is engaged. A brief delay is possible from polling, network latency, or an in-progress control operation. If Second Brain's backend is closed, it cannot monitor; it resumes deadline monitoring on restart using persisted run identities. Unknown submissions without a valid run ID cannot be stopped automatically.
+- When the gateway advertises events, a single backend SSE reader counts observed tool-start events and requests stop when the count reaches the limit. It avoids double-counting repeated explicit event IDs and reports incomplete/missing telemetry instead of guessing. A broken stream is not replayed for counting; deadline monitoring continues. Events before attachment, concurrent calls, or missing telemetry can cause the actual count to exceed the limit. Research runs use this budget monitor rather than a second browser event stream.
+- Source count, page count, allowed domains, duplicate checking, save-progress, and completion instructions are agent guidance, **not hard restrictions on Hermes's network or filesystem access**. The upstream gateway must implement a native sandbox or structured per-run policy to enforce those limits against other Hermes tools. Do not use this as a security boundary.
+- Guard records contain only task/run identity, original loopback gateway, deadline, counters, status, and stop metadata, not research contents, event arguments, or credentials. Prompt, output, and research instructions remain subject to the existing Second Brain encrypted task history. A stop does not roll back notes already saved. Incremental saving is a request to Hermes, not an automatic snapshot of unsaved model output.
+
+**Retry the MCP research test:** Keep Second Brain running, enable the MCP write tools if desired, and create a new Research task using Quick, 3 sources, 3 pages, 5 minutes, 25 tool calls, and the allowed domain `modelcontextprotocol.io`. Enter the objective: "Research the Model Context Protocol from official documentation. Save a concise note with source URLs and relevant tags through the Second Brain MCP. Retrieve the saved note to verify it." Start the task and monitor the research budget and MCP activity. Use **Sync vault to map** afterward.
+
 ### Vault & Full-Text Search (`VAULT & SEARCH`)
 
 - **Open Any Folder or Starter Vault**: Point Second Brain OS at an existing Obsidian/Markdown directory without rearranging your folders, or initialize a clean starter layout (`Inbox`, `Projects`, `Reference`, `Sources`).

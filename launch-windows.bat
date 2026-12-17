@@ -21,6 +21,8 @@ set NEEDS_INSTALL=0
 if not exist "node_modules\express\package.json" set NEEDS_INSTALL=1
 if not exist "node_modules\dotenv\package.json" set NEEDS_INSTALL=1
 if not exist "node_modules\vite\package.json" set NEEDS_INSTALL=1
+if not exist "node_modules\@modelcontextprotocol\sdk\package.json" set NEEDS_INSTALL=1
+if not exist "node_modules\zod\package.json" set NEEDS_INSTALL=1
 
 if "%NEEDS_INSTALL%"=="1" (
   echo First-time setup: installing Second Brain OS dependencies...
@@ -53,7 +55,7 @@ echo Starting Second Brain OS on http://127.0.0.1:3000 ...
 start "" /b cmd /c "timeout /t 2 /nobreak >nul & start http://127.0.0.1:3000"
 
 :RUN_SERVER
-node server.ts
+node --import tsx server.ts
 if "%ERRORLEVEL%"=="42" (
   echo Reloading Second Brain OS server after GitHub update...
   timeout /t 1 /nobreak >nul

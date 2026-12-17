@@ -1,3 +1,5 @@
+import type { ResearchControls, ResearchProgress } from './research';
+
 export type HermesTaskState =
   | 'queued' | 'submitting' | 'running' | 'waiting_for_approval'
   | 'waiting_for_clarification' | 'stopping' | 'completed'
@@ -28,6 +30,8 @@ export interface HermesTask {
   status: HermesTaskState;
   prompt: string;
   workingFolder?: string;
+  research?: ResearchControls;
+  researchProgress?: ResearchProgress;
   sessionId: string;
   continuedFrom?: string;
   runId?: string;

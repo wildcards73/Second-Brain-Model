@@ -15,7 +15,7 @@ const isProd = process.env.NODE_ENV === 'production';
 const HOST = process.env.SECOND_BRAIN_HOST?.trim() || (isProd ? '127.0.0.1' : '0.0.0.0');
 
 async function startServer() {
-  const { app } = createSecondBrainApp();
+  const { app, hermesControl } = createSecondBrainApp();
 
   if (!isProd) {
     const { createServer: createViteServer } = await import('vite');
@@ -42,9 +42,11 @@ async function startServer() {
     });
   }
 
-  app.listen(PORT, HOST, () => {
+  const listener = app.listen(PORT, HOST, () => {
+    hermesControl.startResearchWatchdog();
     console.log(`Second Brain OS running on http://${HOST}:${PORT}`);
   });
+  listener.on('close', () => hermesControl.stopResearchWatchdog());
 }
 
 startServer();

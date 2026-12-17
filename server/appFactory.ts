@@ -1,3 +1,4 @@
+import { installSecondBrainMcp } from './secondBrainMcp.ts';
 import { HermesControl, HermesControlError, filterHermesEvent, hermesHostStats } from './hermesControl.ts';
 import express, { type Express } from 'express';
 import path from 'path';
@@ -116,6 +117,7 @@ export interface ServerServices {
   troubleshoot: LiveTroubleshooterService;
   gitUpdater: GitUpdaterService;
   security: SecurityManager;
+  hermesControl: HermesControl;
 }
 
 export function createSecondBrainApp(
@@ -314,7 +316,7 @@ export function createSecondBrainApp(
     }
     // Agent Center background polling must not keep a locked/idle session
     // alive. Explicit POST actions still count as user activity.
-    const passiveHermesPoll = req.method === 'GET' && req.path.startsWith('/hermes/');
+    const passiveHermesPoll = req.method === 'GET' && (req.path.startsWith('/hermes/') || req.path === '/mcp/status');
     if (security.isConfigured() && !security.validateSession(req.headers.authorization, !passiveHermesPoll)) {
       res.status(401).json({
         error: 'Second Brain OS is locked. Enter your Master Password to continue.',
@@ -325,6 +327,8 @@ export function createSecondBrainApp(
     }
     next();
   });
+
+  installSecondBrainMcp(app, db, vault, security);
 
   const enforceLocalOnlyPrivacyLock = async (
     res: express.Response,
@@ -4527,5 +4531,5 @@ export function createSecondBrainApp(
     }, 250);
   });
 
-  return { app, db, vault, providers, crawler, youtube, plugins, backup, troubleshoot, gitUpdater, security };
+  return { app, db, vault, providers, crawler, youtube, plugins, backup, troubleshoot, gitUpdater, security, hermesControl };
 }

@@ -1,3 +1,6 @@
+import { ResearchControlsPanel, ResearchTaskDetails } from './ResearchControlsPanel';
+import { defaultResearchControls, type ResearchControls } from '../types/research';
+import { SecondBrainMcpPanel } from './SecondBrainMcpPanel';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity, AlertTriangle, Bot, CheckCircle2, ChevronRight, Clock3, Cpu, HardDrive,
@@ -54,13 +57,16 @@ async function json<T>(url: string, init?: RequestInit): Promise<T> {
 
 interface LiveEvent { at: string; text: string }
 
-export function HermesAgentCenter({ onOpenAiRouter }: { onOpenAiRouter: () => void }) {
+export function HermesAgentCenter({ onOpenAiRouter, onVaultChanged }: { onOpenAiRouter: () => void; onVaultChanged: () => void }) {
   const [capability, setCapability] = useState<HermesRunCapabilities | null>(null);
   const [tasks, setTasks] = useState<HermesTask[]>([]);
   const [selectedId, setSelectedId] = useState('');
   const selectedRef = useRef('');
   const [prompt, setPrompt] = useState('');
   const [workingFolder, setWorkingFolder] = useState('');
+  const [researchMode, setResearchMode] = useState(false);
+  const [research, setResearch] = useState<ResearchControls>(defaultResearchControls);
+  const [researchDomains, setResearchDomains] = useState('');
   const [continuedFrom, setContinuedFrom] = useState<HermesTask | null>(null);
   const [resources, setResources] = useState<HermesHostStats | null>(null);
   const [error, setError] = useState('');
@@ -115,7 +121,7 @@ export function HermesAgentCenter({ onOpenAiRouter }: { onOpenAiRouter: () => vo
   const filtered = filter === 'queue' ? queue : filter === 'history' ? history : tasks;
   const canStart = Boolean(capability?.runs && capability.stop && !activeTask && !busy);
   const liveId = activeTask?.runId ? activeTask.id : undefined;
-  const hasEvents = capability?.events === true;
+  const hasEvents = capability?.events === true && !activeTask?.research;
 
   useEffect(() => {
     setLiveEvents([]);
@@ -174,7 +180,9 @@ export function HermesAgentCenter({ onOpenAiRouter }: { onOpenAiRouter: () => vo
   };
   const enqueue = () => {
     if (!prompt.trim()) return;
-    void mutate('/api/hermes/tasks', { prompt: prompt.trim(), workingFolder: workingFolder.trim(), continueTaskId: continuedFrom?.id },
+    const allowedDomains = researchDomains.split(/[,\n]+/).map(domain => domain.trim()).filter(Boolean);
+    void mutate('/api/hermes/tasks', { prompt: prompt.trim(), workingFolder: workingFolder.trim(), continueTaskId: continuedFrom?.id,
+      ...(researchMode ? { research: { ...research, allowedDomains } } : {}) },
       task => { select(task.id); setPrompt(''); setWorkingFolder(''); setContinuedFrom(null); setFilter('all'); });
   };
   const taskAction = (task: HermesTask, action: string, confirmation: string, extra: object = {}) => {
@@ -182,7 +190,7 @@ export function HermesAgentCenter({ onOpenAiRouter }: { onOpenAiRouter: () => vo
     void mutate(`/api/hermes/tasks/${encodeURIComponent(task.id)}/${action}`, { confirmed: true, ...extra });
   };
   const start = (task: HermesTask) => taskAction(task, 'start',
-    HERMES_CONSENT_MESSAGE + (task.continuedFrom ? ' This continues a prior Hermes session and Hermes can use its saved session context.' : '') + ' The task may execute while this tab is closed.');
+    HERMES_CONSENT_MESSAGE + (task.continuedFrom ? ' This continues a prior Hermes session and Hermes can use its saved session context.' : '') + ' The task may execute while this tab is closed.' + (task.research ? ` Research budget: ${task.research.maxMinutes} minutes; ${task.research.maxToolCalls} observed tool calls; ${task.research.maxSources} sources; ${task.research.maxPages} pages. Authorize automatic stop requests at the limits. Note creation and updates remain governed by MCP permissions.` : ''));
   const stop = (task: HermesTask) => taskAction(task, 'stop', task.status === 'queued'
     ? 'Remove this task from the local queue? No request will be sent to Hermes.'
     : 'Request a stop in Hermes? This will not undo any changes already made. Wait for the gateway to confirm cancellation.');
@@ -202,6 +210,8 @@ export function HermesAgentCenter({ onOpenAiRouter }: { onOpenAiRouter: () => vo
         <button className={normal} onClick={onOpenAiRouter}>AI Router <ChevronRight className="size-3" /></button>
       </div>
     </header>
+
+    <SecondBrainMcpPanel onVaultChanged={onVaultChanged} />
 
     {capability && (!capability.runs || !capability.stop) && <div className="flex gap-2 rounded-xl border border-amber-500/25 bg-amber-500/10 p-3 text-xs text-amber-100">
       <AlertTriangle className="size-4 shrink-0" /><span>{capability.message} {capability.runs && !capability.stop ? 'Stop controls are not advertised, so new runs are disabled.' : ''} Queueing remains available; no fallback to Direct Chat.</span>
@@ -248,7 +258,7 @@ export function HermesAgentCenter({ onOpenAiRouter }: { onOpenAiRouter: () => vo
             !filtered.length ? <div className="p-4 text-xs text-slate-400 text-center">No {filter === 'all' ? 'tasks' : filter === 'queue' ? 'queued tasks' : 'finished tasks'} yet.</div> :
               filtered.map(task => <button key={task.id} onClick={() => { select(task.id); void refreshTasks(); }} className={`block w-full text-left p-3 rounded-lg border transition-colors ${selectedId === task.id ? 'border-cyan-400/50 bg-cyan-500/10' : 'border-slate-700/50 bg-[#040f20] hover:border-cyan-500/35'}`}>
                 <div className="flex justify-between gap-2 items-center"><span className="text-xs font-medium text-slate-100 truncate">{label(task)}</span><Status task={task} /></div>
-                <div className="mt-1.5 flex justify-between text-[10px] text-slate-400"><span>{new Date(task.createdAt).toLocaleString()}</span><span>{elapsed(task)}</span></div>
+                <div className="mt-1.5 flex justify-between text-[10px] text-slate-400"><span>{new Date(task.createdAt).toLocaleString()}</span><span>{task.research ? `Research · ${elapsed(task)}` : elapsed(task)}</span></div>
               </button>)}
         </div>
         <p className="text-[11px] text-slate-400">Tasks start only when you confirm them. Keep other Hermes, Craft Anything and LM Studio jobs idle while running a large task on your GPU.</p>
@@ -258,11 +268,16 @@ export function HermesAgentCenter({ onOpenAiRouter }: { onOpenAiRouter: () => vo
         {continuedFrom && <div className="flex justify-between items-center gap-2 bg-violet-500/10 rounded-lg p-2 text-xs text-violet-200">
           <span className="truncate">Continuing Hermes session: {label(continuedFrom)}</span><button onClick={() => setContinuedFrom(null)} className="text-violet-200 underline shrink-0">New session</button>
         </div>}
+        <div role="group" aria-label="Task mode" className="grid grid-cols-2 gap-1.5">
+          <button type="button" aria-pressed={!researchMode} className={!researchMode ? primary : normal} onClick={() => setResearchMode(false)}>General task</button>
+          <button type="button" aria-pressed={researchMode} className={researchMode ? primary : normal} onClick={() => setResearchMode(true)}>Research task</button>
+        </div>
         <label className="block text-xs text-slate-300">Instructions
           <textarea ref={composeRef} value={prompt} onChange={event => setPrompt(event.target.value)} rows={5} maxLength={16000}
             placeholder="Describe exactly what Hermes should do…"
             className="mt-1.5 w-full resize-y rounded-lg border border-cyan-500/25 bg-[#040d1b] p-3 text-sm text-white placeholder:text-slate-500 focus:outline-none focus:border-cyan-300" />
         </label>
+        {researchMode && <ResearchControlsPanel value={research} onChange={setResearch} domains={researchDomains} onDomainsChange={setResearchDomains} eventsAvailable={capability?.events === true} />}
         <label className="block text-xs text-slate-300">Working folder (optional)
           <input value={workingFolder} onChange={event => setWorkingFolder(event.target.value)} maxLength={1000} placeholder="C:\\Users\\you\\Desktop\\Project"
             className="mt-1.5 w-full rounded-lg border border-cyan-500/25 bg-[#040d1b] px-3 py-2 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-cyan-300" />
@@ -283,7 +298,7 @@ export function HermesAgentCenter({ onOpenAiRouter }: { onOpenAiRouter: () => vo
           {selected.status === 'queued' && <><button className={primary} disabled={!canStart} onClick={() => start(selected)}><Play className="size-3.5" /> Start</button><button className={danger} disabled={busy} onClick={() => stop(selected)}><Square className="size-3.5" /> Remove from queue</button></>}
           {active(selected) && selected.runId && selected.status !== 'stopping' && <button className={danger} disabled={busy || !capability?.stop} onClick={() => stop(selected)}><Square className="size-3.5" /> Stop run</button>}
           {selected.status === 'unknown' && <button className={danger} disabled={busy} onClick={() => taskAction(selected, 'acknowledge', 'Only continue after checking the Hermes gateway and confirming no work is still running. This clears the local execution slot but does NOT stop or resolve the Hermes run. Acknowledge the uncertain outcome?')}>Acknowledge unknown</button>}
-          {selected.status === 'completed' && <button className={normal} onClick={() => { setContinuedFrom(selected); setWorkingFolder(selected.workingFolder || ''); composeRef.current?.scrollIntoView({ block: 'nearest' }); composeRef.current?.focus(); }}><RotateCcw className="size-3.5" /> Continue session</button>}
+          {selected.status === 'completed' && <button className={normal} onClick={() => { setContinuedFrom(selected); setWorkingFolder(selected.workingFolder || ''); setResearchMode(Boolean(selected.research)); if (selected.research) { setResearch(selected.research); setResearchDomains(selected.research.allowedDomains.join(', ')); } composeRef.current?.scrollIntoView({ block: 'nearest' }); composeRef.current?.focus(); }}><RotateCcw className="size-3.5" /> Continue session</button>}
           {terminal(selected) && <button className={danger} disabled={busy} onClick={() => taskAction(selected, 'remove', 'Delete the local task history? This does not delete Hermes session history or files it created.')}><Trash2 className="size-3.5" /> Delete history</button>}
         </div>
       </div>
@@ -298,6 +313,7 @@ export function HermesAgentCenter({ onOpenAiRouter }: { onOpenAiRouter: () => vo
               <button disabled={busy} className={danger} onClick={() => taskAction(selected, 'approval', 'Deny this specific tool action?', { choice: 'deny', requestId: approval.requestId, generation: approval.generation })}>Deny</button></div>
           </div>)}
       </div>}
+      <ResearchTaskDetails task={selected} />
       {selected.error && <div className="text-xs text-rose-200">{selected.error}</div>}
       <div className="grid lg:grid-cols-2 gap-4">
         <div className="min-w-0 space-y-3">
@@ -317,7 +333,7 @@ export function HermesAgentCenter({ onOpenAiRouter }: { onOpenAiRouter: () => vo
             {selected.history.map((event, index) => <div key={event.at + index} className="flex text-xs gap-2"><span className="text-slate-500 whitespace-nowrap">{timestamp(event.at)}</span><span className="text-slate-200">{event.message}</span></div>)}
             {selected.id === activeTask?.id && liveEvents.map((event, index) => <div key={event.at + index} className="flex text-xs gap-2"><span className="text-slate-500 whitespace-nowrap">{timestamp(event.at)}</span><span className="text-cyan-200">{event.text}</span></div>)}
           </div>
-          {active(selected) && <p className="text-[11px] text-slate-400">{liveState}. Tool events are live-only without argument or result previews; status changes persist.</p>}
+          {active(selected) && <p className="text-[11px] text-slate-400">{selected.research ? 'Research tool starts are monitored by the backend budget counter; status and safety metadata persist.' : `${liveState}. Tool events are live-only without argument or result previews; status changes persist.`}</p>}
         </div>
       </div>
     </section>}

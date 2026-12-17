@@ -340,6 +340,24 @@ export class LocalBrainDatabase {
         ON hermes_tasks ((1))
         WHERE status NOT IN ('queued', 'completed', 'failed', 'cancelled', 'interrupted');
 
+      -- Safety-control metadata only; never store prompts, note content, or
+      -- credentials here. The watchdog can request stop while the vault is locked.
+      CREATE TABLE IF NOT EXISTS hermes_research_guards (
+        task_id TEXT PRIMARY KEY REFERENCES hermes_tasks(id) ON DELETE CASCADE,
+        run_id TEXT NOT NULL,
+        gateway_base TEXT NOT NULL,
+        deadline_ms INTEGER NOT NULL,
+        max_tool_calls INTEGER NOT NULL,
+        observed_tool_calls INTEGER NOT NULL DEFAULT 0,
+        telemetry TEXT NOT NULL,
+        settled INTEGER NOT NULL DEFAULT 0,
+        stop_reason TEXT,
+        stop_requested_at TEXT,
+        last_attempt_ms INTEGER NOT NULL DEFAULT 0,
+        gateway_status TEXT,
+        warning TEXT
+      );
+
       CREATE TABLE IF NOT EXISTS security_audit_log (
         id TEXT PRIMARY KEY,
         event_type TEXT NOT NULL,

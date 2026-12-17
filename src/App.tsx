@@ -3043,7 +3043,7 @@ export default function App() {
                   onOpenSimulationTab={() => void handleSwitchWorkspaceMode('simulation')}
                 />
               ) : centerTab === 'agent-center' ? (
-                <HermesAgentCenter onOpenAiRouter={() => setCenterTab('ai-router')} />
+                <HermesAgentCenter onOpenAiRouter={() => setCenterTab('ai-router')} onVaultChanged={() => void syncVaultToMap()} />
               ) : (
                 <CenterSubViews
                   activeTab={centerTab}

@@ -1,3 +1,4 @@
+import { ResearchGuard, researchInstructions, validateResearch } from './researchGuard.ts';
 import { randomUUID } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import os from 'node:os';
@@ -105,8 +106,36 @@ export class HermesControl {
   private gateway = new Gateway();
   private operation = false;
   private directChats = 0;
+  private researchGuard: ResearchGuard;
+  private watchdogTimer?: ReturnType<typeof setInterval>;
 
-  constructor(private db: LocalBrainDatabase, private security: SecurityManager) {}
+  constructor(private db: LocalBrainDatabase, private security: SecurityManager) {
+    this.researchGuard = new ResearchGuard(db, this.gateway);
+  }
+
+  // Deliberately independent of browser polling and of the master-password
+  // session: only already-authorized, persisted run-control metadata is used.
+  async tickResearchWatchdog() {
+    if (this.operation) return;
+    // The guard does not participate in normal task operations when inactive.
+    if (!this.db.db.prepare('SELECT 1 FROM hermes_research_guards WHERE settled=0 LIMIT 1').get()) return;
+    this.operation = true;
+    try { await this.researchGuard.tick(); } finally { this.operation = false; }
+  }
+
+  startResearchWatchdog() {
+    if (this.watchdogTimer) return;
+    const tick = () => void this.tickResearchWatchdog().catch(() => { /* status surfaced by next tick */ });
+    this.watchdogTimer = setInterval(tick, 2000);
+    this.watchdogTimer.unref();
+    tick();
+  }
+
+  stopResearchWatchdog() {
+    if (this.watchdogTimer) clearInterval(this.watchdogTimer);
+    this.watchdogTimer = undefined;
+    this.researchGuard.shutdown();
+  }
 
   private assertUnlocked() {
     if (this.security.isLocked()) throw new HermesControlError(401, 'Unlock Second Brain first.');
@@ -118,7 +147,7 @@ export class HermesControl {
 
   private asPublic(task: StoredTask): HermesTask {
     const { gatewayBase: _gateway, ...rest } = task;
-    return rest;
+    return { ...rest, ...(task.research ? { researchProgress: this.researchGuard.progress(task.id) } : {}) };
   }
 
   private get(id: string): StoredTask {
@@ -145,6 +174,7 @@ export class HermesControl {
     if (TERMINAL.has(status)) {
       task.finishedAt = at;
       task.approvals = [];
+      if (task.research) this.researchGuard.settle(task.id, status);
     }
     this.save(task);
   }
@@ -176,6 +206,11 @@ export class HermesControl {
     if ((this.db.db.prepare('SELECT count(*) AS count FROM hermes_tasks').get() as { count: number }).count >= MAX_TASKS) {
       throw new HermesControlError(409, 'Task history is full. Remove a completed task before adding another.');
     }
+    let research: StoredTask['research'];
+    if (body.research !== undefined) {
+      try { research = validateResearch(body.research); }
+      catch (error) { throw new HermesControlError(400, error instanceof Error ? error.message : 'Invalid research controls.'); }
+    }
     let sessionId = `second-brain-${randomUUID()}`;
     let continuedFrom: string | undefined;
     let gatewayBase: string | undefined;
@@ -191,7 +226,7 @@ export class HermesControl {
     }
     const at = now();
     const task: StoredTask = { id: randomUUID(), status: 'queued', prompt, workingFolder: workingFolder || undefined,
-      sessionId, continuedFrom, gatewayBase, createdAt: at, updatedAt: at, approvals: [],
+      research, sessionId, continuedFrom, gatewayBase, createdAt: at, updatedAt: at, approvals: [],
       history: [{ at, message: 'Added to local queue. Waiting for explicit start.' }] };
     this.save(task);
     return this.asPublic(task);
@@ -206,8 +241,15 @@ export class HermesControl {
       try {
         const task = this.unpack(row);
         if (!task.runId && task.status === 'submitting') {
-          // A previous process may have died after dispatch. Never replay it.
-          this.transition(task, 'unknown', 'Submission outcome is unknown. Inspect Hermes before acknowledging.');
+          const admitted = task.research ? this.researchGuard.getRecovery(task.id) : undefined;
+          if (admitted) {
+            task.runId = admitted.runId; task.gatewayBase = admitted.gatewayBase;
+            this.transition(task, 'running', 'Recovered the persisted research run identity.');
+            try { await this.refresh(task); } catch (error) { connectionWarning = errorText(error); }
+          } else {
+            // A previous process may have died after dispatch. Never replay it.
+            this.transition(task, 'unknown', 'Submission outcome is unknown. Inspect Hermes before acknowledging.');
+          }
         } else if (task.runId) {
           try { await this.refresh(task); }
           catch (error) {
@@ -294,7 +336,8 @@ export class HermesControl {
       if (endpoint !== hermesBaseUrl()) throw new HermesControlError(409, 'Gateway endpoint changed; check the connection and start again.');
       if (!cap.runs || !cap.stop) throw new HermesControlError(409, cap.runs ? 'Gateway does not advertise safe stop controls.' : cap.message);
       this.assertUnlocked();
-      const input = task.workingFolder ? `Working folder requested by user (not a sandbox): ${task.workingFolder}\n\n${task.prompt}` : task.prompt;
+      const objective = task.workingFolder ? `Working folder requested by user (not a sandbox): ${task.workingFolder}\n\n${task.prompt}` : task.prompt;
+      const input = task.research ? researchInstructions(task.research, objective) : objective;
       // Continuation grants access to the gateway's saved transcript. Check
       // the locally known prior instructions/output against current policy;
       // stale or removed ancestry requires a new session.
@@ -325,9 +368,10 @@ export class HermesControl {
           input: this.security.getPolicy().redactSecretsBeforeCloud ? redactSensitiveText(input) : input,
           session_id: task.sessionId,
         }, idempotencyKey: task.id });
-        this.assertUnlocked();
         const runId = safeId(response.run_id);
         if (!runId) throw new HermesControlError(502, 'Gateway did not return a valid run ID.');
+        if (task.research) this.researchGuard.admit(task.id, runId, task.gatewayBase!, task.startedAt!, task.research, cap.events);
+        this.assertUnlocked();
         task.runId = runId;
         task.sessionId = safeId(response.session_id) || task.sessionId;
         task.gatewayStatus = string(response.status, 80) || 'started';
@@ -362,6 +406,7 @@ export class HermesControl {
         this.assertUnlocked();
         this.requireTaskGateway(task);
         await this.gateway.json('/runs/' + task.runId + '/stop', { body: {} });
+        if (task.research) this.researchGuard.manualStop(task.id);
         this.transition(task, 'stopping', 'Stop requested; waiting for Hermes to confirm termination.');
       }
       return this.asPublic(task);
@@ -384,6 +429,7 @@ export class HermesControl {
       if (task.status !== 'waiting_for_approval' || !pending) throw new HermesControlError(409, 'Approval is no longer pending or its identity changed.');
       this.assertUnlocked();
       if (body.choice === 'once') {
+        if (task.research && this.researchGuard.isLimitReached(task.id)) throw new HermesControlError(409, 'Research limit reached; additional execution cannot be approved.');
         const result = this.security.evaluateLocalOnlyPrivacyLock({
           providerLocality: 'remote', providerName: 'Hermes Agent (upstream unverified)',
           actionLabel: 'Hermes tool approval', textSamples: [task.prompt, pending.description],
@@ -419,6 +465,7 @@ export class HermesControl {
     const task = this.get(id);
     if (!safeId(task.runId) || TERMINAL.has(task.status)) throw new HermesControlError(409, 'No live run is available.');
     this.requireTaskGateway(task);
+    if (task.research) throw new HermesControlError(409, 'Research runs use the backend tool-call monitor.');
     return this.gateway.request('/runs/' + task.runId + '/events', { signal, stream: true });
   }
 }
