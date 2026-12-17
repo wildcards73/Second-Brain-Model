@@ -297,12 +297,12 @@ Open **`Security`** (shield button in the top-right header) to manage all local 
 4. Select any discovered local model to use it across Quick Query, Folder Ingestion, Brain Scan, Auto-Tag, Ask My Notes, and Node Inspector.
 
 ### 3. Capture Quick Notes & Let Filing Rules Route Them
-1. Press **`Ctrl+Shift+N`** (or **`Alt+N`**) from anywhere, or click inside the bottom quick-capture bar.
+1. Press **`Ctrl+Shift+N`** (or **`Alt+N`**) from any unlocked page, or select **Actions** on the Knowledge Map, to open the on-demand capture dialog.
 2. Type your note (optional tags like `#projects` or `#private`) and press **`Enter`** (`Shift+Enter` for new lines).
 3. Second Brain OS saves a Markdown file via `Explicit Folder -> Filing Rules -> Confident Local Match -> Inbox` and offers **Open**, **Move** (with *"Always file similar notes here"*), and **Undo Filing**.
 
 ### 4. Import a Folder & Organize with Brain Scan + Auto-Tag
-1. Click **`Connect Folder`** in the bottom strip, pick your folder, select **Read, Summarize & Tag** (or metadata-only), review domain suggestions, and commit.
+1. Open **Actions** on the Knowledge Map, then click **`Connect Folder`**, pick your folder, select **Read, Summarize & Tag** (or metadata-only), review domain suggestions, and commit.
 2. Click **`Auto-Tag & Link`** to normalize tags across notes and wire cross-domain links from shared canonical tags.
 3. Click **`Brain Scan`** to detect clusters under Main Domains, review proposed sub-domains (`Quick / Depth-1` default prevents over-splitting), optionally lock finished domains, and apply changes to both the graph and vault folders.
 
@@ -330,7 +330,7 @@ Open **`Security`** (shield button in the top-right header) to manage all local 
 
 | Shortcut | Action |
 | :--- | :--- |
-| `Ctrl+Shift+N` or `Alt+N` | Switch to Knowledge Map and focus the Quick Note bar |
+| `Ctrl+Shift+N` or `Alt+N` | Open the Workspace actions dialog and focus Quick Note without changing tabs |
 | `Enter` (in Quick Note) | Immediately save Quick Note as a Markdown `.md` file |
 | `Shift+Enter` (in Quick Note) | Insert a newline in the Quick Note editor |
 | `Ctrl+/` | Toggle the floating Live AI Chat & Program Troubleshooter widget |
