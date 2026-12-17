@@ -1,9 +1,6 @@
-import { HERMES_CONSENT_MESSAGE } from '../utils/hermesConsent';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
-  AppWindow,
-  BookmarkPlus,
   Check,
   CheckCircle2,
   ChevronDown,
@@ -15,17 +12,12 @@ import {
   HardDrive,
   History,
   Loader2,
-  Maximize2,
-  MessageSquare,
-  Minimize2,
-  PanelBottom,
   Play,
   RefreshCw,
   RotateCcw,
   Search,
   Send,
   ShieldAlert,
-  Sparkles,
   Terminal,
   Wrench,
   X,
@@ -34,7 +26,6 @@ import type {
   BackendProviderId,
   ProviderModelOption,
   ProviderStatusItem,
-  RetrievedPassageItem,
   TroubleshootProposalItem,
   TroubleshootRevisionItem,
   TroubleshootRuntimeState,
@@ -42,7 +33,8 @@ import type {
 import { apiFetch } from '../utils/securityClient';
 import type { SelectedBackendTarget } from '../utils/aiProviderSync';
 
-export type LiveChatWidgetMode = 'chat' | 'preview-changes' | 'troubleshoot';
+export type AskChatMode = 'chat' | 'preview-changes' | 'troubleshoot';
+type ProgramToolsMode = Exclude<AskChatMode, 'chat'>;
 
 type ProposalFilterTab = 'pending' | 'all' | 'applied' | 'rejected';
 
@@ -65,7 +57,6 @@ interface ChatMessageItem {
   content: string;
   providerId?: BackendProviderId;
   modelId?: string;
-  citations?: RetrievedPassageItem[];
   inspectedFiles?: string[];
   suggestedCommands?: string[];
   proposalIds?: string[];
@@ -73,65 +64,42 @@ interface ChatMessageItem {
 }
 
 interface PendingCloudConfirmation {
-  mode: LiveChatWidgetMode;
+  mode: ProgramToolsMode;
   providerId: BackendProviderId;
   providerName: string;
   modelId: string;
   destination: string;
   question: string;
   items: string[];
+  requestKey: string;
 }
 
-interface LiveAiChatWidgetProps {
+interface ProgramToolsViewProps {
   isOpen: boolean;
-  mode: LiveChatWidgetMode;
+  mode: ProgramToolsMode;
   activeBackendTarget: SelectedBackendTarget;
   activeRouterProviderName: string;
-  onOpen: (mode?: LiveChatWidgetMode) => void;
-  onClose: () => void;
-  onChangeMode: (mode: LiveChatWidgetMode) => void;
+  onChangeMode: (mode: AskChatMode) => void;
   onSelectBackendEngine: (
     providerId: BackendProviderId,
     modelId: string,
     customBaseUrl?: string
   ) => void;
-  onVaultChanged?: () => void;
 }
 
-export const LiveAiChatWidget: React.FC<LiveAiChatWidgetProps> = ({
+export const ProgramToolsView: React.FC<ProgramToolsViewProps> = ({
   isOpen,
   mode,
   activeBackendTarget,
   activeRouterProviderName,
-  onOpen,
-  onClose,
   onChangeMode,
   onSelectBackendEngine,
-  onVaultChanged,
 }) => {
-  const [expanded, setExpanded] = useState(false);
-  const [windowLayout, setWindowLayout] = useState<'window' | 'docked'>(() => {
-    try {
-      const saved = window.localStorage.getItem('sb-live-ai-window-layout');
-      return saved === 'docked' ? 'docked' : 'window';
-    } catch {
-      return 'window';
-    }
-  });
-  const [dragOffset, setDragOffset] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
-  const [hasDragged, setHasDragged] = useState(false);
   const [providers, setProviders] = useState<ProviderStatusItem[]>([]);
   const [dropdownOpen, setDropdownOpen] = useState(false);
   const [modelSearch, setModelSearch] = useState('');
 
-  // General / Vault Chat state
-  const [useVaultNotes, setUseVaultNotes] = useState(false);
   const isHermes = activeBackendTarget.providerId === 'hermes';
-  useEffect(() => {
-    if (isHermes) setUseVaultNotes(false);
-  }, [isHermes]);
-  const [chatSessionId, setChatSessionId] = useState<string | undefined>(undefined);
-  const [chatMessages, setChatMessages] = useState<ChatMessageItem[]>([]);
 
   // Live Troubleshoot & Preview Changes shared state
   const [troubleshootSessionId, setTroubleshootSessionId] = useState<string | undefined>(undefined);
@@ -219,44 +187,24 @@ export const LiveAiChatWidget: React.FC<LiveAiChatWidgetProps> = ({
   }, []);
 
   useEffect(() => {
-    void loadTroubleshootContext();
-  }, [loadTroubleshootContext]);
-
-  useEffect(() => {
     if (!isOpen) return;
-    setDragOffset({ x: 0, y: 0 });
-    setHasDragged(false);
     void loadProviders();
-    if (mode !== 'chat') {
-      void loadTroubleshootContext();
-    }
-    setTimeout(() => textareaRef.current?.focus(), 60);
+    void loadTroubleshootContext();
+    const timer = window.setTimeout(() => textareaRef.current?.focus(), 60);
+    return () => window.clearTimeout(timer);
   }, [isOpen, mode, loadProviders, loadTroubleshootContext]);
-
-  useEffect(() => {
-    try {
-      window.localStorage.setItem('sb-live-ai-window-layout', windowLayout);
-    } catch {
-      // Ignore storage error
-    }
-  }, [windowLayout]);
 
   useEffect(() => {
     if (!isOpen) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        if (dropdownOpen) {
-          setDropdownOpen(false);
-        } else if (filePickerOpen) {
-          setFilePickerOpen(false);
-        } else {
-          onClose();
-        }
+        if (dropdownOpen) setDropdownOpen(false);
+        else if (filePickerOpen) setFilePickerOpen(false);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [isOpen, dropdownOpen, filePickerOpen, onClose]);
+  }, [isOpen, dropdownOpen, filePickerOpen]);
 
   useEffect(() => {
     const onDocClick = (e: MouseEvent) => {
@@ -271,7 +219,9 @@ export const LiveAiChatWidget: React.FC<LiveAiChatWidgetProps> = ({
     return () => document.removeEventListener('mousedown', onDocClick);
   }, []);
 
-  const activeMessages = mode === 'chat' ? chatMessages : troubleshootMessages;
+  const activeMessages = troubleshootMessages;
+  const requestKey = JSON.stringify([mode, activeBackendTarget.providerId, activeBackendTarget.modelId, activeBackendTarget.customBaseUrl, draft.trim(), pinnedFiles]);
+  useEffect(() => { setCloudConfirm(null); }, [isOpen, requestKey]);
 
   useEffect(() => {
     if (isOpen && mode !== 'preview-changes') {
@@ -399,176 +349,113 @@ export const LiveAiChatWidget: React.FC<LiveAiChatWidgetProps> = ({
     }
 
     if (isHermes) {
-      if (mode !== 'chat' || useVaultNotes) {
-        setErrorBanner('Hermes requires Direct Chat without vault notes. Select another provider for troubleshooting or code previews.');
-        return;
-      }
-      if (!window.confirm(HERMES_CONSENT_MESSAGE)) return;
+      setErrorBanner('Hermes requires Direct Chat. Return to Ask & Chat or select another provider for troubleshooting or code previews.');
+      return;
+    }
+
+    if (confirmCloudSend && cloudConfirm?.requestKey !== requestKey) {
+      setCloudConfirm(null);
+      setErrorBanner('The request changed. Send it again to review a new confirmation.');
+      return;
     }
 
     setSending(true);
     setErrorBanner(null);
     setInfoNotice(null);
 
-    const history = (isHermes ? [] : activeMessages.slice(-8)).map((m) => ({
+    const history = activeMessages.slice(-8).map((m) => ({
       role: m.role,
       content: m.content,
     }));
 
     try {
-      if (mode === 'chat') {
-        const res = await apiFetch('/api/chat/send', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            sessionId: chatSessionId,
-            providerId: activeBackendTarget.providerId,
-            modelId: activeBackendTarget.modelId,
-            customBaseUrl: activeBackendTarget.customBaseUrl,
-            question,
-            isAskMyNotes: useVaultNotes,
-            history,
-            confirmCloudSend,
-            confirmAgentSend: isHermes,
-          }),
+      const res = await apiFetch('/api/troubleshoot/chat', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          sessionId: troubleshootSessionId,
+          mode,
+          providerId: activeBackendTarget.providerId,
+          modelId: activeBackendTarget.modelId,
+          customBaseUrl: activeBackendTarget.customBaseUrl,
+          question,
+          pinnedFiles,
+          history,
+          confirmCloudSend,
+        }),
+      });
+      const data = await res.json();
+
+      if (res.status === 409 && data.requiresCloudConfirmation && data.preview) {
+        setCloudConfirm({
+          mode,
+          providerId: data.preview.providerId,
+          providerName: data.preview.providerName,
+          modelId: data.preview.modelId,
+          destination: data.preview.destination,
+          question,
+          requestKey,
+          items: Array.isArray(data.preview.inspectedFiles)
+            ? (data.preview.inspectedFiles as string[])
+            : [],
         });
-        const data = await res.json();
-
-        if (res.status === 409 && data.requiresCloudConfirmation && data.preview) {
-          const excerpts = Array.isArray(data.preview.excerpts)
-            ? (data.preview.excerpts as RetrievedPassageItem[]).map(
-                (ex) => `[${ex.citationId}] ${ex.title} (${ex.relativePath})`
-              )
-            : [];
-          setCloudConfirm({
-            mode: 'chat',
-            providerId: data.preview.providerId,
-            providerName: data.preview.providerName,
-            modelId: data.preview.modelId,
-            destination: data.preview.destination,
-            question,
-            items: excerpts.length ? excerpts : ['Direct chat prompt (no vault excerpts attached)'],
-          });
-          setSending(false);
-          return;
-        }
-
-        if (!res.ok) {
-          setErrorBanner(data.error || `Chat failed (${res.status}). Your draft is preserved.`);
-          setSending(false);
-          return;
-        }
-
-        setCloudConfirm(null);
-        setChatSessionId(data.sessionId);
-        const nowTime = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-        setChatMessages((prev) => [
-          ...prev,
-          {
-            id: `u-${Date.now()}`,
-            role: 'user',
-            content: question,
-            createdAt: nowTime,
-          },
-          {
-            id: `a-${Date.now()}`,
-            role: 'assistant',
-            content: String(data.answer || ''),
-            providerId: activeBackendTarget.providerId,
-            modelId: activeBackendTarget.modelId,
-            citations: Array.isArray(data.citations) ? (data.citations as RetrievedPassageItem[]) : [],
-            createdAt: nowTime,
-          },
-        ]);
-        setDraft('');
-      } else {
-        const res = await apiFetch('/api/troubleshoot/chat', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            sessionId: troubleshootSessionId,
-            mode,
-            providerId: activeBackendTarget.providerId,
-            modelId: activeBackendTarget.modelId,
-            customBaseUrl: activeBackendTarget.customBaseUrl,
-            question,
-            pinnedFiles,
-            history,
-            confirmCloudSend,
-          }),
-        });
-        const data = await res.json();
-
-        if (res.status === 409 && data.requiresCloudConfirmation && data.preview) {
-          setCloudConfirm({
-            mode,
-            providerId: data.preview.providerId,
-            providerName: data.preview.providerName,
-            modelId: data.preview.modelId,
-            destination: data.preview.destination,
-            question,
-            items: Array.isArray(data.preview.inspectedFiles)
-              ? (data.preview.inspectedFiles as string[])
-              : [],
-          });
-          setSending(false);
-          return;
-        }
-
-        if (!res.ok) {
-          setErrorBanner(
-            data.error || `Request failed (${res.status}). Your draft was kept intact.`
-          );
-          setSending(false);
-          return;
-        }
-
-        setCloudConfirm(null);
-        setTroubleshootSessionId(data.sessionId);
-        if (data.runtimeState) setRuntimeState(data.runtimeState as TroubleshootRuntimeState);
-
-        const staged = Array.isArray(data.proposals)
-          ? (data.proposals as TroubleshootProposalItem[])
-          : [];
-        if (staged.length > 0) {
-          setProposalsById((prev) => {
-            const next = { ...prev };
-            for (const p of staged) next[p.id] = p;
-            return next;
-          });
-          if (mode === 'preview-changes') {
-            setProposalFilter('pending');
-          }
-          setInfoNotice(
-            `Staged ${staged.length} proposed ${staged.length === 1 ? 'change' : 'changes'} for preview. No files were edited yet — click Approve & Apply to write to disk.`
-          );
-        }
-
-        const nowTime = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-        setTroubleshootMessages((prev) => [
-          ...prev,
-          {
-            id: `tu-${Date.now()}`,
-            role: 'user',
-            content: question,
-            createdAt: nowTime,
-          },
-          {
-            id: `ta-${Date.now()}`,
-            role: 'assistant',
-            content: String(data.reply || ''),
-            providerId: data.usedProvider?.providerId ?? activeBackendTarget.providerId,
-            modelId: data.usedProvider?.modelId ?? activeBackendTarget.modelId,
-            inspectedFiles: Array.isArray(data.inspectedFiles) ? (data.inspectedFiles as string[]) : [],
-            suggestedCommands: Array.isArray(data.suggestedCommands)
-              ? (data.suggestedCommands as string[])
-              : [],
-            proposalIds: staged.map((p) => p.id),
-            createdAt: nowTime,
-          },
-        ]);
-        setDraft('');
+        setSending(false);
+        return;
       }
+
+      if (!res.ok) {
+        setErrorBanner(
+          data.error || `Request failed (${res.status}). Your draft was kept intact.`
+        );
+        setSending(false);
+        return;
+      }
+
+      setCloudConfirm(null);
+      setTroubleshootSessionId(data.sessionId);
+      if (data.runtimeState) setRuntimeState(data.runtimeState as TroubleshootRuntimeState);
+
+      const staged = Array.isArray(data.proposals)
+        ? (data.proposals as TroubleshootProposalItem[])
+        : [];
+      if (staged.length > 0) {
+        setProposalsById((prev) => {
+          const next = { ...prev };
+          for (const p of staged) next[p.id] = p;
+          return next;
+        });
+        if (mode === 'preview-changes') {
+          setProposalFilter('pending');
+        }
+        setInfoNotice(
+          `Staged ${staged.length} proposed ${staged.length === 1 ? 'change' : 'changes'} for preview. No files were edited yet — click Approve & Apply to write to disk.`
+        );
+      }
+
+      const nowTime = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+      setTroubleshootMessages((prev) => [
+        ...prev,
+        {
+          id: `tu-${Date.now()}`,
+          role: 'user',
+          content: question,
+          createdAt: nowTime,
+        },
+        {
+          id: `ta-${Date.now()}`,
+          role: 'assistant',
+          content: String(data.reply || ''),
+          providerId: data.usedProvider?.providerId ?? activeBackendTarget.providerId,
+          modelId: data.usedProvider?.modelId ?? activeBackendTarget.modelId,
+          inspectedFiles: Array.isArray(data.inspectedFiles) ? (data.inspectedFiles as string[]) : [],
+          suggestedCommands: Array.isArray(data.suggestedCommands)
+            ? (data.suggestedCommands as string[])
+            : [],
+          proposalIds: staged.map((p) => p.id),
+          createdAt: nowTime,
+        },
+      ]);
+      setDraft('');
     } catch (err) {
       setErrorBanner(
         err instanceof Error
@@ -715,32 +602,6 @@ export const LiveAiChatWidget: React.FC<LiveAiChatWidgetProps> = ({
       setErrorBanner(err instanceof Error ? err.message : 'Unable to verify build.');
     } finally {
       setVerifying(false);
-    }
-  };
-
-  const handleSaveAsNote = async (msg: ChatMessageItem, idx: number) => {
-    const prevUser = [...chatMessages]
-      .slice(0, idx)
-      .reverse()
-      .find((m) => m.role === 'user');
-    try {
-      const res = await apiFetch('/api/chat/save-note', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          title: `AI Chat - ${(prevUser?.content || 'Note').slice(0, 44)}`,
-          question: prevUser?.content || '',
-          answer: msg.content,
-          citations: msg.citations ?? [],
-        }),
-      });
-      if (res.ok) {
-        const data = await res.json();
-        setInfoNotice(`Saved note to ${data.saved.relativePath}`);
-        onVaultChanged?.();
-      }
-    } catch {
-      // Ignore
     }
   };
 
@@ -928,84 +789,7 @@ export const LiveAiChatWidget: React.FC<LiveAiChatWidgetProps> = ({
     );
   };
 
-  if (!isOpen) {
-    return (
-      <div className="fixed bottom-4 right-4 z-40 flex items-center gap-2">
-        <button
-          type="button"
-          onClick={() => onOpen('preview-changes')}
-          title="Open Preview Changes mode to propose & approve local code edits"
-          className="hud-panel px-3 py-2 flex items-center gap-1.5 text-xs font-medium text-amber-100 hover:border-amber-300 transition-colors cursor-pointer whitespace-nowrap shrink-0"
-        >
-          <GitCompare className="w-3.5 h-3.5 text-amber-300" />
-          <span>Preview Changes</span>
-          {pendingProposals.length > 0 && (
-            <span className="font-mono text-[11px] text-amber-300 tabular-nums">
-              ({pendingProposals.length})
-            </span>
-          )}
-        </button>
-
-        <button
-          type="button"
-          onClick={() => onOpen('chat')}
-          title="Open Live AI Chat & Preview Changes Console (Ctrl+/)"
-          className="hud-panel hud-panel-glow px-3.5 py-2 flex items-center gap-2 text-xs font-semibold text-white hover:border-cyan-300 transition-colors cursor-pointer whitespace-nowrap shrink-0"
-        >
-          <MessageSquare className="w-4 h-4 text-cyan-300" />
-          <span>Talk to AI</span>
-          <span className="text-slate-400">·</span>
-          <span className="font-mono text-[11px] text-cyan-200 max-w-[150px] truncate">
-            {activeBackendTarget.canExecuteViaBackend
-              ? activeBackendTarget.displayName
-              : activeRouterProviderName}
-          </span>
-        </button>
-      </div>
-    );
-  }
-
-  const startWindowDrag = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (windowLayout !== 'window') return;
-    if ((e.target as HTMLElement).closest('button, input, select, a')) return;
-    e.preventDefault();
-    const startX = e.clientX;
-    const startY = e.clientY;
-    const origX = dragOffset.x;
-    const origY = dragOffset.y;
-
-    const handleMove = (moveEvent: PointerEvent) => {
-      const dx = moveEvent.clientX - startX;
-      const dy = moveEvent.clientY - startY;
-      if (Math.hypot(dx, dy) > 3) {
-        setHasDragged(true);
-      }
-      const maxX = Math.max(120, Math.round(window.innerWidth * 0.42));
-      const maxY = Math.max(100, Math.round(window.innerHeight * 0.36));
-      setDragOffset({
-        x: Math.max(-maxX, Math.min(maxX, origX + dx)),
-        y: Math.max(-maxY, Math.min(maxY, origY + dy)),
-      });
-    };
-
-    const handleUp = () => {
-      window.removeEventListener('pointermove', handleMove);
-      window.removeEventListener('pointerup', handleUp);
-    };
-
-    window.addEventListener('pointermove', handleMove);
-    window.addEventListener('pointerup', handleUp);
-  };
-
-  const isStandaloneWindow = windowLayout === 'window';
-
-  const widthClass = isStandaloneWindow
-    ? expanded
-      ? 'w-[min(96vw,1060px)] h-[min(90vh,820px)]'
-      : 'w-[min(94vw,760px)] h-[min(84vh,680px)]'
-    : expanded
-      ? 'w-[min(96vw,780px)] h-[min(86vh,720px)]'
-      : 'w-[min(94vw,540px)] h-[min(84vh,640px)]';
+  if (!isOpen) return null;
 
   const latestPreviewReply =
     mode === 'preview-changes'
@@ -1013,54 +797,8 @@ export const LiveAiChatWidget: React.FC<LiveAiChatWidgetProps> = ({
       : null;
 
   return (
-    <>
-      {isStandaloneWindow && !hasDragged && (
-        <div
-          onClick={onClose}
-          className="fixed inset-0 z-40 bg-[#020713]/65 backdrop-blur-[2px]"
-          aria-hidden="true"
-        />
-      )}
-      <div
-        className={`fixed z-50 ${widthClass} ${
-          isStandaloneWindow ? '' : 'bottom-4 right-4'
-        } hud-panel hud-panel-glow flex flex-col overflow-hidden bg-[#040e1f]/98 shadow-[0_24px_64px_rgba(0,0,0,0.85)]`}
-        style={
-          isStandaloneWindow
-            ? {
-                left: '50%',
-                top: '50%',
-                transform: `translate(calc(-50% + ${dragOffset.x}px), calc(-50% + ${dragOffset.y}px))`,
-              }
-            : undefined
-        }
-        role="dialog"
-        aria-modal={isStandaloneWindow && !hasDragged}
-        aria-label="Live AI Console and Preview Changes"
-      >
-        {/* Top Bar (drag handle in standalone window mode) */}
-        <div
-          onPointerDown={startWindowDrag}
-          className={`px-3.5 py-2.5 border-b border-cyan-500/25 bg-[#051022] flex items-center justify-between gap-2 ${
-            isStandaloneWindow ? 'cursor-move select-none' : ''
-          }`}
-        >
-          <div className="flex items-center gap-2 min-w-0">
-            {mode === 'preview-changes' ? (
-              <GitCompare className="w-4 h-4 text-amber-300 shrink-0" />
-            ) : mode === 'troubleshoot' ? (
-              <Wrench className="w-4 h-4 text-amber-300 shrink-0" />
-            ) : (
-              <MessageSquare className="w-4 h-4 text-cyan-300 shrink-0" />
-            )}
-            <span
-              className="text-xs font-bold tracking-[0.12em] text-white whitespace-nowrap shrink-0"
-              style={{ fontFamily: 'var(--font-display)' }}
-            >
-              LIVE AI CONSOLE
-            </span>
-          </div>
-
+    <section className="h-full min-h-[520px] flex flex-col overflow-hidden bg-[#040c1a]/60" aria-label="Program tools">
+      <div className="px-3.5 py-2.5 border-b border-cyan-500/25 bg-[#051022] flex flex-wrap items-center justify-between gap-2">
           {/* Mode Switcher */}
           <div className="flex items-center p-0.5 rounded-lg border border-cyan-500/30 bg-[#030916] shrink-0">
             <button
@@ -1069,13 +807,9 @@ export const LiveAiChatWidget: React.FC<LiveAiChatWidgetProps> = ({
                 onChangeMode('chat');
                 setErrorBanner(null);
               }}
-              className={`px-2 py-1 rounded-md text-[11px] font-medium cursor-pointer transition-colors whitespace-nowrap shrink-0 ${
-                mode === 'chat'
-                  ? 'bg-cyan-500/25 text-white border border-cyan-400/50'
-                  : 'text-slate-400 hover:text-slate-200 border border-transparent'
-              }`}
+              className="px-2 py-1 rounded-md text-[11px] font-medium cursor-pointer transition-colors whitespace-nowrap shrink-0 text-slate-400 hover:text-slate-200"
             >
-              AI Chat
+              Back to Chat
             </button>
             <button
               type="button"
@@ -1114,45 +848,7 @@ export const LiveAiChatWidget: React.FC<LiveAiChatWidgetProps> = ({
             </button>
           </div>
 
-          <div className="flex items-center gap-1 shrink-0">
-            <button
-              type="button"
-              onClick={() => {
-                setWindowLayout((prev) => (prev === 'window' ? 'docked' : 'window'));
-                setDragOffset({ x: 0, y: 0 });
-                setHasDragged(false);
-              }}
-              title={
-                isStandaloneWindow
-                  ? 'Dock chat to bottom-right corner'
-                  : 'Open in standalone centered window'
-              }
-              className="p-1.5 rounded border border-cyan-500/25 text-slate-300 hover:text-white hover:border-cyan-400 cursor-pointer"
-            >
-              {isStandaloneWindow ? (
-                <PanelBottom className="w-3.5 h-3.5" />
-              ) : (
-                <AppWindow className="w-3.5 h-3.5" />
-              )}
-            </button>
-            <button
-              type="button"
-              onClick={() => setExpanded((v) => !v)}
-              title={expanded ? 'Compact window' : 'Expand window'}
-              className="p-1.5 rounded border border-cyan-500/25 text-slate-300 hover:text-white hover:border-cyan-400 cursor-pointer"
-            >
-              {expanded ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
-            </button>
-            <button
-              type="button"
-              onClick={onClose}
-              title="Close Live AI Console (Esc)"
-              className="p-1.5 rounded border border-cyan-500/25 text-slate-300 hover:text-white hover:border-cyan-400 cursor-pointer"
-            >
-              <X className="w-3.5 h-3.5" />
-            </button>
-          </div>
-        </div>
+      </div>
 
       {/* Selected Provider & Model Bar */}
       <div className="px-3.5 py-2 border-b border-cyan-500/20 bg-[#061224] flex flex-wrap items-center justify-between gap-2 text-xs">
@@ -1250,18 +946,6 @@ export const LiveAiChatWidget: React.FC<LiveAiChatWidgetProps> = ({
           )}
         </div>
 
-        {mode === 'chat' ? (
-          <label className="inline-flex items-center gap-1.5 text-[11px] text-slate-300 cursor-pointer whitespace-nowrap">
-            <input
-              type="checkbox"
-              disabled={isHermes}
-              checked={useVaultNotes && !isHermes}
-              onChange={(e) => setUseVaultNotes(e.target.checked)}
-              className="accent-cyan-400"
-            />
-            <span>Include Vault Notes</span>
-          </label>
-        ) : (
           <div className="flex items-center gap-1.5 shrink-0">
             <div ref={filePickerRef} className="relative">
               <button
@@ -1342,13 +1026,12 @@ export const LiveAiChatWidget: React.FC<LiveAiChatWidgetProps> = ({
               <span className="tabular-nums">{revisions.filter((r) => !r.reverted).length}</span>
             </button>
           </div>
-        )}
       </div>
 
       {/* Web-Only Engine Guard */}
       {isHermes && (
         <div className="mx-3 my-1 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-200">
-          Hermes may execute tools. Use Direct Chat only. Each message requires confirmation; vault notes and prior messages are not sent.
+          Hermes is available in Direct Chat only. Return to Chat or select another provider for these approval-gated program tools.
         </div>
       )}
       {!activeBackendTarget.canExecuteViaBackend && (
@@ -1380,8 +1063,7 @@ export const LiveAiChatWidget: React.FC<LiveAiChatWidgetProps> = ({
       )}
 
       {/* Runtime Rebuild / Restart Banners in Code Modes */}
-      {mode !== 'chat' &&
-        runtimeState &&
+      {runtimeState &&
         (runtimeState.pendingRebuildNeeded || runtimeState.pendingServerRestartNeeded) && (
           <div className="mx-3 mt-2.5 p-2.5 rounded-lg border border-cyan-400/40 bg-cyan-500/10 text-xs flex flex-wrap items-center justify-between gap-2">
             <div className="text-cyan-100">
@@ -1412,7 +1094,7 @@ export const LiveAiChatWidget: React.FC<LiveAiChatWidgetProps> = ({
         )}
 
       {/* Revision Rollback Drawer */}
-      {mode !== 'chat' && showRevisions && (
+      {showRevisions && (
         <div className="mx-3 mt-2.5 p-2.5 rounded-lg border border-cyan-500/30 bg-[#030916] max-h-40 overflow-y-auto space-y-1.5 text-xs">
           <div className="flex items-center justify-between text-[11px] font-semibold text-cyan-200 border-b border-cyan-500/15 pb-1">
             <span>Applied Change Snapshots (1-Click Revert)</span>
@@ -1554,12 +1236,10 @@ export const LiveAiChatWidget: React.FC<LiveAiChatWidgetProps> = ({
           )}
         </div>
       ) : (
-        /* Messages Area (AI Chat & Troubleshoot Modes) */
+        /* Troubleshooting messages */
         <div className="flex-1 min-h-0 overflow-y-auto p-3.5 space-y-3">
           {activeMessages.length === 0 ? (
             <div className="h-full flex flex-col items-center justify-center text-center px-3 space-y-3">
-              {mode === 'troubleshoot' ? (
-                <>
                   <Wrench className="w-7 h-7 text-amber-300/85" />
                   <div className="space-y-1">
                     <h4 className="text-sm font-semibold text-white">
@@ -1587,29 +1267,9 @@ export const LiveAiChatWidget: React.FC<LiveAiChatWidgetProps> = ({
                       </button>
                     ))}
                   </div>
-                </>
-              ) : (
-                <>
-                  <Sparkles className="w-7 h-7 text-cyan-300/85" />
-                  <div className="space-y-1">
-                    <h4 className="text-sm font-semibold text-white">
-                      Talk Straight From Second Brain OS
-                    </h4>
-                    <p className="text-xs text-slate-300 leading-relaxed max-w-sm">
-                      Chat directly with{' '}
-                      <strong className="text-cyan-200">{activeBackendTarget.displayName}</strong>{' '}
-                      without leaving your map or workspace. Toggle{' '}
-                      <strong className="text-white">Include Vault Notes</strong> anytime for grounded
-                      note answers, or switch to{' '}
-                      <strong className="text-amber-200">Preview Changes</strong> to stage local code
-                      modifications for your approval.
-                    </p>
-                  </div>
-                </>
-              )}
             </div>
           ) : (
-            activeMessages.map((msg, idx) => (
+            activeMessages.map((msg) => (
               <div
                 key={msg.id}
                 className={`rounded-lg p-3 border space-y-2 ${
@@ -1625,16 +1285,6 @@ export const LiveAiChatWidget: React.FC<LiveAiChatWidgetProps> = ({
                       : `${msg.providerId?.toUpperCase() || 'AI'} · ${msg.modelId || ''}`}
                   </span>
                   <div className="flex items-center gap-2">
-                    {msg.role === 'assistant' && mode === 'chat' && (
-                      <button
-                        type="button"
-                        onClick={() => void handleSaveAsNote(msg, idx)}
-                        className="inline-flex items-center gap-1 text-emerald-300 hover:text-emerald-200 cursor-pointer"
-                      >
-                        <BookmarkPlus className="w-3 h-3" />
-                        <span>Save note</span>
-                      </button>
-                    )}
                     <span>{msg.createdAt}</span>
                   </div>
                 </div>
@@ -1678,13 +1328,13 @@ export const LiveAiChatWidget: React.FC<LiveAiChatWidgetProps> = ({
       )}
 
       {/* Inline Cloud Confirmation Card */}
-      {cloudConfirm && (
+      {cloudConfirm?.requestKey === requestKey && (
         <div className="mx-3 mb-2 p-3 rounded-lg border border-amber-400/45 bg-[#081529] space-y-2 text-xs">
           <div className="flex items-start gap-2 text-amber-200">
             <ShieldAlert className="w-4 h-4 shrink-0 mt-0.5" />
             <div>
               <div className="font-semibold text-white">
-                Confirm sending {cloudConfirm.mode === 'chat' ? 'request' : 'program source files'} to{' '}
+                Confirm sending program source files to{' '}
                 {cloudConfirm.providerName}
               </div>
               <div className="text-[11px] text-slate-300 mt-0.5">
@@ -1778,9 +1428,7 @@ export const LiveAiChatWidget: React.FC<LiveAiChatWidgetProps> = ({
             placeholder={
               mode === 'preview-changes'
                 ? 'Describe a code change to preview on local source files (requires Approve & Apply before editing disk)...'
-                : mode === 'troubleshoot'
-                  ? 'Describe an issue or program tweak (Enter asks selected AI; edits wait for your approval)...'
-                  : `Talk with ${activeBackendTarget.displayName}... (Enter sends, Shift+Enter newline)`
+                : 'Describe an issue or program tweak (Enter asks selected AI; edits wait for your approval)...'
             }
             className="flex-1 px-2.5 py-2 rounded-lg border border-cyan-500/35 bg-[#030916] text-xs text-white placeholder-slate-400 focus:outline-none focus:border-cyan-300 resize-none"
           />
@@ -1795,7 +1443,6 @@ export const LiveAiChatWidget: React.FC<LiveAiChatWidgetProps> = ({
           </button>
         </div>
       </div>
-      </div>
-    </>
+    </section>
   );
 };
