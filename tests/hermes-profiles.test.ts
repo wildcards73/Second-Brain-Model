@@ -170,7 +170,7 @@ test('Profile-specific routes and credentials survive queue, stop, approval, SSE
     const realOrgRun=await control.start(realOrg.id,true);
     const realRef='knowledge-organizer/'+realOrgRun.runId;
     assert((await orgCall('get_system_status',{organizerTaskId:org.id})).isError);
-    // Active reviews reject omissions even when the client cached idle schemas.
+    // Before binding, active reviews reject omissions even with an optional cached schema.
     const missingIdResult=await orgCall('list_notes',{limit:5});
     assert(missingIdResult.isError);
     assert((await orgCall('get_note',{id:saved.docId})).isError);
@@ -179,35 +179,73 @@ test('Profile-specific routes and credentials survive queue, stop, approval, SSE
     assert((await orgCall('get_system_status',{})).isError);
     const noEvidence=(await control.list(realOrg.id)).tasks.find(t=>t.id===realOrg.id)!.organizerVerification!;
     assert.equal(noEvidence.status,'missing');assert.equal(noEvidence.inventoryNoteCount,0);assert.deepEqual(noEvidence.readNoteIds,[]);
-    assert.deepEqual(noEvidence.rejectedUnlinkedTools,['get_system_status']); // a valid but wrong ID reached the defensive handler
+    assert.deepEqual(new Set(noEvidence.rejectedUnlinkedTools),new Set(['get_system_status','list_notes','get_note','list_folders','search_knowledge']));
     const statusResult=await orgCall('get_system_status',{organizerTaskId:realOrg.id});
     assert(!statusResult.isError);
     assert.equal(JSON.parse((statusResult.content as {text:string}[])[0].text).organizerTaskId,realOrg.id);
-    // Publishing a schema for an active review marks the reference required.
+    assert.equal(JSON.parse((statusResult.content as {text:string}[])[0].text).reviewSessionBound,true);
+    // Schemas stay stable across idle and active reviews; binding is enforced in the handler.
     const activeSchemas=(await orgClient.listTools()).tools;
-    assert(activeSchemas.every(t=>t.inputSchema.required?.includes('organizerTaskId')));
-    assert(!(await orgCall('list_notes',{organizerTaskId:realOrg.id,limit:5})).isError);
-    assert(!(await orgCall('get_note',{organizerTaskId:realOrg.id,id:saved.docId})).isError);
+    assert(activeSchemas.every(t=>!t.inputSchema.required?.includes('organizerTaskId')));
+    assert((await orgCall('list_notes',{organizerTaskId:org.id,limit:5})).isError);
+    assert(!(await orgCall('list_notes',{limit:5})).isError);
+    assert(!(await orgCall('get_note',{id:saved.docId})).isError);
+    assert(!(await orgCall('list_folders')).isError);
+    assert(!(await orgCall('search_knowledge',{query:'Profile research'})).isError);
+    assert(!(await orgCall('get_system_status')).isError);
     assert((await orgCall('get_note',{organizerTaskId:realOrg.id,id:'note-1000000000000-x'})).isError);
     const activeEvidence=(await control.list(realOrg.id)).tasks.find(t=>t.id===realOrg.id)!.organizerVerification!;
-    assert.equal(activeEvidence.status,'partial');assert.deepEqual(activeEvidence.readNoteIds,[saved.docId]);
+    assert.equal(activeEvidence.status,'partial');assert.equal(activeEvidence.sessionBound,true);assert.deepEqual(activeEvidence.readNoteIds,[saved.docId]);
     states.get(realRef)!.output='Recommend tags for '+saved.docId;states.get(realRef)!.status='completed';
     const valid=(await control.list(realOrg.id)).tasks.find(t=>t.id===realOrg.id)!;
-    assert.equal(valid.status,'completed');assert.equal(valid.organizerVerification?.status,'verified');
+    assert.equal(valid.status,'completed');assert.equal(valid.organizerVerification?.status,'verified');assert.equal(valid.organizerVerification?.sessionBound,true);assert.equal(valid.organizerVerification?.inventoryNoteCount,1);
     assert(!(await orgCall('list_notes',{limit:5})).isError); // standalone reads still work once no task is active
     assert((await orgCall('get_note',{organizerTaskId:realOrg.id,id:saved.docId})).isError); // terminal receipt cannot be retroactively changed
     const forgedOrg=control.queue(orgInput);
     const forgedRun=await control.start(forgedOrg.id,true);const forgedRef='knowledge-organizer/'+forgedRun.runId;
-    await orgCall('get_system_status',{organizerTaskId:forgedOrg.id});await orgCall('list_notes',{organizerTaskId:forgedOrg.id});await orgCall('get_note',{organizerTaskId:forgedOrg.id,id:saved.docId});
+    assert((await orgCall('list_notes')).isError); // new task cannot inherit the old binding
+    assert(!(await orgCall('get_system_status',{organizerTaskId:forgedOrg.id})).isError);
+    assert(!(await orgCall('list_notes')).isError);
+    assert(!(await orgCall('get_note',{id:saved.docId})).isError);
     states.get(forgedRef)!.output='Recommend for '+saved.docId+' and note-1000000000000-x';states.get(forgedRef)!.status='completed';
     const forged=(await control.list(forgedOrg.id)).tasks.find(t=>t.id===forgedOrg.id)!;
     assert.equal(forged.status,'failed');assert.deepEqual(forged.organizerVerification?.unknownNoteIds,['note-1000000000000-x']);
+    // The binding cannot survive rotation to a different Organizer credential.
+    const rotatedOrg=control.queue(orgInput);
+    const rotatedRun=await control.start(rotatedOrg.id,true);
+    const rotatedRef='knowledge-organizer/'+rotatedRun.runId;
+    assert(!(await orgCall('get_system_status',{organizerTaskId:rotatedOrg.id})).isError);
+    const replacement=await (await api('mcp/organizer/rotate-token',{})).json();
+    await orgClient.close();
+    orgClient=new Client({name:'rotated-organizer-test',version:'1'});
+    await orgClient.connect(new StreamableHTTPClientTransport(new URL(local+'/mcp/organizer'),{requestInit:{headers:{Authorization:'Bearer '+replacement.token}}}));
+    assert((await orgCall('list_notes')).isError);
+    assert((await orgCall('get_system_status',{organizerTaskId:rotatedOrg.id})).isError);
+    states.get(rotatedRef)!.status='completed';
+    assert.equal((await control.list(rotatedOrg.id)).tasks.find(t=>t.id===rotatedOrg.id)!.status,'failed');
+    const expiredOrg=control.queue(orgInput);
+    const expiredRun=await control.start(expiredOrg.id,true);
+    const expiredRef='knowledge-organizer/'+expiredRun.runId;
+    assert(!(await orgCall('get_system_status',{organizerTaskId:expiredOrg.id})).isError);
+    // Simulate a vault switch without modifying any real user's vault.
+    const originalVault= db.getConfig('vaultPath')!;
+    const differentVault=path.join(dir,'different-vault');
+    fs.mkdirSync(differentVault);
+    db.setConfig('vaultPath',differentVault);
+    try { assert((await orgCall('list_notes')).isError); }
+    finally { db.setConfig('vaultPath',originalVault); }
+    db.db.prepare('UPDATE hermes_research_guards SET deadline_ms=? WHERE task_id=?').run(Date.now()-1,expiredOrg.id);
+    assert((await orgCall('list_notes')).isError);
+    states.get(expiredRef)!.status='completed';
+    assert.equal((await control.list(expiredOrg.id)).tasks.find(t=>t.id===expiredOrg.id)!.status,'failed');
     const unsafeOrg=control.queue(orgInput);
     const unsafeOrgRun=await control.start(unsafeOrg.id,true);
     const unsafeRef='knowledge-organizer/'+unsafeOrgRun.runId;
+    assert(!(await orgCall('get_system_status',{organizerTaskId:unsafeOrg.id})).isError);
     await waitFor(()=>streams.has(unsafeRef));
     streams.get(unsafeRef)!.write('event: tool.started\ndata: {"tool":"tool_call"}\n\n');
     await waitFor(()=>Boolean((db.db.prepare('SELECT out_of_scope_tool FROM hermes_research_guards WHERE task_id=?').get(unsafeOrg.id) as any).out_of_scope_tool));
+    assert((await orgCall('list_notes')).isError); // stopped review cannot collect additional reads
     await control.tickResearchWatchdog();
     assert.equal(states.get(unsafeRef)!.status,'stopping');
     states.get(unsafeRef)!.status='completed';

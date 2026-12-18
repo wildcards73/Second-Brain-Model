@@ -50,6 +50,7 @@ export interface HermesApproval {
 export interface OrganizerReviewVerification {
   status: 'verified' | 'partial' | 'missing';
   statusChecked: boolean;
+  sessionBound?: boolean;
   inventoryChecked: boolean;
   inventoryNoteCount: number;
   rejectedUnlinkedTools?: string[];
