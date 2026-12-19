@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import { apiFetch } from '../utils/securityClient';
 import { HERMES_CONSENT_MESSAGE } from '../utils/hermesConsent';
+import { ORGANIZER_REVIEW_TEMPLATE } from '../utils/organizerPrompt';
 import type { HermesHostStats, HermesRunCapabilities, HermesTask, HermesTaskList, HermesToolScope, HermesProfiles, HermesProfilePurpose } from '../types/hermes';
 
 const terminal = (task: HermesTask) => ['completed', 'failed', 'cancelled', 'interrupted'].includes(task.status);
@@ -21,7 +22,7 @@ const baseButton = 'inline-flex items-center justify-center gap-1.5 rounded-lg b
 const normal = `${baseButton} border-cyan-500/30 text-cyan-100 bg-[#0b1930] hover:border-cyan-300`;
 const primary = `${baseButton} border-cyan-300/60 text-white bg-cyan-500/25 hover:bg-cyan-500/40`;
 const danger = `${baseButton} border-rose-500/35 text-rose-200 bg-rose-500/10 hover:bg-rose-500/20`;
-const organizerTemplate = 'Conduct a read-only organization review of my accessible Second Brain notes. Inventory the vault, review the notes within the budget, and recommend categories, folders, tags, useful cross-note links, and potential duplicates with note IDs and evidence. List prioritized changes for my approval. State any coverage limitations; do not apply any changes.';
+const organizerTemplate = ORGANIZER_REVIEW_TEMPLATE;
 const organizerControls = (): ResearchControls => ({ ...defaultResearchControls(), requireStorage:false, saveProgress:false, allowedDomains:[], checkExisting:true, stopWhenDone:true });
 const formatGb = (bytes: number) => (bytes / 1073741824).toFixed(1);
 const timestamp = (value: string) => new Date(value).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });

@@ -11,9 +11,13 @@ import {vaultHash} from '../server/researchStorage.ts';
 import {parseMarkdownNote} from '../server/vaultManager.ts';
 import {parseOrganizerChanges} from '../server/organizerChanges.ts';
 import {verifyReview} from '../server/organizerReview.ts';
+import {organizerInstructions} from '../server/researchGuard.ts';
+import {defaultResearchControls} from '../src/types/research.ts';
+import {ORGANIZER_PROPOSAL_FORMAT,ORGANIZER_REVIEW_TEMPLATE} from '../src/utils/organizerPrompt.ts';
 import type {OrganizerChange} from '../src/types/organizerChanges.ts';
 
 const block=(changes:OrganizerChange[])=>'\n```organizer-changes\n'+JSON.stringify({changes})+'\n```\n';
+const jsonBlock=(value:unknown)=>'\n```json\n'+JSON.stringify(value)+'\n```\n';
 test('strict Organizer proposals never interpret free-form text or unknown operation types',()=>{
   assert.throws(()=>parseOrganizerChanges('Move all notes to Ideas.'));
   assert.throws(()=>parseOrganizerChanges('```organizer-changes\n{"changes":[{"type":"delete","noteId":"note-x","reason":"guess"}]}\n```'));
@@ -21,6 +25,41 @@ test('strict Organizer proposals never interpret free-form text or unknown opera
   assert.deepEqual(parseOrganizerChanges(block([x])),[x]);
   assert.throws(()=>parseOrganizerChanges(block([x])+block([x])));
   assert.throws(()=>parseOrganizerChanges('```organizer-changes\n{"changes":[{"type":"tag","noteId":"note-x","tag":"test","reason":"guess","path":"outside"}]}\n```'));
+});
+
+test('Generic review template and custom objectives both require an actionable proposal block',()=>{
+  assert(ORGANIZER_REVIEW_TEMPLATE.includes(ORGANIZER_PROPOSAL_FORMAT));
+  assert.match(ORGANIZER_REVIEW_TEMPLATE,/```organizer-changes\n\{"changes":\[/);
+  assert.match(ORGANIZER_REVIEW_TEMPLATE,/One link adds BOTH directions/);
+  assert.match(ORGANIZER_REVIEW_TEMPLATE,/missing folder can be created/);
+  for(const objective of [ORGANIZER_REVIEW_TEMPLATE,'Review my notes.']){
+    const prompt=organizerInstructions(defaultResearchControls(),objective,'test-task');
+    assert(prompt.endsWith(ORGANIZER_PROPOSAL_FORMAT));
+    assert.equal(prompt.split(ORGANIZER_PROPOSAL_FORMAT).length,2);
+    assert.match(prompt,/organizerTaskId":"test-task"/);
+  }
+});
+
+test('Alternate fenced JSON proposals handle local model formatting without guessing from prose',()=>{
+  const link:OrganizerChange={type:'link',noteId:'note-a',targetNoteId:'note-b',reason:'Related'};
+  const reverse:OrganizerChange={...link,noteId:'note-b',targetNoteId:'note-a'};
+  const tag:OrganizerChange={type:'tag',noteId:'note-a',tag:'reference',reason:'Classify'};
+  const report='## PROPOSED CHANGES (JSON — READ ONLY PROPOSAL)'+jsonBlock([link,reverse,tag])+'\nStatus: no changes applied.';
+  assert.deepEqual(parseOrganizerChanges(report),[link,tag]);
+  assert.deepEqual(parseOrganizerChanges(jsonBlock({changes:[tag]})),[tag]);
+  assert.deepEqual(parseOrganizerChanges(jsonBlock([])),[]);
+  assert.deepEqual(parseOrganizerChanges(jsonBlock({changes:[link]}).replaceAll('\n','\r\n')),[link]);
+  assert.deepEqual(parseOrganizerChanges('\n```organizer-changes\n'+JSON.stringify([link,reverse])+'\n```\n'),[link]);
+  // Preserve indices of existing canonical review journals.
+  assert.deepEqual(parseOrganizerChanges(block([link,reverse])),[link,reverse]);
+  assert.throws(()=>parseOrganizerChanges(JSON.stringify([tag])));
+  assert.throws(()=>parseOrganizerChanges(jsonBlock([tag])+jsonBlock([link])));
+  assert.throws(()=>parseOrganizerChanges(jsonBlock({notes:[{id:'note-a'}]})));
+  assert.throws(()=>parseOrganizerChanges(jsonBlock([{...tag,path:'outside'}])));
+  assert.throws(()=>parseOrganizerChanges(jsonBlock([{...tag,type:'delete'}])));
+  assert.throws(()=>parseOrganizerChanges(jsonBlock(Array(21).fill(link))));
+  assert.throws(()=>parseOrganizerChanges('\n```organizer-changes\ninvalid\n```\n'+jsonBlock([tag])));
+  assert.throws(()=>parseOrganizerChanges(jsonBlock([tag])+'\n```organizer-changes\nunclosed'));
 });
 
 test('Local Organizer approval requires actual full-read hash receipts, previews selected changes, verifies moves and links, and safely undoes exact files',async()=>{
@@ -52,8 +91,8 @@ test('Local Organizer approval requires actual full-read hash receipts, previews
     const call=async(name:string,args:Record<string,unknown>={})=>client!.callTool({name,arguments:args});
     assert.equal((await client.listTools()).tools.length,5);
     assert((await call('create_note',{title:'No',text:'No'})).isError);
-    const newReview=async(changes:OrganizerChange[],includeB=true)=>{
-      const id=crypto.randomUUID(),now=new Date().toISOString(),output='Reviewed '+a.docId+(includeB?' and '+b.docId:'')+block(changes);
+    const newReview=async(changes:OrganizerChange[],includeB=true,alternate=false)=>{
+      const id=crypto.randomUUID(),now=new Date().toISOString(),output='Reviewed '+a.docId+(includeB?' and '+b.docId:'')+(alternate?jsonBlock(changes):block(changes));
       const payload={id,toolScope:'profile_organizer',organizerVaultHash:vaultHash(vault),sessionId:'local-test',startedAt:now,research:{maxMinutes:5},output,status:'running',createdAt:now,updatedAt:now};
       db.db.prepare('INSERT INTO hermes_tasks (id,status,payload,created_at,updated_at) VALUES(?,?,?,?,?)').run(id,'running',security.encryptTextIfActive(JSON.stringify(payload)),now,now);
       assert(!(await call('get_system_status',{organizerTaskId:id})).isError);
@@ -110,6 +149,23 @@ test('Local Organizer approval requires actual full-read hash receipts, previews
     assert.equal((await api(route+'/undo',{confirmed:true})).data.status,'undone');
     assert.equal(fs.readFileSync(aPath,'utf8'),custom);assert.equal(fs.readFileSync(bPath,'utf8'),rawB);assert(!fs.existsSync(dest));assert(!fs.existsSync(path.dirname(dest)));
     assert.equal(db.getVaultDocById(a.docId)?.relative_path,a.relativePath);assert.equal(db.getVaultDocById(a.docId)?.domain_id,'ideas');
+    // A generic local-model JSON array yields selectable proposals but uses
+    // exactly the same verified read receipts, preview and approval checks.
+    const alternateRoute=await newReview([
+      {type:'link',noteId:a.docId,targetNoteId:b.docId,reason:'Related notes'},
+      {type:'link',noteId:b.docId,targetNoteId:a.docId,reason:'Reverse suggestion'},
+      {type:'link',noteId:a.docId,targetNoteId:c.docId,reason:'Unreviewed note'},
+    ],true,true);
+    const alternateProposals=await api(alternateRoute);assert.equal(alternateProposals.status,200);
+    assert.equal(alternateProposals.data.proposals.length,2);assert(!alternateProposals.data.proposals[0].blocked);assert(alternateProposals.data.proposals[1].blocked);
+    assert.equal((await api(alternateRoute+'/preview',{selected:[1]})).status,409);
+    const alternatePreview=await api(alternateRoute+'/preview',{selected:[0]});assert.equal(alternatePreview.status,200);assert.equal(alternatePreview.data.files.length,2);
+    assert.equal(fs.readFileSync(aPath,'utf8'),custom);
+    assert.equal((await api(alternateRoute+'/apply',{selected:[0],token:alternatePreview.data.token,confirmed:true})).data.status,'applied');
+    assert(JSON.parse(db.getVaultDocById(a.docId)!.links_json).includes('vault-'+b.docId));
+    assert(JSON.parse(db.getVaultDocById(b.docId)!.links_json).includes('vault-'+a.docId));
+    assert.equal((await api(alternateRoute+'/undo',{confirmed:true})).data.status,'undone');
+    assert.equal(fs.readFileSync(aPath,'utf8'),custom);assert.equal(fs.readFileSync(bPath,'utf8'),rawB);
     // Legacy report without content hashes, stale proposal and privacy change are blocked.
     const rejectRoute=await newReview([{type:'tag',noteId:a.docId,tag:'never',reason:'Rejected'}]);
     const rejectedPreview=await api(rejectRoute+'/preview',{selected:[]});assert.equal(rejectedPreview.status,200);

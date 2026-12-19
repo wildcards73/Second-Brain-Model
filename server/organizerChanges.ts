@@ -22,9 +22,29 @@ const schema=z.discriminatedUnion('type',[
 ]);
 const outputSchema=z.object({changes:z.array(schema).max(20)}).strict();
 export function parseOrganizerChanges(output:string):OrganizerChange[] {
-  const blocks=[...output.matchAll(/^\s*```organizer-changes[ \t]*\r?\n([\s\S]*?)^\s*```[ \t]*$/gm)];
-  if(blocks.length!==1) throw new Error('No single structured proposal block. Start a fresh Organizer review; older reports stay recommendations only.');
-  try {return outputSchema.parse(JSON.parse(blocks[0][1])).changes;}
+  const blocks=[...output.matchAll(/^\s*```organizer-changes[ \t]*\r?\n([\s\S]*?)^\s*```[ \t]*\r?$/gm)];
+  // Older local models sometimes emit exactly the supported proposal array
+  // inside a standard JSON fence. Only accept one such block, never guess
+  // from prose, and never fall back if the dedicated format is ambiguous.
+  const dedicated=/^[ \t]*```organizer-changes(?:[ \t]|\r?$)/m.test(output);
+  const generic=blocks.length===0&&!dedicated?[...output.matchAll(/^[ \t]*```json[ \t]*\r?\n([\s\S]*?)^[ \t]*```[ \t]*\r?$/gm)]:[];
+  const chosen=blocks.length===1?blocks[0]:blocks.length===0&&generic.length===1?generic[0]:undefined;
+  if(!chosen) throw new Error('No single structured proposal block. Use the updated review template and start a fresh Organizer review. Free-form reports stay recommendations only.');
+  try {
+    const parsed=JSON.parse(chosen[1]);
+    const changes=outputSchema.parse(Array.isArray(parsed)?{changes:parsed}:parsed).changes;
+    // Preserve indices for the originally supported format so existing
+    // approval journals remain readable. Alternate formats were previously
+    // ineligible; collapse repeated/reversed bidirectional pairs in those.
+    if(blocks.length===1&&!Array.isArray(parsed))return changes;
+    const linked=new Set<string>();
+    return changes.filter(change=>{
+      if(change.type!=='link')return true;
+      const pair=[change.noteId,change.targetNoteId].sort().join(':');
+      if(linked.has(pair))return false;
+      linked.add(pair);return true;
+    });
+  }
   catch {throw new Error('The Organizer proposal block is invalid or contains unsupported changes. Start a fresh review.');}
 }
 type Context=ReturnType<typeof installSecondBrainMcp>;
