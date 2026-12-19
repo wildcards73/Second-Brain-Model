@@ -5,7 +5,7 @@ export type HermesTaskState =
   | 'waiting_for_clarification' | 'stopping' | 'completed'
   | 'failed' | 'cancelled' | 'interrupted' | 'unknown';
 
-export type HermesToolScope = 'unrestricted' | 'research' | 'knowledge' | 'profile_research' | 'profile_knowledge';
+export type HermesToolScope = 'unrestricted' | 'research' | 'knowledge' | 'profile_research' | 'profile_knowledge' | 'profile_organizer';
 export type HermesProfilePurpose = 'general' | 'research' | 'knowledge' | 'development' | 'mobile' | 'custom';
 export interface HermesProfile {
   id: string;
@@ -47,6 +47,20 @@ export interface HermesApproval {
   description: string;
 }
 
+export interface OrganizerReviewVerification {
+  status: 'verified' | 'partial' | 'missing';
+  statusChecked: boolean;
+  sessionBound?: boolean;
+  inventoryChecked: boolean;
+  inventoryNoteCount: number;
+  rejectedUnlinkedTools?: string[];
+  readNoteIds: string[];
+  truncatedNoteIds: string[];
+  emptyInventory: boolean;
+  unknownNoteIds: string[];
+  lastActivityAt?: string;
+}
+
 export interface HermesTask {
   id: string;
   status: HermesTaskState;
@@ -55,6 +69,7 @@ export interface HermesTask {
   research?: ResearchControls;
   researchProgress?: ResearchProgress;
   storageVerification?: ResearchStorageVerification;
+  organizerVerification?: OrganizerReviewVerification;
   toolScope?: HermesToolScope;
   profileId?: string;
   profileLabel?: string;

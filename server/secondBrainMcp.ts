@@ -6,6 +6,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { z } from 'zod';
 import type { LocalBrainDatabase, VaultDocRow } from './db.ts';
+import { activeReviewTask, assertReviewTask, recordReview, recordUnlinkedAttempt, reviewBinding, reviewFingerprint } from './organizerReview.ts';
 import { assertStorageTask, storageReceipt, recordStorage, confirmStorageRead } from './researchStorage.ts';
 import { folderToDomainId, STARTER_FOLDERS, parseMarkdownNote, resolveVaultPath, sha256, type VaultManager } from './vaultManager.ts';
 import { redactSensitiveText, type SecurityManager } from './security.ts';
@@ -20,8 +21,9 @@ const tools = [
   { name: 'create_note', description: 'Create an attributed Markdown note in an existing starter folder; check accessible notes for duplicates. For required research storage, include researchTaskId.', write: true },
   { name: 'update_note', description: 'Append an attributed update to an existing Markdown note using its current content hash. Include researchTaskId for required research storage.', write: true },
 ] as const;
-type ToolName = typeof tools[number]['name'];
-type Config = { enabled: boolean; readOnly: boolean; allowedTools: ToolName[]; tokenHash?: string };
+type StandardToolName = typeof tools[number]['name'];
+type ToolName = StandardToolName | 'list_notes';
+type Config = { enabled: boolean; readOnly: boolean; allowedTools: StandardToolName[]; tokenHash?: string; organizerTokenHash?: string };
 const initial = (): Config => ({ enabled: false, readOnly: true, allowedTools: tools.map(t => t.name) });
 const digest = (value: string) => crypto.createHash('sha256').update(value).digest('hex');
 const normalize = (value: string) => value.trim().toLowerCase().replace(/^#+/, '').replace(/\s+/g, '-');
@@ -55,16 +57,30 @@ interface AccessibleNote {
   domainId: string; body: string; updatedAt: string; contentHash?: string; relativePath?: string;
 }
 
+function readMcpConfig(db: LocalBrainDatabase): Config {
+  try {
+    const raw = db.getConfig(KEY);
+    return raw ? { ...initial(), ...JSON.parse(raw) } : initial();
+  } catch { return initial(); }
+}
+
+export function organizerMcpProblem(db: LocalBrainDatabase): string | undefined {
+  const c = readMcpConfig(db);
+  if (!c.enabled || !c.organizerTokenHash) return 'Enable MCP and generate the dedicated read-only Organizer token in Settings > MCP before starting.';
+  if (!['get_system_status', 'list_folders', 'search_knowledge', 'get_note'].every(name => c.allowedTools.includes(name as StandardToolName))) return 'Enable the four read tools in Settings > MCP to run an organization review.';
+  // This validates the local endpoint, not the remote profile's configured credentials.
+}
+
 export function installSecondBrainMcp(app: Express, db: LocalBrainDatabase, vault: VaultManager, security: SecurityManager) {
-  const config = (): Config => {
-    try {
-      const raw = db.getConfig(KEY);
-      return raw ? { ...initial(), ...JSON.parse(raw) } : initial();
-    } catch { return initial(); }
-  };
+  const config = () => readMcpConfig(db);
   const save = (value: Config) => db.setConfig(KEY, JSON.stringify(value));
-  const permitted = (c: Config, name: ToolName) => c.allowedTools.includes(name) && (!c.readOnly || !tools.find(t => t.name === name)?.write);
+  // The dedicated organizer endpoint never inherits the primary token's write access.
+  // Inventory follows the existing search permission and is not published on /mcp.
+  const permitted = (c: Config, name: ToolName, organizer = false) =>
+    name === 'list_notes' ? organizer && c.allowedTools.includes('search_knowledge')
+      : c.allowedTools.includes(name) && (!(organizer || c.readOnly) || !tools.find(t => t.name === name)?.write);
   let lastSeen: string | null = null;
+  let organizerLastSeen: string | null = null;
   const audit = (action: string, ok: boolean) => db.recordSecurityAuditEvent({
     eventType: 'second_brain_mcp', severity: ok ? 'info' : 'warn',
     summary: `MCP ${action}: ${ok ? 'success' : 'blocked or failed'}`,
@@ -72,6 +88,7 @@ export function installSecondBrainMcp(app: Express, db: LocalBrainDatabase, vaul
   const state = () => {
     const c = config();
     return { enabled: c.enabled, readOnly: c.readOnly, tokenConfigured: Boolean(c.tokenHash),
+      organizerTokenConfigured: Boolean(c.organizerTokenHash), organizerLastSeen,
       locked: security.isLocked(), privacyBlocked: security.getPolicy().blockAllCloudAi,
       lastSeen, tools: tools.map(t => ({ ...t, allowed: c.allowedTools.includes(t.name), available: permitted(c, t.name) })),
       activity: db.listSecurityAuditEvents(200).filter(e => e.event_type === 'second_brain_mcp').slice(0, 15)
@@ -87,12 +104,12 @@ export function installSecondBrainMcp(app: Express, db: LocalBrainDatabase, vaul
   };
   app.get('/api/mcp/status', admin, (_req, res) => { res.json(state()); });
   app.put('/api/mcp/config', admin, (req, res) => {
-    const parsed = z.object({ enabled: z.boolean(), readOnly: z.boolean(), allowedTools: z.array(z.enum(tools.map(t => t.name) as [ToolName, ...ToolName[]])).max(tools.length) }).strict().safeParse(req.body);
+    const parsed = z.object({ enabled: z.boolean(), readOnly: z.boolean(), allowedTools: z.array(z.enum(tools.map(t => t.name) as [StandardToolName, ...StandardToolName[]])).max(tools.length) }).strict().safeParse(req.body);
     if (!parsed.success) { res.status(400).json({ error: 'Invalid MCP settings.' }); return; }
     const old = config();
-    if (parsed.data.enabled && !old.tokenHash) { res.status(400).json({ error: 'Generate an MCP access token before enabling the server.' }); return; }
+    if (parsed.data.enabled && !old.tokenHash && !old.organizerTokenHash) { res.status(400).json({ error: 'Generate a primary or organizer MCP access token before enabling the server.' }); return; }
     save({ ...old, ...parsed.data, allowedTools: [...new Set(parsed.data.allowedTools)] });
-    if (!parsed.data.enabled) lastSeen = null;
+    if (!parsed.data.enabled) { lastSeen = null; organizerLastSeen = null; }
     audit('settings updated', true);
     res.json(state());
   });
@@ -102,6 +119,22 @@ export function installSecondBrainMcp(app: Express, db: LocalBrainDatabase, vaul
     lastSeen = null;
     audit('access token rotated', true);
     res.json({ ...state(), token });
+  });
+
+  app.post('/api/mcp/organizer/rotate-token', admin, (_req, res) => {
+    const token = crypto.randomBytes(32).toString('hex');
+    save({ ...config(), organizerTokenHash: digest(token) });
+    organizerLastSeen = null;
+    audit('organizer access token rotated', true);
+    res.json({ ...state(), token });
+  });
+  app.post('/api/mcp/organizer/revoke-token', admin, (req, res) => {
+    if (req.body?.confirmed !== true) { res.status(400).json({ error: 'Confirm revoking organizer access.' }); return; }
+    const { organizerTokenHash: _removed, ...rest } = config();
+    save({ ...rest, enabled: rest.enabled && Boolean(rest.tokenHash) });
+    organizerLastSeen = null;
+    audit('organizer access revoked', true);
+    res.json(state());
   });
 
   // Treat every connected AI as remote: Hermes may route to a cloud model.
@@ -172,17 +205,46 @@ export function installSecondBrainMcp(app: Express, db: LocalBrainDatabase, vaul
     return { content: [{ type: 'text' as const, text }] };
   };
   const genericFailure = (message: string) => ({ isError: true, content: [{ type: 'text' as const, text: message }] });
-  const guarded = <T>(name: ToolName, tokenHash: string, fn: (args: T) => unknown) => (args: T) => {
+  const guarded = <T>(name: ToolName, tokenHash: string, organizer: boolean, fn: (args: T) => unknown) => (args: T) => {
     const c = config();
-    if (!c.enabled || c.tokenHash !== tokenHash || !permitted(c, name) || security.isLocked() || security.getPolicy().blockAllCloudAi) {
-      audit(name, false); return genericFailure('MCP tool unavailable or blocked by Second Brain settings.');
+    const action = organizer ? 'organizer ' + name : name;
+    if (!c.enabled || (organizer ? c.organizerTokenHash : c.tokenHash) !== tokenHash || !permitted(c, name, organizer) || security.isLocked() || security.getPolicy().blockAllCloudAi) {
+      audit(action, false); return genericFailure('MCP tool unavailable or blocked by Second Brain settings.');
     }
     try {
+      const suppliedId = organizer && args && typeof args === 'object' && 'organizerTaskId' in args ? (args as {organizerTaskId?:string}).organizerTaskId : undefined;
+      const active = organizer ? activeReviewTask(db,security) : undefined;
+      let taskId: string | undefined;
+      let binding: string | undefined;
+      if (active) {
+        const reject = (message: string): never => {
+          recordUnlinkedAttempt(db,active.id,name);
+          throw new ToolError(message);
+        };
+        if (suppliedId && suppliedId !== active.id) reject('Organizer task reference does not match the active review.');
+        try { assertReviewTask(db,security,vault,active.id); }
+        catch (error) { reject(error instanceof Error ? error.message : 'Organizer review is unavailable.'); }
+        const fingerprint = reviewFingerprint(active.id,tokenHash);
+        const bound = reviewBinding(db,active.id);
+        if (!bound) {
+          if (name !== 'get_system_status' || suppliedId !== active.id) reject('Review not bound. First call get_system_status with the exact organizerTaskId from the task instructions.');
+        } else if (bound !== fingerprint) {
+          reject('Organizer credential changed during this review. Stop and start a fresh review.');
+        }
+        taskId = active.id;
+        binding = fingerprint;
+      } else if (suppliedId) {
+        throw new ToolError('Organizer task reference is not active.');
+      }
       const result = fn(args);
-      audit(name, true);
-      return publicResult(result);
+      if (taskId && binding) recordReview(db,taskId,name,args,result,binding);
+      audit(action, true);
+      // Standalone Desktop responses stay unchanged.
+      return publicResult(taskId && name==='get_system_status'
+        ? {...(result as object), organizerTaskId:taskId, reviewSessionBound:true, reviewInstruction:'Review bound. Omit organizerTaskId from subsequent reads. Use the actual note IDs returned by list_notes.'}
+        : result);
     } catch (error) {
-      audit(name, false);
+      audit(action, false);
       return genericFailure(error instanceof ToolError ? error.message : 'Tool could not complete the request.');
     }
   };
@@ -191,16 +253,19 @@ export function installSecondBrainMcp(app: Express, db: LocalBrainDatabase, vaul
     try { assertStorageTask(db, security, vault, taskId, noteId); }
     catch (error) { throw new ToolError(error instanceof Error ? error.message : 'Invalid research task reference.'); }
   };
-  const build = (c: Config) => {
-    const server = new McpServer({ name: 'second-brain', version: '1.0.0' });
-    const tokenHash = c.tokenHash!;
+  const build = (c: Config, organizer: boolean, tokenHash: string) => {
+    const server = new McpServer({ name: organizer ? 'second-brain-organizer' : 'second-brain', version: '1.0.0' });
+    const guard = <T>(name: ToolName, fn: (args: T) => unknown) => guarded(name, tokenHash, organizer, fn);
     const annotation = (name: ToolName) => ({ readOnlyHint: !tools.find(t => t.name === name)?.write, destructiveHint: false, openWorldHint: false });
-    const desc = (name: ToolName) => tools.find(t => t.name === name)!.description;
-    if (permitted(c, 'get_system_status')) server.registerTool('get_system_status', { description: desc('get_system_status'), annotations: annotation('get_system_status') },
-      guarded('get_system_status', tokenHash, () => ({ connected: true, vaultMode: vault.getActiveVaultConfig().isSampleVault ? 'sample' : 'local', readOnly: config().readOnly })));
-    if (permitted(c, 'search_knowledge')) server.registerTool('search_knowledge', {
-      description: desc('search_knowledge'), inputSchema: { query: z.string().trim().min(1).max(250), limit: z.number().int().min(1).max(20).default(10) }, annotations: annotation('search_knowledge'),
-    }, guarded('search_knowledge', tokenHash, ({ query, limit }: { query: string; limit: number }) => {
+    // Stable optional schema: the first Agent Center status call requires an
+    // explicit ID in the handler, subsequent reads inherit the active binding.
+    const reviewArg: z.ZodRawShape = organizer ? { organizerTaskId: taskReference.describe('Required only to bind the first get_system_status call of an Agent Center review. After binding, omit. Standalone calls omit when no review is active.') } : {};
+    const desc = (name: ToolName) => (name === 'list_notes' ? 'List accessible vault and knowledge-map note metadata, using nextAfter to paginate. No note content is modified.' : organizer && name==='get_note' ? 'Read an accessible note by ID.' : tools.find(t => t.name === name)!.description) + (organizer ? ' For Agent Center reviews, first bind get_system_status using organizerTaskId. After binding, omit organizerTaskId from reads.' : '');
+    if (permitted(c, 'get_system_status', organizer)) server.registerTool('get_system_status', { description: desc('get_system_status'), ...(organizer ? {inputSchema: reviewArg} : {}), annotations: annotation('get_system_status') },
+      guard('get_system_status', () => ({ connected: true, vaultMode: vault.getActiveVaultConfig().isSampleVault ? 'sample' : 'local', readOnly: organizer || config().readOnly, ...(organizer ? { credential: 'organizer' } : {}) })));
+    if (permitted(c, 'search_knowledge', organizer)) server.registerTool('search_knowledge', {
+      description: desc('search_knowledge'), inputSchema: { ...reviewArg, query: z.string().trim().min(1).max(250), limit: z.number().int().min(1).max(20).default(10) }, annotations: annotation('search_knowledge'),
+    }, guard('search_knowledge', ({ query, limit }: { query: string; limit: number }) => {
       const ctx = context();
       const matches: Array<Omit<AccessibleNote, 'body'>> = [];
       const push = (n: AccessibleNote | null) => { if (n) { const { body: _body, ...meta } = n; matches.push({ ...meta, title: meta.title.slice(0, 200), summary: meta.summary.slice(0, 500), tags: meta.tags.slice(0, 20) }); } };
@@ -215,9 +280,10 @@ export function installSecondBrainMcp(app: Express, db: LocalBrainDatabase, vaul
       }
       return { matches, note: 'Keyword search; private, stale, non-Markdown, and connected files are excluded.' };
     }));
-    if (permitted(c, 'get_note')) server.registerTool('get_note', {
-      description: desc('get_note'), inputSchema: { id: idSchema, researchTaskId: taskReference }, annotations: annotation('get_note'),
-    }, guarded('get_note', tokenHash, ({ id, researchTaskId }: { id: string; researchTaskId?: string }) => {
+    if (permitted(c, 'get_note', organizer)) server.registerTool('get_note', {
+      description: desc('get_note'), inputSchema: { id: idSchema, ...(organizer ? reviewArg : {researchTaskId: taskReference}) }, annotations: annotation('get_note'),
+    }, guard('get_note', ({ id, researchTaskId }: { id: string; researchTaskId?: string }) => {
+      if (organizer && researchTaskId) throw new ToolError('Organizer access cannot confirm research storage receipts.');
       checkTask(researchTaskId, id);
       const ctx = context();
       const d = db.getVaultDocById(id);
@@ -227,16 +293,42 @@ export function installSecondBrainMcp(app: Express, db: LocalBrainDatabase, vaul
       if (researchTaskId && note.contentHash && note.body.length <= 24000) confirmStorageRead(db, vault, researchTaskId, id, note.contentHash);
       return { ...note, body: note.body.slice(0, 24000), truncated: note.body.length > 24000 };
     }));
-    if (permitted(c, 'list_folders')) server.registerTool('list_folders', { description: desc('list_folders'), annotations: annotation('list_folders') },
-      guarded('list_folders', tokenHash, () => {
+    if (permitted(c, 'list_folders', organizer)) server.registerTool('list_folders', { description: desc('list_folders'), ...(organizer ? {inputSchema: reviewArg} : {}), annotations: annotation('list_folders') },
+      guard('list_folders', () => {
         const ctx = context();
         return { folders: [...new Set(db.listVaultDocs().filter(d => ctx.read(d)).map(d => d.folder))].sort().slice(0, 200) };
       }));
-    if (permitted(c, 'create_note')) server.registerTool('create_note', {
+    if (permitted(c, 'list_notes', organizer)) server.registerTool('list_notes', {
+      description: desc('list_notes'), annotations: annotation('list_notes'),
+      inputSchema: { ...reviewArg, after: idSchema.optional(), limit: z.number().int().min(1).max(20).default(10) },
+    }, guard('list_notes', ({ after, limit }: { after?: string; limit: number }) => {
+      const ctx = context();
+      // Stable ID ordering; no totals, raw offsets, or private-note identifiers.
+      // Read and filter each candidate against the live file and privacy policy
+      // before it can enter the page or influence the next cursor.
+      const candidates = [
+        ...db.listVaultDocs().map(doc => ({ id: doc.id, read: () => ctx.read(doc) })),
+        ...ctx.nodes.map(node => ({ id: 'graph:' + node.id, read: () => ctx.graph(node) })),
+      ].sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+      const notes: Array<Omit<AccessibleNote, 'body'>> = [];
+      for (const candidate of candidates) {
+        if (after !== undefined && candidate.id <= after) continue;
+        const note = candidate.read();
+        if (!note) continue;
+        const { body: _body, ...meta } = note;
+        notes.push({ ...meta, title: meta.title.slice(0, 200), summary: meta.summary.slice(0, 500), tags: meta.tags.slice(0, 20) });
+        if (notes.length > limit) break;
+      }
+      const more = notes.length > limit;
+      const page = notes.slice(0, limit);
+      return { notes: page, nextAfter: more ? page[page.length - 1].id : null,
+        note: 'Accessible, indexed, current notes only; private, stale, non-Markdown and connected-reference material is excluded. Refresh the index for external changes. Pages are not a snapshot.' };
+    }));
+    if (permitted(c, 'create_note', organizer)) server.registerTool('create_note', {
       description: desc('create_note'), annotations: annotation('create_note'),
       inputSchema: { title: singleLine, text: bodyText, tags: z.array(z.string().trim().min(1).max(40)).max(6).default([]),
         folder: z.enum(STARTER_FOLDERS).optional(), researchTaskId: taskReference },
-    }, guarded('create_note', tokenHash, ({ title, text, tags, folder, researchTaskId }: { title: string; text: string; tags: string[]; folder?: typeof STARTER_FOLDERS[number]; researchTaskId?: string }) => {
+    }, guard('create_note', ({ title, text, tags, folder, researchTaskId }: { title: string; text: string; tags: string[]; folder?: typeof STARTER_FOLDERS[number]; researchTaskId?: string }) => {
       checkTask(researchTaskId);
       const ctx = context();
       const target = folder || (researchTaskId ? 'Sources' : 'Inbox');
@@ -270,10 +362,10 @@ export function installSecondBrainMcp(app: Express, db: LocalBrainDatabase, vaul
       if (researchTaskId) recordStorage(db, vault, researchTaskId, note.id, note.contentHash, 'written');
       return { ...result, contentHash: note.contentHash };
     }));
-    if (permitted(c, 'update_note')) server.registerTool('update_note', {
+    if (permitted(c, 'update_note', organizer)) server.registerTool('update_note', {
       description: desc('update_note'), annotations: annotation('update_note'),
       inputSchema: { id: idSchema, expectedHash: z.string().regex(/^[a-f0-9]{16}$/), text: bodyText, researchTaskId: taskReference },
-    }, guarded('update_note', tokenHash, ({ id, expectedHash, text, researchTaskId }: { id: string; expectedHash: string; text: string; researchTaskId?: string }) => {
+    }, guard('update_note', ({ id, expectedHash, text, researchTaskId }: { id: string; expectedHash: string; text: string; researchTaskId?: string }) => {
       checkTask(researchTaskId, id);
       const ctx = context();
       const d = db.getVaultDocById(id);
@@ -302,22 +394,23 @@ export function installSecondBrainMcp(app: Express, db: LocalBrainDatabase, vaul
 
   // The UI uses its existing /api session; MCP uses a separate revocable token.
   // This route does not touch the UI idle timer or grant a UI session.
-  app.all('/mcp', async (req, res) => {
+  const handleMcp = (organizer: boolean) => async (req: Request, res: Response) => {
     res.setHeader('Cache-Control', 'no-store');
     if (!localRequest(req) || req.headers.origin) { res.status(403).json({ error: 'MCP accepts direct local clients only.' }); return; }
     const c = config();
     if (!c.enabled) { res.status(503).json({ error: 'MCP disabled.' }); return; }
     const auth = req.headers.authorization?.match(/^Bearer ([a-f0-9]{64})$/i)?.[1];
-    if (!auth || !c.tokenHash || !/^[a-f0-9]{64}$/.test(c.tokenHash)
-      || !crypto.timingSafeEqual(Buffer.from(digest(auth), 'hex'), Buffer.from(c.tokenHash, 'hex'))) {
+    const tokenHash = organizer ? c.organizerTokenHash : c.tokenHash;
+    if (!auth || !tokenHash || !/^[a-f0-9]{64}$/.test(tokenHash)
+      || !crypto.timingSafeEqual(Buffer.from(digest(auth), 'hex'), Buffer.from(tokenHash, 'hex'))) {
       res.setHeader('WWW-Authenticate', 'Bearer'); res.status(401).json({ error: 'MCP authentication required.' }); return;
     }
     if (security.isLocked()) { res.status(423).json({ error: 'Unlock Second Brain first.' }); return; }
     if (security.getPolicy().blockAllCloudAi) { res.status(403).json({ error: 'Strict Local-Only AI policy blocks MCP.' }); return; }
     if (req.method !== 'POST') { res.setHeader('Allow', 'POST'); res.status(405).end(); return; }
     if (Buffer.byteLength(JSON.stringify(req.body || {})) > 128 * 1024) { res.status(413).end(); return; }
-    lastSeen = new Date().toISOString();
-    const server = build(c);
+    if (organizer) organizerLastSeen = new Date().toISOString(); else lastSeen = new Date().toISOString();
+    const server = build(c, organizer, tokenHash);
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
     try {
       await server.connect(transport);
@@ -327,5 +420,7 @@ export function installSecondBrainMcp(app: Express, db: LocalBrainDatabase, vaul
     } finally {
       await server.close().catch(() => {});
     }
-  });
+  };
+  app.all('/mcp', handleMcp(false));
+  app.all('/mcp/organizer', handleMcp(true));
 }

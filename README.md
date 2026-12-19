@@ -226,6 +226,8 @@ Enter optional domains as comma- or newline-separated hostnames (no URL, IP, wil
 
 **Hermes Profile Management (Agents → Connections):** See [setup and verification](HERMES-PROFILE-MANAGEMENT.md) for separate profile credentials, routing, research defaults, and reactive tool monitoring.
 
+**Knowledge Organizer:** See [read-only Organizer setup and first live review](KNOWLEDGE-ORGANIZER.md). Register the separate knowledge profile, generate an independent MCP credential, and review recommendations in task output without granting vault write access.
+
 **Scope and verified storage update:** See [Hermes improvements](HERMES-IMPROVEMENTS.md) for the new scope preflight, task-linked MCP storage receipt, duplicate-safe filing, and verification procedure.
 
 **Retry the MCP research test:** Keep Second Brain running, enable the MCP write tools if desired, and create a new Research task using Quick, 3 sources, 3 pages, 5 minutes, 25 tool calls, and the allowed domain `modelcontextprotocol.io`. Enter the objective: "Research the Model Context Protocol from official documentation. Save a concise note with source URLs and relevant tags through the Second Brain MCP. Retrieve the saved note to verify it." Start the task and monitor the research budget and MCP activity. Use **Sync vault to map** afterward.
@@ -289,7 +291,7 @@ Open **Settings → Security & Privacy** (or use the shield shortcut in the top-
 
 The single Settings workspace replaces the former AI Router and Plugins & Backup tabs:
 - **AI Providers** — provider/model selection, discovery, API keys and custom endpoints.
-- **MCP** — enable/disable the Second Brain MCP server, generate or rotate its access token, and set permissions.
+- **MCP** — enable/disable the Second Brain MCP server, generate or rotate the primary and independent read-only Organizer tokens, and set permissions.
 - **Security & Privacy** — master password, timeout, local-only AI policy and audit log; the header shield opens this section.
 - **Vault & Storage** — change or create a vault, maintain its index and filing rules, export and restore backups. Vault & Search retains note search/editing and quick index refresh.
 - **Plugins & Updates** — declarative plugin management, GitHub application updates and Windows setup guidance.
