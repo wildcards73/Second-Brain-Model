@@ -198,7 +198,7 @@ export function installSecondBrainMcp(app: Express, db: LocalBrainDatabase, vaul
           body: current.body, updatedAt: doc.updated_at, contentHash: doc.content_hash, relativePath: doc.relative_path };
       } catch { return null; }
     };
-    return { read, graph, safe, nodes: vault.getActiveVaultConfig().isSampleVault ? [] : workspaces[0].nodes };
+    return { read, graph, safe, isHiddenPath: (relativePath: string) => hiddenPaths.has(canonicalPath(relativePath)), nodes: vault.getActiveVaultConfig().isSampleVault ? [] : workspaces[0].nodes };
   }
   const publicResult = (value: unknown) => {
     const text = JSON.stringify(value, (_key, val) => typeof val === 'string' ? redactSensitiveText(val) : val);
@@ -423,4 +423,6 @@ export function installSecondBrainMcp(app: Express, db: LocalBrainDatabase, vaul
   };
   app.all('/mcp', handleMcp(false));
   app.all('/mcp/organizer', handleMcp(true));
+  // Reuse exactly the MCP privacy eligibility rules in local review approvals.
+  return context;
 }

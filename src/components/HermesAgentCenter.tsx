@@ -1,3 +1,5 @@
+import { OrganizerChangesPanel } from './OrganizerChangesPanel';
+import type { OrganizerBatch } from '../types/organizerChanges';
 import { ResearchControlsPanel, ResearchTaskDetails } from './ResearchControlsPanel';
 import { defaultResearchControls, type ResearchControls } from '../types/research';
 import { HermesProfilesPanel } from './HermesProfilesPanel';
@@ -68,8 +70,8 @@ const sections = [
 ] as const;
 type AgentSection = typeof sections[number]['id'];
 
-export function AgentsWorkspace({ onOpenSettings, children }: {
-  onOpenSettings: (section: SettingsSection) => void; children: React.ReactNode;
+export function AgentsWorkspace({ onOpenSettings, onOrganizerVaultChanged, children }: {
+  onOpenSettings: (section: SettingsSection) => void; onOrganizerVaultChanged?: (batch:OrganizerBatch)=>void; children: React.ReactNode;
 }) {
   const [section, setSection] = useState<AgentSection>('library');
   const [profileError, setProfileError] = useState('');
@@ -474,7 +476,7 @@ export function AgentsWorkspace({ onOpenSettings, children }: {
             className="mt-1.5 w-full rounded-lg border border-cyan-500/25 bg-[#040d1b] px-3 py-2 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-cyan-300" />
         </label>}
         <div className="flex justify-between gap-3 items-center">
-          <span className="text-[11px] text-slate-400">{organizerMode ? 'Recommendations stay in task output; approve changes yourself.' : 'Folder guidance is not a sandbox. Hermes controls its own tools and file permissions.'}</span>
+          <span className="text-[11px] text-slate-400">{organizerMode ? 'Review and approve proposals after the verified task finishes.' : 'Folder guidance is not a sandbox. Hermes controls its own tools and file permissions.'}</span>
           <button className={primary} onClick={enqueue} disabled={busy || !prompt.trim() || (profileId!=='default' && !composeProfile)}><Plus className="size-4" /> Queue task</button>
         </div>
         <div className="rounded-lg bg-amber-500/5 border border-amber-500/20 p-2.5 text-xs text-amber-200 flex gap-2">
@@ -507,6 +509,7 @@ export function AgentsWorkspace({ onOpenSettings, children }: {
       <div className="text-xs text-slate-300">Hermes profile: <strong className="text-cyan-200">{selected.profileLabel || 'Default Hermes'}</strong></div>
       {selected.toolScope && <div className="text-xs text-slate-300">Tool scope: {readable(selected.toolScope)} {selected.admittedToolCount !== undefined ? '· ' + selected.admittedToolCount + ' gateway-reported tools at admission' : ''}</div>}
       <ResearchTaskDetails task={selected} />
+      {selected.toolScope==='profile_organizer' && selected.status==='completed' && selected.organizerVerification?.status==='verified' && <OrganizerChangesPanel key={selected.id} taskId={selected.id} onVaultChanged={onOrganizerVaultChanged} />}
       {selected.error && <div className="text-xs text-rose-200">{selected.error}</div>}
       <div className="grid lg:grid-cols-2 gap-4">
         <div className="min-w-0 space-y-3">

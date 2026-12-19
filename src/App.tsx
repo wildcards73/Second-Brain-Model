@@ -1,3 +1,4 @@
+import type { OrganizerBatch } from './types/organizerChanges';
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import {
   AlertCircle,
@@ -377,6 +378,7 @@ export default function App() {
 
       setBrain((prev) => {
         const previousVaultNodes = new Map(prev.nodes.filter((n) => n.ingestionMode === 'vault-sync' && n.vaultRelativePath).map((n) => [n.vaultRelativePath!, n]));
+        const previousVaultIds = new Map(prev.nodes.filter(n=>n.ingestionMode==='vault-sync').map(n=>[n.id,n]));
         const preservedNodes = prev.nodes.filter((n) => n.ingestionMode !== 'vault-sync');
         const byPath = new Map<string, BrainNode>();
         preservedNodes.forEach((n) => {
@@ -387,10 +389,14 @@ export default function App() {
           .filter((d) => !byPath.has(d.relativePath) && d.searchable && !(prev.hiddenVaultPaths ?? []).includes(d.relativePath))
           .slice(0, 32)
           .map((d, idx) => {
-            const previous = previousVaultNodes.get(d.relativePath);
-            const hub = preservedNodes.find(
-              (n) => n.kind === 'hub' && n.domainId === d.domainId
-            );
+            const previous = previousVaultIds.get('vault-'+d.id) ?? previousVaultNodes.get(d.relativePath);
+            const domainChanged = previous?.vaultSyncedDomainId !== undefined && previous.vaultSyncedDomainId !== d.domainId;
+            const domainId = !domainChanged && previous?.domainId && prev.domains.some(dom=>dom.id===previous.domainId) ? previous.domainId
+              : (prev.domains.some(dom=>dom.id===d.domainId)?d.domainId:prev.domains[0]?.id||'projects');
+            const hub = preservedNodes.find((n) => n.kind === 'hub' && n.domainId === domainId);
+            const oldHubIds=domainChanged?new Set(preservedNodes.filter(n=>n.kind==='hub'&&n.domainId===previous?.domainId).map(n=>n.id)):new Set<string>();
+            const graphLinks=previous?.links.filter(l=>!(previous.vaultSyncedLinks??[]).includes(l)&&!oldHubIds.has(l))??[];
+            const anchor=hub?.id||'you';
             const anchorX = hub ? hub.x : 0;
             const anchorY = hub ? hub.y : 0;
             const angle = ((idx + 1) / Math.max(data.docs.length, 1)) * Math.PI * 2;
@@ -400,16 +406,16 @@ export default function App() {
             return {
               id: `vault-${d.id}`,
               title: d.title,
-              domainId: previous?.domainId ?? (prev.domains.some((dom) => dom.id === d.domainId)
-                ? d.domainId
-                : prev.domains[0]?.id || 'projects'),
+              domainId,
               kind: 'satellite' as const,
               summary: d.summary || `Markdown note in ${d.folder}`,
               content: `Vault file: ${d.relativePath}`,
               tags: d.tags.length ? d.tags : ['vault'],
               x: previous?.x ?? x,
               y: previous?.y ?? y,
-              links: previous?.links ?? (hub ? [hub.id] : ['you']),
+              links: [...new Set([...(domainChanged||!previous?[anchor]:[]),...graphLinks, ...d.links.filter(l=>l!=='vault-'+d.id)])],
+              vaultSyncedLinks: d.links,
+              vaultSyncedDomainId: d.domainId,
               updatedAt: new Date(d.updatedAt).toLocaleDateString(),
               importance: 7,
               status: 'active' as const,
@@ -442,6 +448,30 @@ export default function App() {
       // ignore initial boot probe errors
     }
   }, []);
+  const onOrganizerVaultChanged = (batch:OrganizerBatch) => {
+    const undo=batch.status==='undone';
+    setBrain(prev=>{
+      const byVaultId=new Map(batch.files.map(f=>['vault-'+f.noteId,f]));
+      const byOldPath=new Map(batch.files.map(f=>[(undo?f.after:f.before).relativePath,f]));
+      return {...prev,nodes:prev.nodes.map(n=>{
+        const f=byVaultId.get(n.id)||(n.vaultRelativePath?byOldPath.get(n.vaultRelativePath):undefined);
+        if(!f)return n;
+        const from=undo?f.after:f.before,to=undo?f.before:f.after;
+        const removed=new Set(from.links.filter(l=>!to.links.includes(l)));
+        const added=to.links.filter(l=>!from.links.includes(l));
+        const domainChanged=from.domainId!==to.domainId;
+        const hub=domainChanged?prev.nodes.find(h=>h.kind==='hub'&&h.domainId===to.domainId):undefined;
+        const oldHubs=domainChanged?new Set(prev.nodes.filter(h=>h.kind==='hub'&&h.domainId===from.domainId).map(h=>h.id)):new Set<string>();
+        const tagChanged=JSON.stringify(from.tags)!==JSON.stringify(to.tags);
+        return {...n,vaultRelativePath:to.relativePath,locationTag:'vault:'+to.relativePath,
+          ...(n.ingestionMode==='vault-sync'?{content:'Vault file: '+to.relativePath,vaultSyncedLinks:to.links,vaultSyncedDomainId:to.domainId}:{}),
+          ...(domainChanged?{domainId:to.domainId}:{}),...(tagChanged?{tags:to.tags}:{}),
+          links:[...new Set([...(domainChanged?[hub?.id||'you']:[]),...n.links.filter(l=>!removed.has(l)&&!oldHubs.has(l)),...added])]};
+      })};
+    });
+    setOpenVaultPath(null);void syncVaultToMap();
+  };
+
 
   useEffect(() => {
     if (!securityReady || isVaultLocked || workspaceRestored) return;
@@ -3131,6 +3161,7 @@ export default function App() {
                   profile={brain.profile}
                   openVaultPath={openVaultPath}
                   onVaultChanged={() => void syncVaultToMap()}
+                  onOrganizerVaultChanged={onOrganizerVaultChanged}
                   onOpenSettings={openSettings}
                   onOpenVaultNote={handleOpenVaultNoteFromUi}
                   onSelectBackendEngine={handleSelectBackendEngine}

@@ -47,7 +47,7 @@ export function recordUnlinkedAttempt(db: LocalBrainDatabase, taskId: string, to
 
 type Receipt = {tool:string; note_id:string; detail:string; observed_at:string};
 export function recordReview(db: LocalBrainDatabase, taskId: string, tool: string, args: unknown, result: unknown, binding: string) {
-  const value = result as {id?:string;notes?:{id:string}[];nextAfter?:string|null;truncated?:boolean};
+  const value = result as {id?:string;notes?:{id:string}[];nextAfter?:string|null;truncated?:boolean;contentHash?:string};
   const params = args as {after?:string};
   const insert = db.db.prepare('INSERT OR IGNORE INTO hermes_organizer_receipts (task_id,tool,note_id,detail,observed_at) VALUES (?,?,?,?,?)');
   const at = new Date().toISOString();
@@ -64,7 +64,7 @@ export function recordReview(db: LocalBrainDatabase, taskId: string, tool: strin
       if (!params?.after) insert.run(taskId,tool,'',value.notes?.length === 0 && value.nextAfter === null ? 'empty' : 'first_page',at);
       for (const note of value.notes ?? []) insert.run(taskId,tool,note.id,'metadata',at);
     }
-    if (tool === 'get_note' && value.id) insert.run(taskId,tool,value.id,value.truncated?'truncated':'body',at);
+    if (tool === 'get_note' && value.id) insert.run(taskId,tool,value.id,value.truncated?'truncated':value.contentHash && /^[a-f0-9]{16}$/.test(value.contentHash)?'body:'+value.contentHash:'body',at);
     db.db.exec('RELEASE organizer_receipt');
   } catch (error) { db.db.exec('ROLLBACK TO organizer_receipt; RELEASE organizer_receipt'); throw error; }
 }

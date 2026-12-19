@@ -81,6 +81,9 @@ export interface BrainNode {
   sourceFolderName?: string;
   sourcePath?: string;
   vaultRelativePath?: string;
+  /** Note links previously synced from Markdown metadata (not manual map edges). */
+  vaultSyncedLinks?: string[];
+  vaultSyncedDomainId?: string;
   sourceFileType?: string;
   sourceSizeBytes?: number;
   sourceLastModified?: number;
