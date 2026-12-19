@@ -860,7 +860,9 @@ Test subtle cyan Fresnel rim highlight driven by distance-to-player float unifor
 
     let removed = 0;
     for (const existing of existingDocs) {
-      if (!seenPaths.has(existing.relative_path)) {
+      if (!seenPaths.has(existing.relative_path) && this.db.getVaultDocById(existing.id)?.relative_path === existing.relative_path) {
+        // A stable frontmatter ID may already have been indexed at its new path.
+        // Do not delete that relocated row (or its FTS entry).
         this.db.deleteVaultDocById(existing.id);
         removed += 1;
       }

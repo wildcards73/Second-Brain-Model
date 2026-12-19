@@ -1,6 +1,6 @@
 # Knowledge Organizer — first operational review
 
-The first phase is **review and recommendations only**. It does not move, merge, retag, delete, link, create, or append notes. The agent's recommendations remain in the task output for review. No automatic apply/approval workflow is implemented yet.
+The Organizer itself remains **review and recommendations only**. It may suggest moves, tags, domains and connections, but its MCP credential cannot apply any changes. Second Brain now has a local Review & Approve Changes panel for completed verified reviews; see [Organization approvals](ORGANIZER-APPROVALS.md). No automatic changes are applied.
 
 ## 1. Second Brain setup
 

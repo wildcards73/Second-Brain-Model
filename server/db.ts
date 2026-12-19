@@ -381,6 +381,17 @@ export class LocalBrainDatabase {
         PRIMARY KEY (task_id, tool, note_id)
       );
 
+      -- Local human-approved batches and exact pre-change recovery snapshots.
+      -- No cascading delete: history must survive task cleanup.
+      CREATE TABLE IF NOT EXISTS organizer_change_batches (
+        task_id TEXT PRIMARY KEY,
+        vault_hash TEXT NOT NULL,
+        status TEXT NOT NULL,
+        payload TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
       CREATE TABLE IF NOT EXISTS security_audit_log (
         id TEXT PRIMARY KEY,
         event_type TEXT NOT NULL,

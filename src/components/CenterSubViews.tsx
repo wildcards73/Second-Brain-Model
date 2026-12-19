@@ -1,3 +1,4 @@
+import type { OrganizerBatch } from '../types/organizerChanges';
 import React, { useState } from 'react';
 import {
   CheckCircle2,
@@ -58,6 +59,7 @@ interface CenterSubViewsProps {
   profile: UserProfile;
   openVaultPath?: string | null;
   onVaultChanged?: () => void;
+  onOrganizerVaultChanged?: (batch:OrganizerBatch)=>void;
   onOpenSettings: (section: SettingsSection) => void;
   onOpenVaultNote?: (relativePath: string) => void;
   onSelectBackendEngine?: (
@@ -103,6 +105,7 @@ export const CenterSubViews: React.FC<CenterSubViewsProps> = ({
   profile,
   openVaultPath,
   onVaultChanged,
+  onOrganizerVaultChanged,
   onOpenSettings,
   onOpenVaultNote,
   onSelectBackendEngine,
@@ -618,7 +621,7 @@ export const CenterSubViews: React.FC<CenterSubViewsProps> = ({
     };
 
     return (
-      <AgentsWorkspace onOpenSettings={onOpenSettings}>
+      <AgentsWorkspace onOpenSettings={onOpenSettings} onOrganizerVaultChanged={onOrganizerVaultChanged}>
       <div className="space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-cyan-500/20 pb-3">
           <div>

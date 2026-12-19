@@ -1,4 +1,5 @@
 import { installSecondBrainMcp } from './secondBrainMcp.ts';
+import { installOrganizerApprovals } from './organizerChanges.ts';
 import { HermesControl, HermesControlError, filterHermesEvent, hermesHostStats } from './hermesControl.ts';
 import express, { type Express } from 'express';
 import path from 'path';
@@ -328,7 +329,8 @@ export function createSecondBrainApp(
     next();
   });
 
-  installSecondBrainMcp(app, db, vault, security);
+  const organizerReadContext=installSecondBrainMcp(app, db, vault, security);
+  installOrganizerApprovals(app, db, vault, security, organizerReadContext);
 
   const enforceLocalOnlyPrivacyLock = async (
     res: express.Response,

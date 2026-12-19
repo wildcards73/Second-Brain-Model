@@ -565,6 +565,7 @@ export class HermesControl {
   remove(id: string, confirmed: boolean): void {
     const task = this.get(id);
     if (!confirmed || !TERMINAL.has(task.status)) throw new HermesControlError(409, 'Only confirmed terminal task history may be removed.');
+    if (this.db.db.prepare('SELECT 1 FROM organizer_change_batches WHERE task_id=?').get(id)) throw new HermesControlError(409, 'Keep this task history because it contains an organization decision or recovery history.');
     this.db.db.prepare('DELETE FROM hermes_tasks WHERE id = ?').run(id);
   }
 
