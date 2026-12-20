@@ -3,6 +3,7 @@ import { verifyReview } from './organizerReview.ts';
 import { organizerMcpProblem } from './secondBrainMcp.ts';
 import { assertStorageReady, verifyStorage, vaultHash } from './researchStorage.ts';
 import type { VaultManager } from './vaultManager.ts';
+import { defaultResearchControls } from '../src/types/research.ts';
 import { ResearchGuard, researchInstructions, organizerInstructions, validateResearch } from './researchGuard.ts';
 import { randomUUID } from 'node:crypto';
 import { execFile } from 'node:child_process';
@@ -107,7 +108,7 @@ class Gateway {
   }
 }
 
-type StoredTask = HermesTask & { gatewayBase?: string; storageVaultHash?: string; organizerVaultHash?: string };
+type StoredTask = HermesTask & { gatewayBase?: string; storageVaultHash?: string; organizerVaultHash?: string; handoffContentHash?: string };
 interface TaskRow { id: string; status: HermesTaskState; run_id: string | null; payload: string; }
 
 export class HermesControl {
@@ -116,11 +117,14 @@ export class HermesControl {
   private directChats = 0;
   private researchGuard: ResearchGuard;
   private watchdogTimer?: ReturnType<typeof setInterval>;
+  private organizerCanRead?: (noteId: string) => boolean;
 
   constructor(private db: LocalBrainDatabase, private security: SecurityManager, private vault?: VaultManager) {
     this.profiles = new HermesProfilesStore(db.dataDir);
     this.researchGuard = new ResearchGuard(db, (profileId, base) => this.gatewayFor(profileId, base));
   }
+
+  setOrganizerReadCheck(check: (noteId: string) => boolean) { this.organizerCanRead = check; }
 
   // Deliberately independent of browser polling and of the master-password
   // session: only already-authorized, persisted run-control metadata is used.
@@ -193,7 +197,7 @@ export class HermesControl {
   }
 
   private asPublic(task: StoredTask): HermesTask {
-    const { gatewayBase: _gateway, storageVaultHash: _storageVaultHash, organizerVaultHash: _organizerVaultHash, ...rest } = task;
+    const { gatewayBase: _gateway, storageVaultHash: _storageVaultHash, organizerVaultHash: _organizerVaultHash, handoffContentHash: _handoffContentHash, ...rest } = task;
     return { ...rest, ...(task.research ? { researchProgress: this.researchGuard.progress(task.id) } : {}),
       ...(task.toolScope==='profile_organizer' && !TERMINAL.has(task.status) ? {organizerVerification:verifyReview(this.db,task.id,task.output)} : {}),
       ...(task.research?.requireStorage && !TERMINAL.has(task.status) ? { storageVerification: verifyStorage(this.db, this.vault, task.id) } : {}) };
@@ -216,6 +220,7 @@ export class HermesControl {
   }
 
   private transition(task: StoredTask, status: HermesTaskState, message: string): void {
+    const wasStopping = task.status === 'stopping';
     const at = now();
     task.status = status;
     task.updatedAt = at;
@@ -227,7 +232,52 @@ export class HermesControl {
       if (task.research?.requireStorage) task.storageVerification = verifyStorage(this.db, this.vault, task.id);
       if (task.research) this.researchGuard.settle(task.id, task.gatewayStatus || status);
     }
-    this.save(task);
+    if (TERMINAL.has(status) && task.organizerHandoff?.status === 'waiting') {
+      this.finishHandoff(task, wasStopping);
+    } else this.save(task);
+  }
+
+  // Queue locally only. The parent and child are saved together, and an
+  // explicit start is still required. No research transcript is forwarded.
+  private finishHandoff(task: StoredTask, wasStopping: boolean) {
+    const handoff = task.organizerHandoff!;
+    this.db.db.exec('SAVEPOINT research_handoff');
+    try {
+      const receipt = verifyStorage(this.db, this.vault, task.id);
+      if (wasStopping || this.researchGuard.progress(task.id)?.stopReason || task.status !== 'completed' || receipt.status !== 'verified' || !safeId(receipt.noteId) || !receipt.contentHash || !this.organizerCanRead?.(receipt.noteId!)) {
+        throw new HermesControlError(409, 'Research did not complete with a current, accessible verified note.');
+      }
+      const problem = organizerMcpProblem(this.db);
+      if (problem) throw new HermesControlError(409, problem);
+      const target = this.resolveProfile(handoff.profileId);
+      if (target.purpose !== 'knowledge' || target.id === 'default') throw new HermesControlError(409, 'Selected Organizer profile is unavailable.');
+      const child = this.get(this.queue({
+        profileId: target.id, toolScope: 'profile_organizer',
+        research: { ...defaultResearchControls(), requireStorage: false, saveProgress: false, checkExisting: true, stopWhenDone: true },
+        prompt: `Review verified research note ${receipt.noteId}. Bind the review, inventory the vault, and fully read this specific note first. Inspect up to two related notes only if useful and within the review budget. Recommend concrete folder, additive tag, existing domain and bidirectional link improvements for the research note and actually read related notes. Cite the research note ID and return the required structured proposals for human approval. No writes, duplication, or unrelated review.`,
+      }).id);
+      child.researchSource = { taskId: task.id, noteId: receipt.noteId! };
+      child.handoffContentHash = receipt.contentHash;
+      this.save(child);
+      handoff.status = 'queued'; handoff.taskId = child.id; handoff.message = 'Verified research note queued for Organizer review. Explicit start required.';
+      task.history = [...task.history, { at: now(), message: handoff.message }].slice(-80);
+      this.save(task);
+      this.db.db.exec('RELEASE research_handoff');
+    } catch (error) {
+      this.db.db.exec('ROLLBACK TO research_handoff; RELEASE research_handoff');
+      handoff.status = 'skipped'; delete handoff.taskId;
+      handoff.message = error instanceof HermesControlError ? error.message : 'Could not queue the Organizer follow-up. Queue a manual review if needed.';
+      task.history = [...task.history, { at: now(), message: 'Organizer handoff skipped: ' + handoff.message }].slice(-80);
+      this.save(task);
+    }
+  }
+
+  private assertResearchSource(task: StoredTask) {
+    if (!task.researchSource) return;
+    const receipt = verifyStorage(this.db, this.vault, task.researchSource.taskId);
+    if (receipt.status !== 'verified' || receipt.noteId !== task.researchSource.noteId || receipt.contentHash !== task.handoffContentHash || !this.organizerCanRead?.(task.researchSource.noteId)) {
+      throw new HermesControlError(409, 'The research note or vault changed, is private, or no longer has a verified receipt. Queue a fresh manual Organizer review.');
+    }
   }
 
   private activeRow(): TaskRow | undefined {
@@ -279,6 +329,15 @@ export class HermesControl {
       if (toolScope === 'profile_research' && research.requireStorage !== true) throw new HermesControlError(400, 'Profile-observed research requires a verified vault receipt.');
       if (toolScope === 'profile_organizer' && (research.requireStorage || research.saveProgress || research.allowedDomains.length || workingFolder || !research.checkExisting || !research.stopWhenDone)) throw new HermesControlError(400, 'Organizer tasks must be read-only with no working folder, web domains, or storage, and must stop after reviewing existing notes.');
     }
+    let organizerHandoff: StoredTask['organizerHandoff'];
+    if (body.organizerHandoffProfileId !== undefined) {
+      if (toolScope !== 'profile_research' || !research?.requireStorage || typeof body.organizerHandoffProfileId !== 'string') throw new HermesControlError(400, 'Organizer handoff requires dedicated verified research.');
+      const target = this.resolveProfile(body.organizerHandoffProfileId);
+      if (target.purpose !== 'knowledge' || target.id === 'default') throw new HermesControlError(400, 'Select a dedicated Knowledge Organizer profile for the handoff.');
+      const problem = organizerMcpProblem(this.db);
+      if (problem) throw new HermesControlError(409, problem);
+      organizerHandoff = { profileId: target.id, profileLabel: target.label, status: 'waiting' };
+    }
     let sessionId = `second-brain-${randomUUID()}`;
     let continuedFrom: string | undefined;
     let gatewayBase: string | undefined = profile.endpoint;
@@ -296,7 +355,7 @@ export class HermesControl {
     }
     const at = now();
     const task: StoredTask = { id: randomUUID(), status: 'queued', prompt, workingFolder: workingFolder || undefined,
-      research, profileId, profileLabel: profile.label, toolScope: toolScope as HermesToolScope, sessionId, continuedFrom, gatewayBase, createdAt: at, updatedAt: at, approvals: [],
+      research, organizerHandoff, profileId, profileLabel: profile.label, toolScope: toolScope as HermesToolScope, sessionId, continuedFrom, gatewayBase, createdAt: at, updatedAt: at, approvals: [],
       history: [{ at, message: 'Added to local queue. Waiting for explicit start.' }] };
     this.save(task);
     return this.asPublic(task);
@@ -381,6 +440,12 @@ export class HermesControl {
       next = 'failed';
       task.error = 'Hermes completed, but the Organizer review lacks task-linked MCP evidence or cites an unverified note ID. Review the receipt panel and run a fresh task.';
     }
+    if (next === 'completed' && task.researchSource) {
+      const target = this.db.db.prepare("SELECT detail FROM hermes_organizer_receipts WHERE task_id=? AND tool='get_note' AND note_id=?").get(task.id, task.researchSource.noteId) as {detail:string}|undefined;
+      if (target?.detail !== 'body:' + task.handoffContentHash || !task.output?.includes(task.researchSource.noteId)) {
+        next = 'failed'; task.error = 'Organizer did not verify and cite the specific research note in this handoff.';
+      }
+    }
     // Canonical approval identities only. Never guess or bulk-approve.
     task.approvals = this.extractApprovals(data.pending_controls);
     if (next !== task.status) this.transition(task, next, next === 'failed' && task.gatewayStatus === 'completed'
@@ -415,6 +480,7 @@ export class HermesControl {
     try {
       const task = this.get(id);
       if (task.status !== 'queued') throw new HermesControlError(409, 'Only locally queued tasks can be started.');
+      this.assertResearchSource(task);
       const profileId = task.profileId || 'default';
       const endpoint = this.resolveProfile(profileId, task.gatewayBase).endpoint;
       const gateway = this.gatewayFor(profileId, endpoint);
@@ -429,6 +495,7 @@ export class HermesControl {
           const problem = organizerMcpProblem(this.db);
           if (problem) throw new HermesControlError(409, problem);
           if (!this.vault) throw new HermesControlError(409, 'Vault unavailable.');
+          this.assertResearchSource(task);
           task.organizerVaultHash=vaultHash(this.vault);
         }
         if (isProfileScope(task.toolScope) && !cap.events) throw new HermesControlError(409, 'Profile-observed tasks require Hermes tool event support.');
@@ -566,6 +633,7 @@ export class HermesControl {
     const task = this.get(id);
     if (!confirmed || !TERMINAL.has(task.status)) throw new HermesControlError(409, 'Only confirmed terminal task history may be removed.');
     if (this.db.db.prepare('SELECT 1 FROM organizer_change_batches WHERE task_id=?').get(id)) throw new HermesControlError(409, 'Keep this task history because it contains an organization decision or recovery history.');
+    if (task.organizerHandoff?.taskId && this.db.db.prepare("SELECT 1 FROM hermes_tasks WHERE id=? AND status NOT IN ('completed','failed','cancelled','interrupted')").get(task.organizerHandoff.taskId)) throw new HermesControlError(409, 'Keep the research receipt until the queued Organizer review finishes or is removed.');
     this.db.db.prepare('DELETE FROM hermes_tasks WHERE id = ?').run(id);
   }
 

@@ -330,6 +330,7 @@ export function createSecondBrainApp(
   });
 
   const organizerReadContext=installSecondBrainMcp(app, db, vault, security);
+  hermesControl.setOrganizerReadCheck(id => { const doc = db.getVaultDocById(id); return !!doc && !!organizerReadContext().read(doc); });
   installOrganizerApprovals(app, db, vault, security, organizerReadContext);
 
   const enforceLocalOnlyPrivacyLock = async (

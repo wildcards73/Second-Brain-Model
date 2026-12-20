@@ -70,6 +70,8 @@ export interface HermesTask {
   researchProgress?: ResearchProgress;
   storageVerification?: ResearchStorageVerification;
   organizerVerification?: OrganizerReviewVerification;
+  organizerHandoff?: { profileId: string; profileLabel: string; status: 'waiting' | 'queued' | 'skipped'; taskId?: string; message?: string };
+  researchSource?: { taskId: string; noteId: string };
   toolScope?: HermesToolScope;
   profileId?: string;
   profileLabel?: string;
