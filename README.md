@@ -398,3 +398,7 @@ Copy `.env.example` to `.env` (automatic on first run of `launch-windows.bat`). 
 - **Extending Providers & Plugins**:
   - Provider adapters: [`docs/PROVIDER_ADAPTERS.md`](./docs/PROVIDER_ADAPTERS.md)
   - Declarative plugins: [`docs/PLUGIN_AUTHORING.md`](./docs/PLUGIN_AUTHORING.md)
+
+## Knowledge Maintenance
+
+Open **Vault & Search → Knowledge Maintenance** to track review freshness, queue notes locally, optionally check individual cited sources, and preview and approve append-only verified findings. Local reviews work without Hermes or network access. See [Knowledge Maintenance](KNOWLEDGE-MAINTENANCE.md) for setup, privacy boundaries, and current limitations.

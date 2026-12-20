@@ -37,13 +37,14 @@ test('Vault search and vault settings render their separate controls', () => {
   assert.match(search, /Search filenames, headings, body, tags/);
   assert.match(search, /Vault &amp; Storage settings/);
   assert.match(search, /Refresh Index/);
+  assert.match(search, /Knowledge Maintenance/);
   assert.doesNotMatch(search, /Open Existing Folder|Create Starter Vault|Automatic Filing Rules|Rebuild FTS5/);
   const settings = render(h(VaultSearchView, { mode: 'settings' }));
   assert.match(settings, /Open Existing Folder/);
   assert.match(settings, /Create Starter Vault/);
   assert.match(settings, /Automatic Filing Rules/);
   assert.match(settings, /Rebuild FTS5/);
-  assert.doesNotMatch(settings, /Search filenames, headings, body, tags/);
+  assert.doesNotMatch(settings, /Search filenames, headings, body, tags|Knowledge Maintenance/);
 });
 
 test('Vault storage contains backup and restore; Plugins & Updates retains plugins and GitHub updates', () => {
