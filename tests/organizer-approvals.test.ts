@@ -27,16 +27,27 @@ test('strict Organizer proposals never interpret free-form text or unknown opera
   assert.throws(()=>parseOrganizerChanges('```organizer-changes\n{"changes":[{"type":"tag","noteId":"note-x","tag":"test","reason":"guess","path":"outside"}]}\n```'));
 });
 
+test('Ranked Organizer proposals accept only optional integer priority and preserve decision indices',()=>{
+  const move:OrganizerChange={type:'move',noteId:'note-a',folder:'Reference',reason:'Reference material',priority:6};
+  const tag:OrganizerChange={type:'tag',noteId:'note-b',tag:'technical-reference',reason:'Classification',priority:1};
+  assert.deepEqual(parseOrganizerChanges(block([move,tag])),[move,tag]);
+  assert.deepEqual(parseOrganizerChanges(jsonBlock([move,tag])),[move,tag]);
+  for(const priority of [0,21,1.5,'high','1',null,{}]) assert.throws(()=>parseOrganizerChanges(jsonBlock([{...tag,priority}])));
+  assert.throws(()=>parseOrganizerChanges(jsonBlock([{...move,force:true}])));
+});
+
 test('Generic review template and custom objectives both require an actionable proposal block',()=>{
   assert(ORGANIZER_REVIEW_TEMPLATE.includes(ORGANIZER_PROPOSAL_FORMAT));
   assert.match(ORGANIZER_REVIEW_TEMPLATE,/```organizer-changes\n\{"changes":\[/);
   assert.match(ORGANIZER_REVIEW_TEMPLATE,/One link adds BOTH directions/);
   assert.match(ORGANIZER_REVIEW_TEMPLATE,/missing folder can be created/);
+  assert.match(ORGANIZER_REVIEW_TEMPLATE,/integer 1–20/);
   for(const objective of [ORGANIZER_REVIEW_TEMPLATE,'Review my notes.']){
     const prompt=organizerInstructions(defaultResearchControls(),objective,'test-task');
     assert(prompt.endsWith(ORGANIZER_PROPOSAL_FORMAT));
     assert.equal(prompt.split(ORGANIZER_PROPOSAL_FORMAT).length,2);
     assert.match(prompt,/organizerTaskId":"test-task"/);
+    assert.match(prompt,/refuses additional distinct get_note/);
   }
 });
 
@@ -80,6 +91,7 @@ test('Local Organizer approval requires actual full-read hash receipts, previews
     const a=vault.saveQuickNote({title:'Fictional A',text:'Body A',explicitFolder:'Inbox',tags:['original']});
     const b=vault.saveQuickNote({title:'Fictional B',text:'Body B',explicitFolder:'Inbox',tags:['original']});
     const c=vault.saveQuickNote({title:'Unreviewed',text:'Body C',explicitFolder:'Inbox'});
+    const d=vault.saveQuickNote({title:'Long note',text:'Long fictional content. '.repeat(1500),explicitFolder:'Inbox'});
     const aPath=path.join(root,a.relativePath),bPath=path.join(root,b.relativePath),dest=path.join(root,'Ideas','MCP',path.basename(aPath));
     const custom=fs.readFileSync(aPath,'utf8').replace('\n---\n','\ncustomField: "untouched"\n# metadata comment\n---\n').replace(/\n/g,'\r\n');
     fs.writeFileSync(aPath,custom);vault.refreshIndex();const rawB=fs.readFileSync(bPath,'utf8');
@@ -91,9 +103,33 @@ test('Local Organizer approval requires actual full-read hash receipts, previews
     const call=async(name:string,args:Record<string,unknown>={})=>client!.callTool({name,arguments:args});
     assert.equal((await client.listTools()).tools.length,5);
     assert((await call('create_note',{title:'No',text:'No'})).isError);
+    // Reproduce the four-note Quick handoff: inventory is unlimited by the
+    // body budget, truncated reads count, and a fourth distinct read is denied.
+    const budgetId=crypto.randomUUID(), budgetAt=new Date().toISOString();
+    const budgetOutput='Reviewed '+a.docId+block([{type:'tag',noteId:a.docId,tag:'ranked',reason:'Classification',priority:1}]);
+    const budgetPayload={id:budgetId,toolScope:'profile_organizer',organizerVaultHash:vaultHash(vault),sessionId:'budget-test',startedAt:budgetAt,research:{maxMinutes:5,maxSources:3},output:budgetOutput,status:'running',createdAt:budgetAt,updatedAt:budgetAt};
+    db.db.prepare('INSERT INTO hermes_tasks (id,status,payload,created_at,updated_at) VALUES(?,?,?,?,?)').run(budgetId,'running',security.encryptTextIfActive(JSON.stringify(budgetPayload)),budgetAt,budgetAt);
+    assert(!(await call('get_system_status',{organizerTaskId:budgetId})).isError);
+    assert(!(await call('list_notes',{limit:10})).isError);
+    assert(!(await call('get_note',{id:a.docId})).isError);
+    assert(!(await call('get_note',{id:b.docId})).isError);
+    const longRead=await call('get_note',{id:d.docId});assert(!longRead.isError);
+    assert.equal(JSON.parse((longRead.content as {text:string}[])[0].text).truncated,true);
+    const refused=await call('get_note',{id:c.docId});assert(refused.isError);assert.match(JSON.stringify(refused.content),/note budget reached/i);assert(!JSON.stringify(refused.content).includes('Body C'));
+    assert(!(await call('get_note',{id:a.docId})).isError); // repeat reads don't consume slots
+    assert(!(await call('list_notes',{limit:10})).isError);
+    const budgetEvidence=verifyReview(db,budgetId,budgetOutput);assert.equal(budgetEvidence.status,'verified');assert.equal(budgetEvidence.inventoryNoteCount,4);assert.equal(budgetEvidence.readNoteIds.length,3);assert.deepEqual(budgetEvidence.truncatedNoteIds,[d.docId]);assert.equal(budgetEvidence.noteBudgetBlocked,true);
+    db.db.prepare('UPDATE hermes_tasks SET status=?,payload=? WHERE id=?').run('completed',security.encryptTextIfActive(JSON.stringify({...budgetPayload,status:'completed'})),budgetId);
+    const budgetRoute='hermes/organizer-changes/'+budgetId;
+    assert.equal((await api(budgetRoute)).data.proposals[0].priority,1);
+    const budgetPreview=await api(budgetRoute+'/preview',{selected:[]});assert.equal(budgetPreview.status,200);
+    assert.equal((await api(budgetRoute+'/apply',{selected:[],token:budgetPreview.data.token,confirmed:true})).data.status,'rejected');
+    // Outside a bound review the dedicated credential's existing standalone
+    // read-only behavior remains unchanged.
+    assert(!(await call('get_note',{id:c.docId})).isError);
     const newReview=async(changes:OrganizerChange[],includeB=true,alternate=false)=>{
       const id=crypto.randomUUID(),now=new Date().toISOString(),output='Reviewed '+a.docId+(includeB?' and '+b.docId:'')+(alternate?jsonBlock(changes):block(changes));
-      const payload={id,toolScope:'profile_organizer',organizerVaultHash:vaultHash(vault),sessionId:'local-test',startedAt:now,research:{maxMinutes:5},output,status:'running',createdAt:now,updatedAt:now};
+      const payload={id,toolScope:'profile_organizer',organizerVaultHash:vaultHash(vault),sessionId:'local-test',startedAt:now,research:{maxMinutes:5,maxSources:3},output,status:'running',createdAt:now,updatedAt:now};
       db.db.prepare('INSERT INTO hermes_tasks (id,status,payload,created_at,updated_at) VALUES(?,?,?,?,?)').run(id,'running',security.encryptTextIfActive(JSON.stringify(payload)),now,now);
       assert(!(await call('get_system_status',{organizerTaskId:id})).isError);
       assert(!(await call('list_notes',{limit:10})).isError);
@@ -104,7 +140,7 @@ test('Local Organizer approval requires actual full-read hash receipts, previews
       return 'hermes/organizer-changes/'+id;
     };
     const changes:OrganizerChange[]=[
-      {type:'move',noteId:a.docId,folder:'Ideas/MCP',reason:'Reference folder'},
+      {type:'move',noteId:a.docId,folder:'Ideas/MCP',reason:'Reference folder',priority:1},
       {type:'domain',noteId:a.docId,domainId:'ai-tech',reason:'Technical notes'},
       {type:'tag',noteId:a.docId,tag:'technical-reference',reason:'Classification'},
       {type:'link',noteId:a.docId,targetNoteId:b.docId,reason:'Related reference'},
@@ -149,6 +185,14 @@ test('Local Organizer approval requires actual full-read hash receipts, previews
     assert.equal((await api(route+'/undo',{confirmed:true})).data.status,'undone');
     assert.equal(fs.readFileSync(aPath,'utf8'),custom);assert.equal(fs.readFileSync(bPath,'utf8'),rawB);assert(!fs.existsSync(dest));assert(!fs.existsSync(path.dirname(dest)));
     assert.equal(db.getVaultDocById(a.docId)?.relative_path,a.relativePath);assert.equal(db.getVaultDocById(a.docId)?.domain_id,'ideas');
+    // Legacy over-budget reviews stay advisory even if their ranked JSON is valid.
+    const legacyRoute=await newReview([{type:'tag',noteId:a.docId,tag:'ranked',reason:'Legacy report',priority:1}]);
+    const legacyId=legacyRoute.split('/').at(-1)!;
+    const legacyRow=db.db.prepare('SELECT payload FROM hermes_tasks WHERE id=?').get(legacyId) as {payload:string};
+    const legacyPayload=JSON.parse(security.decryptTextIfEncrypted(legacyRow.payload));legacyPayload.research.maxSources=1;
+    db.db.prepare('UPDATE hermes_tasks SET payload=? WHERE id=?').run(security.encryptTextIfActive(JSON.stringify(legacyPayload)),legacyId);
+    assert.match((await api(legacyRoute)).data.unavailable,/exceeded its 1-note budget/);
+    assert.equal((await api(legacyRoute+'/preview',{selected:[0]})).status,409);
     // A generic local-model JSON array yields selectable proposals but uses
     // exactly the same verified read receipts, preview and approval checks.
     const alternateRoute=await newReview([

@@ -13,6 +13,10 @@ The Organizer remains read-only. The existing dedicated five-tool MCP endpoint a
 
 ## Supported operations
 
+Each proposal may include optional integer `priority` (1–20, with 1 highest). This is displayed as a suggested rank only; it does not reorder existing decision indices, grant permissions or preselect anything. Other unexpected fields remain invalid.
+
+During a bound Organizer review, the MCP endpoint enforces the selected distinct note-body limit before returning any additional `get_note` results. Truncated note bodies count, repeat reads of a previously inspected note do not take a new slot, and metadata inventory remains available. If the limit is reached, finish the report using only the read notes. Completed older reviews that exceeded their budget remain advisory, so start a fresh review instead of approving them. Previous recorded decisions and undo remain accessible.
+
 - Move an existing indexed, fully read Markdown note to a concrete vault-relative folder. Missing approved folders are created. The note keeps its filename, stable ID and domain unless a separate domain change is approved. Existing destinations are never overwritten, renamed automatically or merged.
 - Add one tag (existing tags are preserved).
 - Assign an existing personal knowledge-map domain; no automatic domain creation.

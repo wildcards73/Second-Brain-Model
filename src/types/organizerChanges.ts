@@ -1,4 +1,4 @@
-export type OrganizerChange = {noteId:string;reason:string} & (
+export type OrganizerChange = {noteId:string;reason:string;priority?:number} & (
   {type:'move';folder:string} | {type:'domain';domainId:string} |
   {type:'tag';tag:string} | {type:'link';targetNoteId:string}
 );

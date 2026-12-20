@@ -26,6 +26,27 @@ export function assertReviewTask(db: LocalBrainDatabase, security: SecurityManag
   if (!Number.isFinite(deadline) || Date.now() >= deadline || (guard && (guard.settled || guard.stop_reason || guard.stop_requested_at || Date.now() >= guard.deadline_ms))) {
     throw new Error('Organizer review has stopped or reached its time limit.');
   }
+  return reviewNoteLimit(task.research?.maxSources);
+}
+
+export function reviewNoteLimit(value:unknown):number {
+  if(typeof value!=='number'||!Number.isInteger(value)||value<1||value>30)throw new Error('Organizer review has no valid note limit. Start a fresh review.');
+  return value;
+}
+
+export function reviewNoteReadCount(db:LocalBrainDatabase,taskId:string):number {
+  return (db.db.prepare("SELECT count(*) AS count FROM hermes_organizer_receipts WHERE task_id=? AND tool='get_note' AND note_id<>''").get(taskId) as {count:number}).count;
+}
+
+// The dedicated endpoint counts each distinct successful body read, including
+// truncated results. Synchronous handlers check and record before returning a
+// result, so concurrent requests cannot reserve an extra distinct note slot.
+export function assertReviewNoteBudget(db:LocalBrainDatabase,taskId:string,noteId:string,limit:number) {
+  if(db.db.prepare("SELECT 1 FROM hermes_organizer_receipts WHERE task_id=? AND tool='get_note' AND note_id=?").get(taskId,noteId))return;
+  if(reviewNoteReadCount(db,taskId)<limit)return;
+  db.db.prepare('INSERT OR IGNORE INTO hermes_organizer_receipts (task_id,tool,note_id,detail,observed_at) VALUES (?,?,?,?,?)')
+    .run(taskId,'budget:get_note','','blocked',new Date().toISOString());
+  throw new Error(`Organizer note budget reached (${limit} distinct notes). No additional note content was returned. Finish your report with the notes already read.`);
 }
 
 // Store a task-specific one-way fingerprint, never the bearer token or its
@@ -84,5 +105,5 @@ export function verifyReview(db: LocalBrainDatabase, taskId: string, output?:str
   const citedRead = readNoteIds.some(id=>output?.includes(id));
   const rejectedUnlinkedTools = rows.filter(r=>r.tool.startsWith('unlinked:')).map(r=>r.tool.slice('unlinked:'.length));
   const enough = statusChecked && Boolean(first) && (emptyInventory || (reads.length>0 && citedRead)) && !unknownNoteIds.length;
-  return {status:enough?'verified':rows.some(r=>!r.tool.startsWith('unlinked:'))?'partial':'missing',statusChecked,sessionBound:rows.some(r=>r.tool==='get_system_status'&&r.detail.startsWith('bound:')),inventoryChecked:Boolean(first),inventoryNoteCount:notes.length,rejectedUnlinkedTools,readNoteIds:readNoteIds.slice(0,100),truncatedNoteIds:reads.filter(r=>r.detail==='truncated').map(r=>r.note_id).slice(0,100),emptyInventory,unknownNoteIds,lastActivityAt:rows.at(-1)?.observed_at};
+  return {status:enough?'verified':rows.some(r=>!r.tool.startsWith('unlinked:'))?'partial':'missing',statusChecked,sessionBound:rows.some(r=>r.tool==='get_system_status'&&r.detail.startsWith('bound:')),inventoryChecked:Boolean(first),inventoryNoteCount:notes.length,rejectedUnlinkedTools,noteBudgetBlocked:rows.some(r=>r.tool==='budget:get_note'),readNoteIds:readNoteIds.slice(0,100),truncatedNoteIds:reads.filter(r=>r.detail==='truncated').map(r=>r.note_id).slice(0,100),emptyInventory,unknownNoteIds,lastActivityAt:rows.at(-1)?.observed_at};
 }

@@ -2,6 +2,7 @@
 export const ORGANIZER_PROPOSAL_FORMAT = [
   'REQUIRED APPROVAL OUTPUT: End your response with exactly one fenced code block labeled organizer-changes (not json). The first and last backticks must each be on their own line. Use a JSON object with a changes array, not a bare array. Every actionable recommendation must appear in this block; prose alone cannot be approved.',
   'Allowed change objects: type="tag" with noteId, tag, reason; type="move" with noteId, folder, reason; type="domain" with noteId, domainId, reason; type="link" with noteId, targetNoteId, reason. Use only actual fully read note IDs. Suggest one concrete vault-relative destination for a move; a missing folder can be created by Second Brain after approval. Use only known existing domain IDs. One link adds BOTH directions, so propose each pair only once.',
+  'Each change may optionally include numeric priority (integer 1–20, 1 is highest). Priority is advisory only. Do not include any other fields.',
   'Example format (replace the example ID, tag and reason with real findings; never copy placeholders into the final proposal):',
   '```organizer-changes',
   '{"changes":[{"type":"tag","noteId":"ACTUAL_READ_NOTE_ID","tag":"technical-reference","reason":"Why this tag helps"}]}',
