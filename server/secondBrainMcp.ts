@@ -6,7 +6,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { z } from 'zod';
 import type { LocalBrainDatabase, VaultDocRow } from './db.ts';
-import { activeReviewTask, assertReviewTask, recordReview, recordUnlinkedAttempt, reviewBinding, reviewFingerprint } from './organizerReview.ts';
+import { activeReviewTask, assertReviewTask, assertReviewNoteBudget, recordReview, recordUnlinkedAttempt, reviewBinding, reviewFingerprint } from './organizerReview.ts';
 import { assertStorageTask, storageReceipt, recordStorage, confirmStorageRead } from './researchStorage.ts';
 import { folderToDomainId, STARTER_FOLDERS, parseMarkdownNote, resolveVaultPath, sha256, type VaultManager } from './vaultManager.ts';
 import { redactSensitiveText, type SecurityManager } from './security.ts';
@@ -222,7 +222,8 @@ export function installSecondBrainMcp(app: Express, db: LocalBrainDatabase, vaul
           throw new ToolError(message);
         };
         if (suppliedId && suppliedId !== active.id) reject('Organizer task reference does not match the active review.');
-        try { assertReviewTask(db,security,vault,active.id); }
+        let noteLimit:number;
+        try { noteLimit=assertReviewTask(db,security,vault,active.id); }
         catch (error) { reject(error instanceof Error ? error.message : 'Organizer review is unavailable.'); }
         const fingerprint = reviewFingerprint(active.id,tokenHash);
         const bound = reviewBinding(db,active.id);
@@ -230,6 +231,11 @@ export function installSecondBrainMcp(app: Express, db: LocalBrainDatabase, vaul
           if (name !== 'get_system_status' || suppliedId !== active.id) reject('Review not bound. First call get_system_status with the exact organizerTaskId from the task instructions.');
         } else if (bound !== fingerprint) {
           reject('Organizer credential changed during this review. Stop and start a fresh review.');
+        }
+        if(name==='get_note') {
+          const id=(args as {id:string}).id;
+          try{assertReviewNoteBudget(db,active.id,id,noteLimit!);}
+          catch(error){throw new ToolError(error instanceof Error?error.message:'Organizer note budget unavailable.');}
         }
         taskId = active.id;
         binding = fingerprint;

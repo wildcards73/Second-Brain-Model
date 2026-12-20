@@ -26,7 +26,7 @@ export function ResearchControlsPanel({ value, onChange, domains, onDomainsChang
     </div>
     <div className="grid grid-cols-2 lg:grid-cols-4 gap-2">
       {limits.filter(limit => !organizerMode || limit.key !== 'maxPages').map(({ key, label, min, max }) => <label key={key} className="text-xs text-slate-300 min-w-0">
-        {organizerMode && key === 'maxSources' ? 'Full notes to inspect' : label}
+        {organizerMode && key === 'maxSources' ? 'Distinct notes to inspect' : label}
         <input className={field} type="number" min={min} max={max} step={1} value={Number.isFinite(value[key]) ? value[key] : ''}
           onChange={event => { const next = event.target.value === '' ? NaN : Number(event.target.value); onChange({ ...value, [key]: next, ...(organizerMode && key === 'maxSources' && Number.isFinite(next) ? { maxPages: Math.max(value.maxPages, next) } : {}) }); }} />
       </label>)}
@@ -50,7 +50,7 @@ export function ResearchControlsPanel({ value, onChange, domains, onDomainsChang
     <div className="space-y-1.5 rounded-lg border border-slate-700/60 bg-[#040d1b] p-2.5 text-[11px] leading-relaxed text-slate-300">
       <div className="flex gap-2"><Clock3 className="size-3.5 shrink-0 text-emerald-300 mt-0.5" /><span><strong className="text-emerald-200">Automatic stop request:</strong> time limit is monitored by Second Brain while its backend is running. Hermes must confirm termination.</span></div>
       <div className="flex gap-2"><ListChecks className="size-3.5 shrink-0 text-amber-300 mt-0.5" /><span><strong className="text-amber-200">Observed tool calls:</strong> {eventsAvailable ? 'backend counts reported starts and requests stop at the limit. Missing events or concurrent calls may exceed it.' : 'gateway events unavailable; the tool-call limit is prompt guidance only.'}</span></div>
-      <div className="flex gap-2"><ShieldCheck className="size-3.5 shrink-0 text-cyan-300 mt-0.5" /><span><strong className="text-cyan-100">Agent instructions:</strong> {organizerMode ? 'The note review limit is guidance, not a hard cap on note reads. The organizer credential denies vault writes; separately configure Hermes to expose only read tools.' : 'Sources, pages, allowed domains, duplicate checks, and note saving are not a network sandbox. MCP permissions still apply.'}</span></div>
+      <div className="flex gap-2"><ShieldCheck className="size-3.5 shrink-0 text-cyan-300 mt-0.5" /><span><strong className="text-cyan-100">{organizerMode?'MCP note budget:':'Agent instructions:'}</strong> {organizerMode ? 'The Organizer endpoint enforces the distinct note-body limit, including truncated reads, for the active review. Metadata inventory is not counted. The credential denies writes; separately configure Hermes to expose only read tools.' : 'Sources, pages, allowed domains, duplicate checks, and note saving are not a network sandbox. MCP permissions still apply.'}</span></div>
     </div>
   </section>;
 }
@@ -71,7 +71,7 @@ export function ResearchTaskDetails({ task }: { task: HermesTask }) {
   return <section className="space-y-3 rounded-lg border border-cyan-500/25 bg-[#040d1b] p-3">
     <div className="flex flex-wrap justify-between gap-2 items-center"><h4 className="text-xs text-white font-semibold flex gap-1.5 items-center"><Search className="size-4 text-cyan-300" /> {organizer ? 'Organization budget' : 'Research budget'}</h4><span className="text-xs text-cyan-200 capitalize">{r.depth} {organizer ? 'review' : 'research'}</span></div>
     <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
-      <div><div className="text-slate-400">{organizer ? 'Full notes' : 'Sources'}</div><div className="mt-1 text-slate-100">≤ {r.maxSources}</div></div>
+      <div><div className="text-slate-400">{organizer ? 'Distinct note reads' : 'Sources'}</div><div className="mt-1 text-slate-100">{organizer ? `${review?.readNoteIds.length ?? 0} / ${r.maxSources}` : `≤ ${r.maxSources}`}</div></div>
       {!organizer && <div><div className="text-slate-400">Pages</div><div className="mt-1 text-slate-100">≤ {r.maxPages}</div></div>}
       <div><div className="text-slate-400">Time limit</div><div className="mt-1 text-slate-100">{r.maxMinutes} min</div><div className="text-[10px] text-cyan-300 mt-1">{timeText}</div></div>
       <div><div className="text-slate-400">Observed tools</div><div className="mt-1 text-slate-100">{p?.observedToolCalls ?? 0} / {r.maxToolCalls}</div><div className="h-1 mt-1.5 bg-slate-800 rounded overflow-hidden"><div className="h-full bg-cyan-400" style={{ width: `${Math.min(100, 100 * (p?.observedToolCalls ?? 0) / r.maxToolCalls)}%` }} /></div></div>
@@ -87,6 +87,8 @@ export function ResearchTaskDetails({ task }: { task: HermesTask }) {
       {review?.emptyInventory && <div className="mt-1">The first inventory page was empty.</div>}
       {!!review?.readNoteIds.length && <details className="mt-1"><summary>Actual note IDs read ({review.readNoteIds.length})</summary><div className="break-all">{review.readNoteIds.join(', ')}</div></details>}
       {!!review?.truncatedNoteIds.length && <div className="mt-1">Truncated note reads: {review.truncatedNoteIds.join(', ')}</div>}
+      {review?.noteBudgetBlocked && <div className="mt-1 text-amber-200">Note budget enforced: an additional distinct note read was refused. Review can finish using the previously read notes.</div>}
+      {!!review && review.readNoteIds.length > r.maxSources && <div className="mt-1 text-amber-200">This older review exceeded its note budget. Start a fresh review before applying new recommendations.</div>}
       {!!review?.rejectedUnlinkedTools?.length && <div className="mt-1 text-amber-200">Rejected unbound or mismatched calls: {review.rejectedUnlinkedTools.join(', ')}. Bind with get_system_status first; restart the review if its credential or vault changed.</div>}
       {!!review?.unknownNoteIds.length && <div className="mt-1">Unverified note IDs in output: {review.unknownNoteIds.join(', ')}</div>}
       {review?.lastActivityAt && <div className="mt-1">Last recorded MCP evidence: {new Date(review.lastActivityAt).toLocaleString()}</div>}

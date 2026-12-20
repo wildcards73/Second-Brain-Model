@@ -96,6 +96,7 @@ export function AgentsWorkspace({ onOpenSettings, onOrganizerVaultChanged, child
   const organizerMode = toolScope === 'profile_organizer';
   const [research, setResearch] = useState<ResearchControls>(defaultResearchControls);
   const [researchDomains, setResearchDomains] = useState('');
+  const [handoffProfileId, setHandoffProfileId] = useState('');
   const [continuedFrom, setContinuedFrom] = useState<HermesTask | null>(null);
   const [resources, setResources] = useState<HermesHostStats | null>(null);
   const [error, setError] = useState('');
@@ -262,8 +263,9 @@ export function AgentsWorkspace({ onOpenSettings, onOrganizerVaultChanged, child
     if (!prompt.trim() || (profileId!=='default' && !composeProfile)) return;
     const allowedDomains = organizerMode ? [] : researchDomains.split(/[,\n]+/).map(domain => domain.trim()).filter(Boolean);
     void mutate('/api/hermes/tasks', { prompt: prompt.trim(), workingFolder: organizerMode ? '' : workingFolder.trim(), continueTaskId: continuedFrom?.id, toolScope, profileId,
+      ...(toolScope === 'profile_research' && handoffProfileId ? { organizerHandoffProfileId: handoffProfileId } : {}),
       ...(researchMode ? { research: { ...research, allowedDomains, ...(organizerMode ? { requireStorage:false, saveProgress:false, checkExisting:true, stopWhenDone:true } : {}) } } : {}) },
-      task => { select(task.id); setPrompt(''); setWorkingFolder(''); setContinuedFrom(null); setFilter('all'); });
+      task => { select(task.id); setPrompt(''); setWorkingFolder(''); setContinuedFrom(null); setHandoffProfileId(''); setFilter('all'); });
   };
   const taskAction = (task: HermesTask, action: string, confirmation: string, extra: object = {}) => {
     if (!window.confirm(confirmation)) return;
@@ -472,6 +474,16 @@ export function AgentsWorkspace({ onOpenSettings, onOrganizerVaultChanged, child
             className="mt-1.5 w-full resize-y rounded-lg border border-cyan-500/25 bg-[#040d1b] p-3 text-sm text-white placeholder:text-slate-500 focus:outline-none focus:border-cyan-300" />
         </label>
         {researchMode && <ResearchControlsPanel value={research} onChange={setResearch} domains={researchDomains} onDomainsChange={setResearchDomains} eventsAvailable={capability?.events === true} requireStorageLocked={toolScope==='profile_research'} organizerMode={organizerMode} />}
+        {toolScope === 'profile_research' && <div className="rounded-lg border border-cyan-500/25 bg-[#081524] p-3 space-y-2">
+          <label className="block text-xs font-medium text-slate-200">After verified research
+            <select value={handoffProfileId} onChange={event => setHandoffProfileId(event.target.value)} className="mt-1.5 w-full rounded-md border border-slate-700 bg-[#07162a] p-2 text-xs">
+              <option value="">No follow-up review</option>
+              {profiles?.profiles.filter(p=>p.purpose==='knowledge' && p.routing!=='default' && p.keyConfigured).map(p=><option key={p.id} value={p.id}>Queue review · {p.label}</option>)}
+            </select>
+          </label>
+          <p className="text-[11px] text-slate-400">After a verified save, queue a focused read-only review of the research note. You still confirm Start and all organization changes.</p>
+          {!knowledgeProfile && <p className="text-xs text-amber-200">Register a Knowledge Organizer profile and dedicated read-only MCP credential first.</p>}
+        </div>}
         {!organizerMode && <label className="block text-xs text-slate-300">Working folder (optional)
           <input value={workingFolder} onChange={event => setWorkingFolder(event.target.value)} maxLength={1000} placeholder="C:\\Users\\you\\Desktop\\Project"
             className="mt-1.5 w-full rounded-lg border border-cyan-500/25 bg-[#040d1b] px-3 py-2 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-cyan-300" />
@@ -510,6 +522,12 @@ export function AgentsWorkspace({ onOpenSettings, onOrganizerVaultChanged, child
       <div className="text-xs text-slate-300">Hermes profile: <strong className="text-cyan-200">{selected.profileLabel || 'Default Hermes'}</strong></div>
       {selected.toolScope && <div className="text-xs text-slate-300">Tool scope: {readable(selected.toolScope)} {selected.admittedToolCount !== undefined ? '· ' + selected.admittedToolCount + ' gateway-reported tools at admission' : ''}</div>}
       <ResearchTaskDetails task={selected} />
+      {selected.organizerHandoff && <div className="rounded-lg border border-cyan-500/25 bg-[#081524] p-3 text-xs space-y-2">
+        <div className="font-semibold text-cyan-100">Organizer follow-up · {selected.organizerHandoff.profileLabel}</div>
+        <p className="text-slate-300">{selected.organizerHandoff.message || 'Waiting for verified research completion.'}</p>
+        {selected.organizerHandoff.taskId && tasks.some(t=>t.id===selected.organizerHandoff!.taskId) && <button className={normal} onClick={()=>{select(selected.organizerHandoff!.taskId!);void refreshTasks();}}>Open Organizer review</button>}
+      </div>}
+      {selected.researchSource && <div className="rounded-lg border border-cyan-500/25 bg-[#081524] p-3 text-xs space-y-2"><div className="font-semibold text-cyan-100">Research handoff</div><p className="text-slate-300 break-all">Verified research note: {selected.researchSource.noteId}</p>{tasks.some(t=>t.id===selected.researchSource!.taskId)&&<button className={normal} onClick={()=>{select(selected.researchSource!.taskId);void refreshTasks();}}>View research task</button>}</div>}
       {selected.toolScope==='profile_organizer' && selected.status==='completed' && selected.organizerVerification?.status==='verified' && <OrganizerChangesPanel key={selected.id} taskId={selected.id} onVaultChanged={onOrganizerVaultChanged} />}
       {selected.error && <div className="text-xs text-rose-200">{selected.error}</div>}
       <div className="grid lg:grid-cols-2 gap-4">

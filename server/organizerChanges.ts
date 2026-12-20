@@ -7,13 +7,13 @@ import type {LocalBrainDatabase} from './db.ts';
 import type {SecurityManager} from './security.ts';
 import {parseMarkdownNote,resolveVaultPath,sha256,type VaultManager} from './vaultManager.ts';
 import {vaultHash} from './researchStorage.ts';
-import {verifyReview} from './organizerReview.ts';
+import {verifyReview,reviewNoteLimit,reviewNoteReadCount} from './organizerReview.ts';
 import type {installSecondBrainMcp} from './secondBrainMcp.ts';
 import type {HermesTask} from '../src/types/hermes.ts';
 import type {OrganizerChange,OrganizerProposal,OrganizerNoteState,OrganizerFilePreview,OrganizerPreview,OrganizerBatch,OrganizerChangesResponse} from '../src/types/organizerChanges.ts';
 
 const safeId = z.string().min(1).max(200).regex(/^[A-Za-z0-9_-]+$/);
-const common={noteId:safeId,reason:z.string().trim().min(1).max(500)};
+const common={noteId:safeId,reason:z.string().trim().min(1).max(500),priority:z.number().int().min(1).max(20).optional()};
 const schema=z.discriminatedUnion('type',[
   z.object({...common,type:z.literal('move'),folder:z.string().min(1).max(180)}).strict(),
   z.object({...common,type:z.literal('domain'),domainId:safeId}).strict(),
@@ -150,7 +150,13 @@ export function installOrganizerApprovals(app:Express,db:LocalBrainDatabase,vaul
     return !!raw&&Array.isArray(JSON.parse(security.decryptTextIfEncrypted(raw)).domains)&&JSON.parse(security.decryptTextIfEncrypted(raw)).domains.some((d:{id:string})=>d.id===domainId);
   };
   function proposed(taskId:string):OrganizerProposal[]{
-    const task=getTask(taskId);const changes=parseOrganizerChanges(task.output!);
+    const task=getTask(taskId);
+    // Reviews from older versions could exceed the selected read budget.
+    // Do not make them actionable just because their JSON now parses. Existing
+    // recorded decisions and undo are independent of this new admission check.
+    const limit=reviewNoteLimit(task.research?.maxSources);
+    if(reviewNoteReadCount(db,taskId)>limit)throw new Error(`This review exceeded its ${limit}-note budget. Start a fresh Organizer review before approving changes.`);
+    const changes=parseOrganizerChanges(task.output!);
     return changes.map((c,index)=>{
       let title=c.noteId,targetTitle:string|undefined,blocked:string|undefined;
       try {

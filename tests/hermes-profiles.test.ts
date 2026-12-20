@@ -201,6 +201,46 @@ test('Profile-specific routes and credentials survive queue, stop, approval, SSE
     assert.equal(valid.status,'completed');assert.equal(valid.organizerVerification?.status,'verified');assert.equal(valid.organizerVerification?.sessionBound,true);assert.equal(valid.organizerVerification?.inventoryNoteCount,1);
     assert(!(await orgCall('list_notes',{limit:5})).isError); // standalone reads still work once no task is active
     assert((await orgCall('get_note',{organizerTaskId:realOrg.id,id:saved.docId})).isError); // terminal receipt cannot be retroactively changed
+    // Opt-in workflow: verified research queues exactly one fresh review, but
+    // does not submit anything to Hermes or grant Organizer write access.
+    const handoffInput={prompt:'Research another fictional topic.',profileId:research.id,toolScope:'profile_research',research:defaultResearchControls(),organizerHandoffProfileId:knowledge.id};
+    assert.throws(()=>control.queue({...handoffInput,organizerHandoffProfileId:dev.id}),/dedicated Knowledge Organizer/);
+    assert.throws(()=>control.queue({...handoffInput,toolScope:'unrestricted'}),/dedicated verified research/);
+    const handoffParent=control.queue(handoffInput);
+    assert.equal(handoffParent.organizerHandoff?.status,'waiting');
+    const parentRun=await control.start(handoffParent.id,true);
+    const handoffNote=await call('create_note',{title:'Handoff test note',text:'New fictional findings for the Organizer.',researchTaskId:handoffParent.id});
+    await call('get_note',{id:handoffNote.docId,researchTaskId:handoffParent.id});
+    const beforeHandoff=serial;
+    states.get('research/'+parentRun.runId)!.status='completed';
+    const handed=await control.list(handoffParent.id);
+    const parent=handed.tasks.find(t=>t.id===handoffParent.id)!;
+    assert.equal(parent.status,'completed');assert.equal(parent.organizerHandoff?.status,'queued');
+    const child=handed.tasks.find(t=>t.id===parent.organizerHandoff?.taskId)!;
+    assert.equal(child.status,'queued');assert.equal(child.toolScope,'profile_organizer');assert.equal(child.profileId,knowledge.id);
+    assert.deepEqual(child.researchSource,{taskId:parent.id,noteId:handoffNote.docId});
+    assert.notEqual(child.sessionId,parent.sessionId);assert(!child.continuedFrom);assert(!child.research?.requireStorage);
+    assert.equal(serial,beforeHandoff);assert.equal((await control.list()).tasks.filter(t=>t.researchSource?.taskId===parent.id).length,1);
+    assert.throws(()=>control.remove(parent.id,true),/Keep the research receipt/);
+    await assert.rejects(control.start(child.id,false),/Explicit agent execution confirmation/);
+    const changedPath=path.join(vault.getActiveVaultConfig().vaultPath,handoffNote.relativePath);
+    const originalNote=fs.readFileSync(changedPath,'utf8');fs.appendFileSync(changedPath,'\nexternal edit');
+    await assert.rejects(control.start(child.id,true),/research note or vault changed/);
+    fs.writeFileSync(changedPath,originalNote);assert.equal(serial,beforeHandoff);
+    const childRun=await control.start(child.id,true);
+    assert.equal(serial,beforeHandoff+1);
+    const childSubmission=traffic.filter(t=>t.route==='/p/knowledge-organizer/v1/runs'&&t.method==='POST').at(-1)!;
+    assert(childSubmission.body.input.includes(handoffNote.docId));assert(!childSubmission.body.input.includes('New fictional findings'));
+    assert(!(await orgCall('get_system_status',{organizerTaskId:child.id})).isError);
+    assert(!(await orgCall('list_notes')).isError);
+    assert(!(await orgCall('get_note',{id:handoffNote.docId})).isError);
+    states.get('knowledge-organizer/'+childRun.runId)!.output='Review '+handoffNote.docId;
+    states.get('knowledge-organizer/'+childRun.runId)!.status='completed';
+    assert.equal((await control.list(child.id)).tasks.find(t=>t.id===child.id)!.status,'completed');
+    const missing=control.queue(handoffInput);const missingRun=await control.start(missing.id,true);
+    states.get('research/'+missingRun.runId)!.status='completed';
+    const skipped=await control.list(missing.id);assert.equal(skipped.tasks.find(t=>t.id===missing.id)!.organizerHandoff?.status,'skipped');
+    assert(!skipped.tasks.some(t=>t.researchSource?.taskId===missing.id));
     const forgedOrg=control.queue(orgInput);
     const forgedRun=await control.start(forgedOrg.id,true);const forgedRef='knowledge-organizer/'+forgedRun.runId;
     assert((await orgCall('list_notes')).isError); // new task cannot inherit the old binding
