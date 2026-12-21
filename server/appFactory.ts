@@ -1,3 +1,4 @@
+import { installKnowledgeMaintenance } from './knowledgeMaintenance.ts';
 import { installSecondBrainMcp } from './secondBrainMcp.ts';
 import { installOrganizerApprovals } from './organizerChanges.ts';
 import { HermesControl, HermesControlError, filterHermesEvent, hermesHostStats } from './hermesControl.ts';
@@ -130,6 +131,7 @@ export function createSecondBrainApp(
     forceNoGitForTest?: boolean;
     archiveApiBaseForTest?: string;
     archiveCodeloadBaseForTest?: string;
+    maintenanceSourceReaderForTest?: (url: string) => Promise<string>;
   } = {}
 ): ServerServices {
   const app = express();
@@ -388,6 +390,8 @@ export function createSecondBrainApp(
     }
     return true;
   };
+
+  installKnowledgeMaintenance(app, db, vault, security, organizerReadContext, assertSameOrigin, options.maintenanceSourceReaderForTest);
 
   const retrieveGroundedPassages = (question: string, maxPassages = 6): RetrievedPassage[] => {
     const hits = db.searchFts(question, maxPassages);

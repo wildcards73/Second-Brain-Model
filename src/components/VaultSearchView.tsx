@@ -1,3 +1,4 @@
+import { KnowledgeMaintenance } from './KnowledgeMaintenance';
 import React, { useCallback, useEffect, useState } from 'react';
 import {
   AlertTriangle,
@@ -64,6 +65,7 @@ export const VaultSearchView: React.FC<VaultSearchViewProps> = ({
   onVaultChanged,
 }) => {
   const settingsOnly = mode === 'settings';
+  const [showMaintenance,setShowMaintenance]=useState(false);
   const [status, setStatus] = useState<VaultStatusInfo | null>(null);
   const [docs, setDocs] = useState<VaultDocSummary[]>([]);
   const [rules, setRules] = useState<FilingRuleItem[]>([]);
@@ -151,6 +153,7 @@ export const VaultSearchView: React.FC<VaultSearchViewProps> = ({
 
   useEffect(() => {
     if (!settingsOnly && initialOpenPath) {
+      setShowMaintenance(false);
       void openNote(initialOpenPath);
     }
   }, [initialOpenPath, openNote, settingsOnly]);
@@ -392,6 +395,8 @@ export const VaultSearchView: React.FC<VaultSearchViewProps> = ({
     await fetchVaultStatus();
   };
 
+  if (!settingsOnly && showMaintenance) return <KnowledgeMaintenance onBack={() => { setShowMaintenance(false); void fetchVaultStatus(); void runSearch(query); }} onVaultChanged={onVaultChanged}/>;
+
   return (
     <div className={settingsOnly ? "space-y-4" : "h-full overflow-y-auto p-4 space-y-4 bg-[#040c1a]/60"}>
       {/* Vault Path & Status Bar */}
@@ -418,6 +423,7 @@ export const VaultSearchView: React.FC<VaultSearchViewProps> = ({
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
+            {!settingsOnly && <button type="button" onClick={() => setShowMaintenance(true)} className="px-2.5 py-1.5 rounded border border-cyan-500/35 bg-[#061428] text-xs text-cyan-200 hover:border-cyan-300 cursor-pointer">Knowledge Maintenance</button>}
             <button
               type="button"
               disabled={busy}
