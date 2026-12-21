@@ -3,7 +3,8 @@ import type { SettingsSection } from '../types/brain';
 
 const sections: { id: SettingsSection; label: string }[] = [
   { id: 'providers', label: 'AI Providers' },
-  { id: 'mcp', label: 'MCP' },
+  { id: 'connections', label: 'Connections' },
+  { id: 'agent-defaults', label: 'Agent Defaults' },
   { id: 'security', label: 'Security & Privacy' },
   { id: 'storage', label: 'Vault & Storage' },
   { id: 'plugins', label: 'Plugins & Updates' },
@@ -17,14 +18,15 @@ export function SettingsWorkspace({ section, onChange, children }: {
   children: React.ReactNode;
 }) {
   const scrollRef = useRef<HTMLDivElement>(null);
+  const activeSection = section === 'mcp' ? 'connections' : section;
   useEffect(() => { if (scrollRef.current) scrollRef.current.scrollTop = 0; }, [section]);
   return (
     <div ref={scrollRef} className="absolute inset-0 overflow-y-auto p-4 lg:p-5 space-y-4 text-slate-200 bg-[#040d1a]">
       <nav aria-label="Application settings" className="sticky top-0 z-10 flex flex-wrap gap-1.5 rounded-xl border border-cyan-500/25 bg-[#07162a] p-1.5">
         {sections.map(item => (
-          <button key={item.id} type="button" aria-pressed={section === item.id}
+          <button key={item.id} type="button" aria-pressed={activeSection === item.id}
             onClick={() => onChange(item.id)}
-            className={`flex-1 min-w-28 ${button} ${section === item.id ? '!border-cyan-300/60 !bg-cyan-500/25 !text-white' : ''}`}>
+            className={`flex-1 min-w-28 ${button} ${activeSection === item.id ? '!border-cyan-300/60 !bg-cyan-500/25 !text-white' : ''}`}>
             {item.label}
           </button>
         ))}
@@ -47,7 +49,7 @@ export function PreferencesPanel({ focusMode, onToggleFocusMode, motto, onUpdate
     <section className="rounded-xl border border-cyan-500/25 bg-[#07162a] p-4 space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-cyan-500/20 pb-3">
         <div><h3 className="text-sm font-semibold text-white">Focus mode</h3>
-          <p className="text-xs text-slate-400 mt-1">Dim the sidebar in this session; the header shortcut stays available.</p></div>
+          <p className="text-xs text-slate-400 mt-1">Dim the knowledge-map tools in this session; the header shortcut stays available.</p></div>
         <button type="button" aria-pressed={focusMode} aria-label="Focus mode" className={button} onClick={onToggleFocusMode}>{focusMode ? 'On' : 'Off'}</button>
       </div>
       <form className="space-y-2 border-b border-cyan-500/20 pb-4" onSubmit={e => { e.preventDefault(); if (draft.trim()) onUpdateMotto(draft.trim()); }}>

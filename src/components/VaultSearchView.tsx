@@ -1,4 +1,3 @@
-import { KnowledgeMaintenance } from './KnowledgeMaintenance';
 import React, { useCallback, useEffect, useState } from 'react';
 import {
   AlertTriangle,
@@ -41,6 +40,8 @@ interface VaultSearchViewProps {
   mode?: 'search' | 'settings';
   initialOpenPath?: string | null;
   onOpenStorageSettings?: () => void;
+  onCreateNote?: () => void;
+  onImportFiles?: () => void;
   onVaultChanged?: () => void;
 }
 
@@ -62,10 +63,11 @@ export const VaultSearchView: React.FC<VaultSearchViewProps> = ({
   mode = 'search',
   initialOpenPath,
   onOpenStorageSettings,
+  onCreateNote,
+  onImportFiles,
   onVaultChanged,
 }) => {
   const settingsOnly = mode === 'settings';
-  const [showMaintenance,setShowMaintenance]=useState(false);
   const [status, setStatus] = useState<VaultStatusInfo | null>(null);
   const [docs, setDocs] = useState<VaultDocSummary[]>([]);
   const [rules, setRules] = useState<FilingRuleItem[]>([]);
@@ -153,7 +155,6 @@ export const VaultSearchView: React.FC<VaultSearchViewProps> = ({
 
   useEffect(() => {
     if (!settingsOnly && initialOpenPath) {
-      setShowMaintenance(false);
       void openNote(initialOpenPath);
     }
   }, [initialOpenPath, openNote, settingsOnly]);
@@ -395,7 +396,6 @@ export const VaultSearchView: React.FC<VaultSearchViewProps> = ({
     await fetchVaultStatus();
   };
 
-  if (!settingsOnly && showMaintenance) return <KnowledgeMaintenance onBack={() => { setShowMaintenance(false); void fetchVaultStatus(); void runSearch(query); }} onVaultChanged={onVaultChanged}/>;
 
   return (
     <div className={settingsOnly ? "space-y-4" : "h-full overflow-y-auto p-4 space-y-4 bg-[#040c1a]/60"}>
@@ -406,7 +406,7 @@ export const VaultSearchView: React.FC<VaultSearchViewProps> = ({
             <div className="flex items-center gap-2">
               <Database className="w-4 h-4 text-cyan-300" />
               <h3 className="text-sm font-semibold text-white">
-                {settingsOnly ? 'Vault location & index' : 'Vault search'}
+                {settingsOnly ? 'Vault location & index' : 'Notes & Search'}
               </h3>
               {status && (status.isSampleVault ? (
                 <span className="px-2 py-0.5 rounded text-[10px] font-mono bg-amber-500/15 border border-amber-400/40 text-amber-200">
@@ -423,7 +423,8 @@ export const VaultSearchView: React.FC<VaultSearchViewProps> = ({
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
-            {!settingsOnly && <button type="button" onClick={() => setShowMaintenance(true)} className="px-2.5 py-1.5 rounded border border-cyan-500/35 bg-[#061428] text-xs text-cyan-200 hover:border-cyan-300 cursor-pointer">Knowledge Maintenance</button>}
+            {!settingsOnly && onCreateNote && <button type="button" onClick={onCreateNote} className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded border border-cyan-400/45 bg-cyan-500/15 text-xs text-cyan-100 hover:border-cyan-300"><Plus className="size-3.5"/>New note</button>}
+            {!settingsOnly && onImportFiles && <button type="button" onClick={onImportFiles} className="px-2.5 py-1.5 rounded border border-cyan-500/35 bg-[#061428] text-xs text-cyan-200 hover:border-cyan-300">Import files</button>}
             <button
               type="button"
               disabled={busy}

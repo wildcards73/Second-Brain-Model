@@ -199,7 +199,7 @@ export const BottomCenterStrip: React.FC<BottomCenterStripProps> = ({
 
   const quickActions = [
     { id: 'new-note' as const, label: 'New Note', icon: <FilePlus2 className="w-4 h-4 text-cyan-300" /> },
-    { id: 'new-task' as const, label: 'New Task', icon: <CheckSquare className="w-4 h-4 text-cyan-300" /> },
+    { id: 'new-task' as const, label: 'Schedule Block', icon: <CheckSquare className="w-4 h-4 text-cyan-300" /> },
     { id: 'capture-idea' as const, label: 'Capture Idea', icon: <Lightbulb className="w-4 h-4 text-amber-300" /> },
     { id: 'import-file' as const, label: 'Ingest Files', icon: <Upload className="w-4 h-4 text-cyan-300" /> },
     { id: 'connect-folder' as const, label: 'Connect Folder', icon: <FolderSync className="w-4 h-4 text-cyan-300" /> },

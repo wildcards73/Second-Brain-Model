@@ -1,3 +1,4 @@
+import type { ApprovalFocus } from '../types/approvals';
 import type { OrganizerBatch } from '../types/organizerChanges';
 import React, { useState } from 'react';
 import {
@@ -40,15 +41,16 @@ import {
   LifeDomain,
   UserProfile,
   SettingsSection,
+  UpcomingItem,
 } from '../types/brain';
 import type { SelectedBackendTarget } from '../utils/aiProviderSync';
 import { AskChatView } from './AskChatView';
 import { VaultSearchView } from './VaultSearchView';
 import { SourcesResearchView } from './SourcesResearchView';
-import { AgentsWorkspace } from './HermesAgentCenter';
+import { AgentsWorkspace, type TaskProfileSelection, type TaskFocusRequest } from './HermesAgentCenter';
 
 interface CenterSubViewsProps {
-  activeTab: Exclude<CenterTab, 'knowledge-map' | 'settings'>;
+  activeTab: Exclude<CenterTab, 'home' | 'knowledge-map' | 'settings' | 'maintenance' | 'approvals'>;
   activities: ActivityEvent[];
   projects: BrainProject[];
   objectives: ActiveObjective[];
@@ -61,6 +63,17 @@ interface CenterSubViewsProps {
   onVaultChanged?: () => void;
   onOrganizerVaultChanged?: (batch:OrganizerBatch)=>void;
   onOpenSettings: (section: SettingsSection) => void;
+  onOpenTasks: () => void;
+  onOpenApprovals?: (focus?: ApprovalFocus)=>void;
+  onCreateNote: () => void;
+  onImportFiles: () => void;
+  onScheduleBlock: () => void;
+  upcoming: UpcomingItem[];
+  agentVisible?: boolean;
+  profileSelection?: TaskProfileSelection | null;
+  onProfileSelectionHandled?: () => void;
+  taskFocus?: TaskFocusRequest | null;
+  onTaskFocusHandled?: () => void;
   onOpenVaultNote?: (relativePath: string) => void;
   onSelectBackendEngine?: (
     providerId: BackendProviderId,
@@ -107,6 +120,17 @@ export const CenterSubViews: React.FC<CenterSubViewsProps> = ({
   onVaultChanged,
   onOrganizerVaultChanged,
   onOpenSettings,
+  onOpenTasks,
+  onOpenApprovals,
+  onCreateNote,
+  onImportFiles,
+  onScheduleBlock,
+  upcoming,
+  agentVisible,
+  profileSelection,
+  onProfileSelectionHandled,
+  taskFocus,
+  onTaskFocusHandled,
   onOpenVaultNote,
   onSelectBackendEngine,
   onOpenLiveTroubleshoot,
@@ -175,6 +199,8 @@ export const CenterSubViews: React.FC<CenterSubViewsProps> = ({
         initialOpenPath={openVaultPath}
         onVaultChanged={onVaultChanged}
         onOpenStorageSettings={() => onOpenSettings('storage')}
+        onCreateNote={onCreateNote}
+        onImportFiles={onImportFiles}
       />
     );
   }
@@ -194,15 +220,26 @@ export const CenterSubViews: React.FC<CenterSubViewsProps> = ({
       <div className="h-full overflow-y-auto p-5 space-y-4">
         <div className="flex items-center justify-between border-b border-cyan-500/20 pb-3">
           <div>
-            <h3 className="text-base font-semibold text-white">Cognitive Stream &amp; Capture Timeline</h3>
+            <h3 className="text-base font-semibold text-white">Timeline &amp; Schedule</h3>
             <p className="text-xs text-slate-400 mt-0.5">
               Chronological record of notes, agent syntheses, links, and completed milestones.
             </p>
           </div>
           <span className="text-xs font-mono text-cyan-300 tabular-nums">
-            {activities.length} entries today
+            {activities.length} recent entries
           </span>
         </div>
+
+        <section className="rounded-xl border border-cyan-500/20 bg-[#071322] p-4 space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <h3 className="text-sm font-semibold text-white">Schedule blocks</h3>
+            <button type="button" onClick={onScheduleBlock} className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-cyan-400/45 bg-cyan-500/15 text-xs text-cyan-100 hover:border-cyan-300"><Plus className="size-3.5"/>Add schedule block</button>
+          </div>
+          {upcoming.length ? <ul className="space-y-2">{upcoming.map(item => <li key={item.id} className="flex items-center gap-3 rounded-lg border border-slate-700/50 px-3 py-2">
+            <span className="font-mono text-xs text-cyan-200">{item.time}</span><span className="flex-1 min-w-0 text-sm break-words">{item.title}</span><span className="text-xs text-slate-400">{getDomain(item.domainId)?.name ?? item.domainId}{item.completed ? ' · Completed' : ''}</span>
+          </li>)}</ul> : <p className="text-xs text-slate-400">No schedule blocks yet.</p>}
+        </section>
+        <h3 className="text-sm font-semibold text-white">Activity history</h3>
 
         <div className="space-y-2.5">
           {activities.length === 0 ? (
@@ -609,7 +646,7 @@ export const CenterSubViews: React.FC<CenterSubViewsProps> = ({
     );
   }
 
-  if (activeTab === 'agents') {
+  if (activeTab === 'agents' || activeTab === 'tasks') {
     const AGENT_COLOR_OPTIONS = ['#38bdf8', '#34d399', '#60a5fa', '#a855f7', '#f59e0b', '#f472b6'];
 
     const startEditAgent = (agent: BrainAgent) => {
@@ -621,7 +658,10 @@ export const CenterSubViews: React.FC<CenterSubViewsProps> = ({
     };
 
     return (
-      <AgentsWorkspace onOpenSettings={onOpenSettings} onOrganizerVaultChanged={onOrganizerVaultChanged}>
+      <AgentsWorkspace section={activeTab === 'tasks' ? 'tasks' : 'library'}
+        onOpenTasks={onOpenTasks} onOpenApprovals={onOpenApprovals} onOpenSettings={onOpenSettings} onOrganizerVaultChanged={onOrganizerVaultChanged}
+        visible={agentVisible} profileSelection={profileSelection} onProfileSelectionHandled={onProfileSelectionHandled}
+        taskFocus={taskFocus} onTaskFocusHandled={onTaskFocusHandled}>
       <div className="space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-cyan-500/20 pb-3">
           <div>
@@ -938,7 +978,7 @@ export const CenterSubViews: React.FC<CenterSubViewsProps> = ({
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-cyan-500/20 pb-3">
           <div>
             <div className="flex items-center gap-2.5">
-              <h3 className="text-base font-semibold text-white">Context Engine</h3>
+              <h3 className="text-base font-semibold text-white">Connected folders &amp; context</h3>
               <span className="text-[11px] font-mono text-cyan-300 tabular-nums">
                 {enabledCount}/{contextSources.length} active ·{' '}
                 {isSyncingSources ? 'Syncing...' : 'Live'}

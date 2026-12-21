@@ -146,21 +146,24 @@ Use LM Studio as a normal reasoning model and Hermes as a separate action-capabl
 4. Scan/refresh provider status, then select the advertised Hermes model in the **Hermes Agent gateway** panel or chat model picker. In **Ask & Chat → Direct Chat**, send a simple request, such as "Reply with HERMES_CONNECTED without using tools." Confirm the agent request when asked.
 5. Select LM Studio again when using Ask My Notes, ingestion, knowledge organization, or other structured AI features.
 
-**Privacy and limitations:** the loopback connection verifies the gateway, not its upstream provider. Existing Strict Local-Only AI and protected-material rules treat Hermes conservatively as unverified upstream and may block it. Every Hermes request needs explicit confirmation, and only the current message is forwarded (no automatic vault excerpts or chat history). Hermes can independently access tools, files, and network resources according to its own configuration; this integration does not sandbox it. Do not grant unrestricted access to your vault. Direct Chat does not implement session continuation or run controls; use **Agents → Task Center** for those capabilities where the gateway supports them. Optional Second Brain MCP access is configured separately in Settings → MCP. The agent request timeout defaults to ten minutes. If a request times out, inspect Hermes before retrying; timeouts do not cancel agent work.
+**Privacy and limitations:** the loopback connection verifies the gateway, not its upstream provider. Existing Strict Local-Only AI and protected-material rules treat Hermes conservatively as unverified upstream and may block it. Every Hermes request needs explicit confirmation, and only the current message is forwarded (no automatic vault excerpts or chat history). Hermes can independently access tools, files, and network resources according to its own configuration; this integration does not sandbox it. Do not grant unrestricted access to your vault. Direct Chat does not implement session continuation or run controls; use **Tasks & Agents → Task Center** for those capabilities where the gateway supports them. Optional Second Brain MCP access is configured separately in Settings → Connections. The agent request timeout defaults to ten minutes. If a request times out, inspect Hermes before retrying; timeouts do not cancel agent work.
 
-### Agents workspace
+### Workspace navigation
 
-The **AGENTS** tab combines native agents and the optional Hermes integration:
+Home opens by default with a local snapshot of recent notes, agent tasks, pending decisions, and maintenance. The collapsible sidebar groups destinations by purpose. **Knowledge → Notes & Search** and **Knowledge → Maintenance** are direct destinations; Knowledge Map retains its dedicated tools. See [UI navigation](UI-NAVIGATION.md) for the full map and verification checklist.
+
+### Tasks & Agents
+
+The **Tasks & Agents** group provides two direct destinations:
 - **Agent Library:** create, edit, and run native prompt-based agents using the selected non-Hermes AI provider. Registered Hermes profiles are listed separately; Create task opens their task composer.
 - **Task Center:** queue, start, stop, and review Hermes runs with per-task execution profile, scope, and research controls.
-- **Connections:** register, test, select, rotate keys, and unlink external Hermes profiles.
-- **Settings:** configure the research task default. Application-wide MCP access is managed in Settings → MCP.
+Manage Hermes profiles and Second Brain MCP in **Settings → Connections**. Configure research execution defaults in **Settings → Agent Defaults**.
 
 Native agents do not require Hermes. The existing Hermes profile registry, history, credentials, and MCP configuration are retained; no autonomous native execution engine is added.
 
 ### Hermes Task Center (Phase 2)
 
-After completing the Phase 1 connection, open **AGENTS → Task Center**. This uses the Hermes native Runs API rather than the synchronous chat-completions route. The gateway must advertise `run_submission`, `run_status` and `run_stop` on its authenticated `/v1/capabilities` endpoint. If your version does not advertise these features, update Hermes or continue using Phase 1 Direct Chat.
+After completing the Phase 1 connection, open **Tasks & Agents → Task Center**. This uses the Hermes native Runs API rather than the synchronous chat-completions route. The gateway must advertise `run_submission`, `run_status` and `run_stop` on its authenticated `/v1/capabilities` endpoint. If your version does not advertise these features, update Hermes or continue using Phase 1 Direct Chat.
 
 - **Queue task** saves instructions to the local SQLite database, without sending anything to Hermes. **Start next** or **Start** requires explicit confirmation. One active/admitted task at a time; the local queue never dispatches automatically, including after a restart.
 - The dashboard polls run status every three seconds and retains the prompt, output (up to 50,000 characters), statuses, session/run identifiers, elapsed time, reported runtime and token usage. If available, the live tool event feed shows tool names/outcomes, without arguments or output previews. Tool events are live-only, not part of saved history.
@@ -175,10 +178,10 @@ After completing the Phase 1 connection, open **AGENTS → Task Center**. This u
 
 ### Second Brain MCP (Phase 3)
 
-The **Settings → MCP → Second Brain MCP** panel exposes the existing knowledge base to Hermes and other MCP-compatible local clients. The inbound MCP connection is independent of the working outbound Runs API and uses the official MCP SDK's stateless Streamable HTTP transport at `http://127.0.0.1:3000/mcp` (the same application port).
+The **Settings → Connections → Second Brain MCP** panel exposes the existing knowledge base to Hermes and other MCP-compatible local clients. The inbound MCP connection is independent of the working outbound Runs API and uses the official MCP SDK's stateless Streamable HTTP transport at `http://127.0.0.1:3000/mcp` (the same application port).
 
 1. Stop Second Brain and install updated dependencies (`npm install`), then launch normally. The Windows launcher also checks for the new dependencies.
-2. Unlock Second Brain if Master Password protection is configured. In Settings → MCP, in the Second Brain MCP panel, generate an **access token** and copy the generated Hermes configuration. Enable the server; keep read-only mode enabled for the initial test.
+2. Unlock Second Brain if Master Password protection is configured. In Settings → Connections, in the Second Brain MCP panel, generate an **access token** and copy the generated Hermes configuration. Enable the server; keep read-only mode enabled for the initial test.
 3. In the Hermes installation's `~/.hermes/config.yaml`, merge the copied `second_brain` entry into the existing `mcp_servers` mapping. Do not create two `mcp_servers` keys or replace existing servers. Use the generated private token instead of the placeholder below:
 
    ```yaml
@@ -208,7 +211,7 @@ The endpoint deliberately accepts localhost only. If Hermes runs in WSL or a con
 
 ### Research controls (Phase 3.1)
 
-Open **AGENTS → Task Center → New task → Research task** to choose a preset and customize the budgets before queueing. General tasks still submit exactly the original instructions. Each research task saves its own controls. Strictly scoped tasks always use new sessions.
+Open **Tasks & Agents → Task Center → New task → Research task** to choose a preset and customize the budgets before queueing. General tasks still submit exactly the original instructions. Each research task saves its own controls. Strictly scoped tasks always use new sessions.
 
 | Preset | Sources | Pages | Time | Observed tool calls |
 | --- | ---: | ---: | ---: | ---: |
@@ -224,7 +227,7 @@ Enter optional domains as comma- or newline-separated hostnames (no URL, IP, wil
 - Source count, page count, allowed domains, checking knowledge before research, save-progress, and completion instructions are agent guidance, **not hard restrictions on Hermes's network or filesystem access**. The upstream gateway must implement a native sandbox or structured per-run policy to enforce those limits against other Hermes tools. Do not use this as a security boundary.
 - Guard records contain only task/run identity, original loopback gateway, deadline, counters, status, and stop metadata, not research contents, event arguments, or credentials. Prompt, output, and research instructions remain subject to the existing Second Brain encrypted task history. A stop does not roll back notes already saved. Incremental saving is a request to Hermes, not an automatic snapshot of unsaved model output.
 
-**Hermes Profile Management (Agents → Connections):** See [setup and verification](HERMES-PROFILE-MANAGEMENT.md) for separate profile credentials, routing, research defaults, and reactive tool monitoring.
+**Hermes Profile Management (Settings → Connections):** See [setup and verification](HERMES-PROFILE-MANAGEMENT.md) for separate profile credentials, routing, research defaults, and reactive tool monitoring.
 
 **Knowledge Organizer:** See [read-only Organizer setup and first live review](KNOWLEDGE-ORGANIZER.md). Register the separate knowledge profile, generate an independent MCP credential, and review recommendations in task output without granting vault write access.
 
@@ -289,15 +292,16 @@ Open **Settings → Security & Privacy** (or use the shield shortcut in the top-
 
 ### Application Settings (`SETTINGS`)
 
-The single Settings workspace replaces the former AI Router and Plugins & Backup tabs:
+The single Settings workspace contains all application and agent configuration:
 - **AI Providers** — provider/model selection, discovery, API keys and custom endpoints.
-- **MCP** — enable/disable the Second Brain MCP server, generate or rotate the primary and independent read-only Organizer tokens, and set permissions.
+- **Connections** — register, test and manage Hermes profiles; enable/disable Second Brain MCP, rotate the primary and independent read-only Organizer tokens, and set permissions.
+- **Agent Defaults** — configure the research execution profile.
 - **Security & Privacy** — master password, timeout, local-only AI policy and audit log; the header shield opens this section.
-- **Vault & Storage** — change or create a vault, maintain its index and filing rules, export and restore backups. Vault & Search retains note search/editing and quick index refresh.
+- **Vault & Storage** — change or create a vault, maintain its index and filing rules, export and restore backups. Notes & Search retains note search/editing and quick index refresh.
 - **Plugins & Updates** — declarative plugin management, GitHub application updates and Windows setup guidance.
 - **Preferences** — existing focus mode (session-only), workspace header motto and identity/mission editor.
 
-Agent-specific research defaults remain under Agents → Settings; setting a provider does not automatically change a dedicated Hermes profile.
+Agent-specific research defaults are under Settings → Agent Defaults; setting a provider does not automatically change a dedicated Hermes profile.
 
 - **Safe Declarative Plugins**: Install, toggle, or remove declarative JSON plugins (zero remote JavaScript execution). See [`docs/PLUGIN_AUTHORING.md`](./docs/PLUGIN_AUTHORING.md).
 - **Backup & Restore**: Create standard or password-encrypted `.zip` backups (excluding `.env` and hidden files) and restore them safely to an empty vault path without overwriting existing files.
@@ -309,7 +313,7 @@ Agent-specific research defaults remain under Agents → Settings; setting a pro
 
 ### 1. Start Your Personal Vault cleanly
 1. Switch the top workspace bar to **`My Brain`** (click **`Blank Start`** if you want to clear any starter state; **`Simulation`** stays untouched).
-2. Open **Settings → Vault & Storage** (also accessible from Vault & Search).
+2. Open **Settings → Vault & Storage** (also accessible from Notes & Search).
 3. Click **Open Existing Folder** (or browse/pick a directory) to connect an existing Markdown/Obsidian folder, or create a fresh starter vault.
 
 ### 2. Connect Local AI Models Automatically
@@ -401,4 +405,4 @@ Copy `.env.example` to `.env` (automatic on first run of `launch-windows.bat`). 
 
 ## Knowledge Maintenance
 
-Open **Vault & Search → Knowledge Maintenance** to track review freshness, queue notes locally, optionally check individual cited sources, and preview and approve append-only verified findings. Local reviews work without Hermes or network access. See [Knowledge Maintenance](KNOWLEDGE-MAINTENANCE.md) for setup, privacy boundaries, and current limitations.
+Open **Knowledge → Maintenance** to track review freshness, queue notes locally, optionally check individual cited sources, and preview and approve append-only verified findings. Local reviews work without Hermes or network access. See [Knowledge Maintenance](KNOWLEDGE-MAINTENANCE.md) for setup, privacy boundaries, and current limitations.

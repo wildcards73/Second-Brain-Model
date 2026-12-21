@@ -9,6 +9,7 @@ import {
   Minimize2,
   RotateCcw,
   LayoutGrid,
+  PanelLeft,
   X,
 } from 'lucide-react';
 import {
@@ -58,6 +59,14 @@ import {
 } from './utils/securityClient';
 import { TopHeader } from './components/TopHeader';
 import { LeftSidebar } from './components/LeftSidebar';
+import { WorkspaceNavigation, workspaceLocation } from './components/WorkspaceNavigation';
+import { WorkspaceViewport } from './components/WorkspaceViewport';
+import type { ApprovalFocus, MaintenanceApprovalDraft } from './types/approvals';
+import { ApprovalsWorkspace } from './components/ApprovalsWorkspace';
+import { HomeDashboard } from './components/HomeDashboard';
+import { KnowledgeMaintenance } from './components/KnowledgeMaintenance';
+import { AgentConnectionSettings } from './components/AgentConnectionSettings';
+import type { TaskProfileSelection, TaskFocusRequest } from './components/HermesAgentCenter';
 import { KnowledgeMapCanvas } from './components/KnowledgeMapCanvas';
 import { CenterSubViews } from './components/CenterSubViews';
 import { BottomCenterStrip } from './components/BottomCenterStrip';
@@ -177,8 +186,34 @@ export default function App() {
   const initialVaultSyncedRef = useRef(false);
   const latestDomainsRef = useRef<LifeDomain[]>(brain.domains);
   latestDomainsRef.current = brain.domains;
-  const [centerTab, setCenterTab] = useState<CenterTab>('knowledge-map');
+  const [centerTab, setCenterTab] = useState<CenterTab>('home');
+  const [navigationCollapsed, setNavigationCollapsed] = useState(false);
+  const [mapToolsOpen, setMapToolsOpen] = useState(false);
+  const [lastAgentPage, setLastAgentPage] = useState<'agents' | 'tasks' | null>(null);
+  const [taskProfileSelection, setTaskProfileSelection] = useState<TaskProfileSelection | null>(null);
+  const profileSelectionCounter = useRef(0);
+  const [taskFocus, setTaskFocus] = useState<TaskFocusRequest|null>(null);
+  const taskFocusCounter = useRef(0);
+  const [maintenanceFocus, setMaintenanceFocus] = useState<string|null>(null);
+  const [approvalFocus,setApprovalFocus] = useState<ApprovalFocus|null>(null);
+  const [maintenanceDrafts,setMaintenanceDrafts] = useState<MaintenanceApprovalDraft[]>([]);
+  const [maintenanceInitialDraft,setMaintenanceInitialDraft] = useState<MaintenanceApprovalDraft|null>(null);
+  const isAgentPage = centerTab === 'agents' || centerTab === 'tasks';
+  useEffect(() => {
+    if (centerTab === 'agents' || centerTab === 'tasks') setLastAgentPage(centerTab);
+    if (centerTab !== 'settings') setConfirmingBlankStart(false);
+  }, [centerTab]);
   const [settingsSection, setSettingsSection] = useState<SettingsSection>('providers');
+  useEffect(() => {
+    setTaskProfileSelection(null);
+    setTaskFocus(null);
+    setMaintenanceFocus(null);
+    setConfirmingBlankStart(false);
+  }, [workspaceMode]);
+  useEffect(() => {
+    if (settingsSection !== 'storage') setConfirmingBlankStart(false);
+  }, [settingsSection]);
+
   const [vaultSettingsRevision, setVaultSettingsRevision] = useState(0);
   const [mapViewMode, setMapViewMode] = useState<MapViewMode>('graph');
   const [isCenterExpanded, setIsCenterExpanded] = useState(false);
@@ -279,6 +314,9 @@ export default function App() {
   }, [applyProviderStatusPayload]);
 
   const isVaultLocked = Boolean(securityStatus?.configured && securityStatus?.locked);
+  useEffect(()=>{
+    setMaintenanceDrafts([]);setMaintenanceInitialDraft(null);setApprovalFocus(null);
+  },[workspaceMode,vaultStatus?.vaultPath,isVaultLocked]);
 
   useEffect(() => {
     installAuthenticatedFetch(() => {
@@ -2706,24 +2744,38 @@ export default function App() {
 
   const inspectedNode = brain.nodes.find((n) => n.id === selectedNodeId) ?? null;
 
-  const tabs: { id: CenterTab; label: string }[] = [
-    { id: 'knowledge-map', label: 'KNOWLEDGE MAP' },
-    { id: 'ask-chat', label: 'ASK & CHAT' },
-    { id: 'vault-search', label: 'VAULT & SEARCH' },
-    { id: 'sources-web', label: 'SOURCES & WEB' },
-    { id: 'timeline', label: 'TIMELINE' },
-    { id: 'projects', label: 'PROJECTS' },
-    { id: 'goals', label: 'GOALS' },
-    { id: 'agents', label: 'AGENTS' },
-    { id: 'context-engine', label: 'CONTEXT ENGINE' },
-    { id: 'insights', label: 'INSIGHTS' },
-    { id: 'settings', label: 'SETTINGS' },
-    { id: 'analytics', label: 'ANALYTICS' },
-  ];
+  const location = workspaceLocation(centerTab);
+  const navigate = (tab: CenterTab) => {
+    if (tab === 'ask-chat') setAskChatMode('chat');
+    if (tab === 'maintenance') { setMaintenanceFocus(null); setMaintenanceInitialDraft(null); }
+    if (tab === 'approvals') setApprovalFocus(null);
+    setIsCenterExpanded(false);
+    setCenterTab(tab);
+  };
+  const openTasks = (profileId?: string) => {
+    if (profileId) setTaskProfileSelection({id:profileId,requestId:++profileSelectionCounter.current});
+    navigate('tasks');
+  };
 
+  const openHomeTask = (id:string) => {
+    setTaskFocus({id,requestId:++taskFocusCounter.current});
+    navigate('tasks');
+  };
+  const openHomeMaintenance = (id?:string, draft?:MaintenanceApprovalDraft) => {
+    navigate('maintenance');
+    setMaintenanceFocus(id??null);
+    if(draft){setMaintenanceInitialDraft(draft);setMaintenanceDrafts(previous=>previous.filter(d=>d.id!==draft.id));}
+  };
+  const openApprovals = (focus?:ApprovalFocus) => {
+    navigate('approvals');setApprovalFocus(focus??null);
+  };
+  const stageMaintenanceApproval = (draft:MaintenanceApprovalDraft) => {
+    setMaintenanceDrafts(previous=>[draft,...previous.filter(d=>d.id!==draft.id||d.vaultId!==draft.vaultId)]);
+    openApprovals({kind:'maintenance',id:draft.id});
+  };
   const openSettings = (section: SettingsSection) => {
     setSettingsSection(section);
-    setCenterTab('settings');
+    navigate('settings');
   };
 
   const handleOpenVaultNoteFromUi = (relativePath: string) => {
@@ -2734,6 +2786,7 @@ export default function App() {
   const handleLockNow = useCallback(async () => {
     setActiveModal(null);
     setQuickActionsOpen(false);
+    setTaskProfileSelection(null);
     setSelectedNodeId(null);
     setAskChatMode('chat');
     try {
@@ -2774,383 +2827,21 @@ export default function App() {
     }
   }, []);
 
-  if (!securityReady) {
-    return (
-      <div className="min-h-screen bg-[#030812] text-slate-100 p-8">
-        Initializing Second Brain OS…
-      </div>
-    );
-  }
-
-  if (securityStatus?.configured && securityStatus.locked) {
-    return (
-      <SecurityLockScreen
-        status={securityStatus}
-        lockReason={lockReason}
-        onUnlocked={handleUnlocked}
-      />
-    );
-  }
-
-  if (!workspaceRestored) {
-    return <div className="min-h-screen bg-[#030812] text-slate-100 p-8">{saveError ?? 'Restoring your brain…'}</div>;
-  }
-
-  return (
-    <div className="min-h-screen flex flex-col bg-[#030812] text-slate-100 overflow-x-hidden">
-      {saveError && <div role="alert" className="bg-rose-950 text-rose-100 px-4 py-2 text-sm">{saveError}</div>}
-      {/* Top Command Header */}
-      <TopHeader
-        motto={brain.profile.headerMotto}
-        onUpdateMotto={(headerMotto) =>
-          setBrain((prev) => ({
-            ...prev,
-            profile: { ...prev.profile, headerMotto },
-          }))
-        }
-        focusMode={focusMode}
-        onToggleFocusMode={() => setFocusMode((f) => !f)}
-        searchQuery={searchQuery}
-        onSearchChange={setSearchQuery}
-        onSubmitQuery={(q) => handleRunAIQuery(q)}
-        isQueryingAI={isQueryingAI}
-        onOpenDomainsModal={() => setActiveModal({ type: 'manage-domains' })}
-        onOpenQuickCapture={() =>
-          setActiveModal({
-            type: 'capture',
-            defaultDomainId: selectedDomainFilter || 'ai-tech',
-            presetKindLabel: 'Quick Capture Node',
-          })
-        }
-        nodes={brain.nodes}
-        domains={brain.domains}
-        onSelectNode={(nodeId) => {
-          setCenterTab('knowledge-map');
-          setSelectedNodeId(nodeId);
-        }}
-        activeProvider={activeProvider}
-        aiProviders={aiProviders}
-        backendStatuses={backendStatuses}
-        activeBackendTarget={activeBackendTarget}
-        onSelectBackendEngine={handleSelectBackendEngine}
-        onSelectProvider={handleSelectProvider}
-        onOpenAiProviders={() => openSettings('providers')}
-        onRescanLocalModels={rescanLocalModels}
-        securityStatus={securityStatus}
-        onOpenSecurity={() => openSettings('security')}
-        onLockNow={() => void handleLockNow()}
-      />
-
-      {/* Workspace Mode Tabs: My Brain (Blank-Startable) vs Simulation (Testing Sandbox) */}
-      <div className="px-4 py-1.5 border-b border-cyan-500/20 bg-[#040d1c]/95 flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-1.5">
-          <div className="inline-flex items-center p-0.5 rounded-lg border border-cyan-500/30 bg-[#030814]">
-            <button
-              type="button"
-              disabled={isSwitchingWorkspace}
-              onClick={() => void handleSwitchWorkspaceMode('my-brain')}
-              className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-md text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
-                workspaceMode === 'my-brain'
-                  ? 'bg-cyan-500/25 text-white border border-cyan-400/50'
-                  : 'text-slate-400 hover:text-slate-200 border border-transparent'
-              }`}
-            >
-              <Brain className="w-3.5 h-3.5 text-cyan-300" />
-              <span>My Brain</span>
-              {workspaceMode === 'my-brain' && (
-                <span className="font-mono text-[10px] text-cyan-200 tabular-nums">
-                  · {brain.nodes.filter((n) => n.kind !== 'core').length} nodes
-                </span>
-              )}
-            </button>
-
-            <button
-              type="button"
-              disabled={isSwitchingWorkspace}
-              onClick={() => void handleSwitchWorkspaceMode('simulation')}
-              className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-md text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
-                workspaceMode === 'simulation'
-                  ? 'bg-amber-500/20 text-amber-100 border border-amber-400/50'
-                  : 'text-slate-400 hover:text-amber-200 border border-transparent'
-              }`}
-            >
-              <FlaskConical className="w-3.5 h-3.5 text-amber-300" />
-              <span>Simulation</span>
-            </button>
-          </div>
-
-          <span className="hidden md:inline text-[11px] text-slate-400 ml-1.5">
-            {workspaceMode === 'simulation'
-              ? 'Testing sandbox · isolated from your personal brain'
-              : vaultStatus && !vaultStatus.isSampleVault
-                ? `Vault: ${vaultStatus.vaultPath.split(/[\\/]/).pop() || 'Personal Vault'}`
-                : 'Personal workspace'}
-          </span>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2 shrink-0">
-          {confirmingBlankStart ? (
-            <div className="flex flex-wrap items-center gap-2 px-2.5 py-1 rounded-lg border border-amber-400/45 bg-amber-500/10 text-xs text-amber-100">
-              <span>Clear My Brain to start completely blank? (Simulation stays intact)</span>
-              <button
-                type="button"
-                onClick={() => void handleBlankStart(true)}
-                className="px-2.5 py-0.5 rounded bg-rose-500/30 hover:bg-rose-500/45 border border-rose-400/60 text-white font-semibold cursor-pointer whitespace-nowrap"
-              >
-                Confirm Blank Start
-              </button>
-              <button
-                type="button"
-                onClick={() => setConfirmingBlankStart(false)}
-                className="px-2 py-0.5 rounded border border-slate-600 text-slate-300 hover:text-white cursor-pointer whitespace-nowrap"
-              >
-                Cancel
-              </button>
-            </div>
-          ) : workspaceMode === 'my-brain' ? (
-            <button
-              type="button"
-              disabled={isSwitchingWorkspace}
-              onClick={() => void handleBlankStart(false)}
-              title="Reset My Brain to a completely blank slate with nothing in it"
-              className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg border border-cyan-400/45 bg-cyan-500/15 hover:bg-cyan-500/25 text-xs font-medium text-cyan-100 transition-colors cursor-pointer whitespace-nowrap shrink-0"
-            >
-              <Eraser className="w-3.5 h-3.5 text-cyan-300" />
-              <span>Blank Start</span>
-            </button>
-          ) : (
-            <>
-              <button
-                type="button"
-                disabled={isSwitchingWorkspace}
-                onClick={() => void handleResetSimulation()}
-                title="Restore Simulation sandbox back to its original seeded test data"
-                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-amber-400/40 bg-amber-500/10 hover:bg-amber-500/20 text-xs font-medium text-amber-100 transition-colors cursor-pointer whitespace-nowrap shrink-0"
-              >
-                <RotateCcw className="w-3.5 h-3.5" />
-                <span>Reset Simulation</span>
-              </button>
-              <button
-                type="button"
-                disabled={isSwitchingWorkspace}
-                onClick={() => void handleBlankStart(true)}
-                title="Open My Brain with a completely blank start"
-                className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg border border-cyan-400/50 bg-cyan-500/20 hover:bg-cyan-500/35 text-xs font-semibold text-white transition-colors cursor-pointer whitespace-nowrap shrink-0"
-              >
-                <Eraser className="w-3.5 h-3.5 text-cyan-300" />
-                <span>Start Blank Brain</span>
-              </button>
-            </>
-          )}
-        </div>
-      </div>
-
-      {workspaceMode === 'simulation' && vaultStatus?.isSampleVault && !sampleBannerDismissed && (
-        <div className="px-4 py-1.5 border-b border-amber-400/30 bg-amber-500/10 text-xs text-amber-100 flex flex-wrap items-center justify-between gap-2">
-          <span>
-            <strong>Simulation Tab Active:</strong> Browsing fictional sample data &amp; sample vault for testing. Switch to <strong>My Brain</strong> or click <strong>Start Blank Brain</strong> when ready to build your own.
-          </span>
-          <button
-            type="button"
-            onClick={() => setSampleBannerDismissed(true)}
-            className="text-[11px] text-amber-200/80 hover:text-white cursor-pointer"
-          >
-            Dismiss
-          </button>
-        </div>
-      )}
-
-      {/* Main 3-Column HUD Workspace */}
-      <main className="flex-1 p-3 flex flex-col lg:flex-row gap-3 max-w-[1920px] w-full mx-auto">
-        {!isCenterExpanded && (
-          <LeftSidebar
-            profile={brain.profile}
-            objectives={brain.objectives}
-            domains={brain.domains}
-            nodes={brain.nodes}
-            selectedDomainFilter={selectedDomainFilter}
-            onSelectDomainFilter={(domainId) => {
-              setSelectedDomainFilter(domainId);
-              if (centerTab !== 'knowledge-map') {
-                setCenterTab('knowledge-map');
-              }
-            }}
-            onToggleObjective={handleToggleObjective}
-            onAddObjective={handleAddObjective}
-            onDeleteObjective={handleDeleteObjective}
-            onEditProfile={() => setActiveModal({ type: 'edit-profile' })}
-            onManageDomains={() => setActiveModal({ type: 'manage-domains' })}
-            onDeleteDomain={handleDeleteLifeDomain}
-            onOpenBrainScan={() => setActiveModal({ type: 'brain-scan' })}
-            focusMode={focusMode}
-          />
-        )}
-
-        {/* Center Main Viewport */}
-        <div className="flex-1 min-w-0 flex flex-col gap-3">
-          {/* Center HUD Frame */}
-          <section className="hud-panel hud-panel-glow flex-1 flex flex-col overflow-hidden min-h-[520px]">
-            {/* Tab Bar + View Mode Switcher */}
-            <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2 border-b border-cyan-500/25 bg-[#051022]/90">
-              <nav className="flex items-center gap-1 overflow-x-auto">
-                {tabs.map((tab) => {
-                  const active = centerTab === tab.id;
-                  return (
-                    <button
-                      key={tab.id}
-                      type="button"
-                      onClick={() => { if (tab.id === 'ask-chat') setAskChatMode('chat'); setCenterTab(tab.id); }}
-                      className={`px-3 py-1.5 text-[11px] font-semibold tracking-wider whitespace-nowrap shrink-0 rounded-t transition-colors cursor-pointer border-b-2 ${
-                        active
-                          ? 'text-white border-cyan-300 bg-cyan-500/15'
-                          : 'text-slate-400 border-transparent hover:text-cyan-200 hover:bg-cyan-500/5'
-                      }`}
-                      style={{ fontFamily: 'var(--font-display)' }}
-                    >
-                      {tab.label}
-                    </button>
-                  );
-                })}
-              </nav>
-
-              <div className="flex items-center gap-2 shrink-0">
-                {centerTab === 'knowledge-map' && (
-                  <div className="flex items-center p-0.5 rounded-lg border border-cyan-500/30 bg-[#040c1a]">
-                    {(['graph', 'list', 'map'] as const).map((mode) => (
-                      <button
-                        key={mode}
-                        type="button"
-                        onClick={() => setMapViewMode(mode)}
-                        className={`px-2.5 py-1 rounded-md text-[11px] font-medium capitalize transition-colors cursor-pointer ${
-                          mapViewMode === mode
-                            ? 'bg-cyan-500/25 text-white border border-cyan-400/50'
-                            : 'text-slate-400 hover:text-slate-200 border border-transparent'
-                        }`}
-                      >
-                        {mode}
-                      </button>
-                    ))}
-                  </div>
-                )}
-
-                {centerTab === 'knowledge-map' && (
-                  <button
-                    type="button"
-                    onClick={() => { setQuickActionsOpen(true); setQuickNoteFocusTrigger((c) => c + 1); }}
-                    disabled={isSwitchingWorkspace}
-                    aria-haspopup="dialog"
-                    aria-expanded={quickActionsOpen}
-                    title="Open note capture and workspace actions (Ctrl+Shift+N)"
-                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-cyan-500/30 bg-[#040c1a] text-cyan-200 hover:text-white hover:border-cyan-400 disabled:opacity-50 transition-colors cursor-pointer text-[11px] font-medium"
-                  >
-                    <LayoutGrid className="w-3.5 h-3.5" /> Actions
-                  </button>
-                )}
-                <button
-                  type="button"
-                  onClick={() => setIsCenterExpanded((v) => !v)}
-                  title={isCenterExpanded ? 'Exit expanded view' : 'Expand center canvas'}
-                  className="p-1.5 rounded-lg border border-cyan-500/30 bg-[#040c1a] text-cyan-300 hover:text-white hover:border-cyan-400 transition-colors cursor-pointer"
-                >
-                  {isCenterExpanded ? (
-                    <Minimize2 className="w-3.5 h-3.5" />
-                  ) : (
-                    <Maximize2 className="w-3.5 h-3.5" />
-                  )}
-                </button>
-              </div>
-            </div>
-
-            {/* Active Center Viewport */}
-            <div className="flex-1 min-h-0 relative">
-              {centerTab === 'knowledge-map' ? (
-                <KnowledgeMapCanvas
-                  nodes={brain.nodes}
-                  domains={brain.domains}
-                  viewMode={mapViewMode}
-                  selectedDomainFilter={selectedDomainFilter}
-                  onClearDomainFilter={() => setSelectedDomainFilter(null)}
-                  searchQuery={searchQuery}
-                  selectedNodeId={selectedNodeId}
-                  onSelectNode={(id) => setSelectedNodeId(id)}
-                  onMoveNodes={handleMoveNodes}
-                  onClearConnections={handleClearConnections}
-                  activeBackendTarget={activeBackendTarget}
-                  onSaveTags={(node, tags) => handleApplyAutoTag([{ nodeId: node.id, vaultRelativePath: node.vaultRelativePath, tags }], [])}
-                  onQuickCreateInDomain={(domainId) =>
-                    setActiveModal({
-                      type: 'capture',
-                      defaultDomainId: domainId,
-                      presetKindLabel: 'Add Domain Node',
-                    })
-                  }
-                  workspaceMode={workspaceMode}
-                  onAddFirstNote={() =>
-                    setActiveModal({
-                      type: 'capture',
-                      defaultDomainId: brain.domains[0]?.id || 'general',
-                      presetKindLabel: 'Add Your First Note',
-                    })
-                  }
-                  onAddFirstDomain={() => setActiveModal({ type: 'manage-domains' })}
-                  onOpenVaultTab={() => setCenterTab('vault-search')}
-                  onOpenSimulationTab={() => void handleSwitchWorkspaceMode('simulation')}
-                />
-              ) : centerTab === 'settings' ? (
-                <SettingsWorkspace section={settingsSection} onChange={setSettingsSection}>
-                  {settingsSection === 'providers' && <AiRouterView
-                    providers={aiProviders}
-                    activeProviderId={activeProviderId}
-                    activeBackendTarget={activeBackendTarget}
-                    backendStatuses={backendStatuses}
-                    localDiscovery={localDiscovery}
-                    nodes={brain.nodes}
-                    domains={brain.domains}
-                    objectives={brain.objectives}
-                    profile={brain.profile}
-                    onSelectProvider={handleSelectProvider}
-                    onSelectBackendEngine={handleSelectBackendEngine}
-                    onAddProvider={handleAddProvider}
-                    onRemoveProvider={handleRemoveProvider}
-                    onRunProviderQuery={(prompt, provider, domainScopeId) =>
-                      handleRunAIQuery(prompt, undefined, { provider, domainScopeId })
-                    }
-                    onRefreshBackendProviders={() => void loadBackendProviders()}
-                    onRescanLocalModels={rescanLocalModels}
-                  />}
-                  {settingsSection === 'mcp' && <SecondBrainMcpPanel onVaultChanged={() => void syncVaultToMap()} />}
-                  {settingsSection === 'security' && <SecuritySettings
-                    status={securityStatus}
-                    domains={brain.domains}
-                    nodes={brain.nodes}
-                    onStatusUpdated={handleSecurityStatusUpdated}
-                    onToggleDomainLocalOnlyPrivacy={handleToggleDomainLocalOnlyPrivacy}
-                    onLockNow={handleLockNow}
-                  />}
-                  {settingsSection === 'storage' && <>
-                    <VaultSearchView key={workspaceMode + ':' + vaultSettingsRevision} mode="settings"
-                      onVaultChanged={() => { setOpenVaultPath(null); void syncVaultToMap(); }} />
-                    <PluginsBackupView section="storage" onVaultChanged={() => {
-                      setOpenVaultPath(null);
-                      setVaultSettingsRevision(previous => previous + 1);
-                      void syncVaultToMap();
-                    }} />
-                  </>}
-                  {settingsSection === 'plugins' && <PluginsBackupView section="plugins" onVaultChanged={() => void syncVaultToMap()} />}
-                  {settingsSection === 'preferences' && <PreferencesPanel
-                    focusMode={focusMode}
-                    onToggleFocusMode={() => setFocusMode(value => !value)}
-                    motto={brain.profile.headerMotto}
-                    onUpdateMotto={headerMotto => setBrain(previous => ({
-                      ...previous, profile: { ...previous.profile, headerMotto },
-                    }))}
-                    onEditProfile={() => setActiveModal({ type: 'edit-profile' })}
-                  />}
-                </SettingsWorkspace>
-              ) : (
-                <div className={centerTab === 'ask-chat' && askChatMode !== 'chat' ? 'hidden' : 'contents'}>
+  const renderCenterSubView = (tab: Exclude<CenterTab, 'home' | 'knowledge-map' | 'settings' | 'maintenance' | 'approvals'>, agentVisible: boolean) => (
                 <CenterSubViews
-                  activeTab={centerTab}
+                  activeTab={tab}
+                  key={workspaceMode}
+                  agentVisible={agentVisible}
+                  profileSelection={taskProfileSelection}
+                  onProfileSelectionHandled={() => setTaskProfileSelection(null)}
+                  taskFocus={taskFocus}
+                  onTaskFocusHandled={() => setTaskFocus(null)}
+                  onOpenTasks={() => openTasks()}
+                  onOpenApprovals={openApprovals}
+                  onCreateNote={() => { setQuickActionsOpen(true); setQuickNoteFocusTrigger(value => value + 1); }}
+                  onImportFiles={() => setActiveModal({ type: 'import-file' })}
+                  onScheduleBlock={() => setActiveModal({ type: 'add-upcoming' })}
+                  upcoming={brain.upcoming ?? []}
                   activities={brain.activities}
                   projects={brain.projects}
                   objectives={brain.objectives}
@@ -3207,16 +2898,372 @@ export default function App() {
                   isSyncingSources={isSyncingSources}
                   onSelectInsight={handleSelectInsight}
                 />
-                </div>
+  );
+
+  if (!securityReady) {
+    return (
+      <div className="min-h-screen bg-[#030812] text-slate-100 p-8">
+        Initializing Second Brain OS…
+      </div>
+    );
+  }
+
+  if (securityStatus?.configured && securityStatus.locked) {
+    return (
+      <SecurityLockScreen
+        status={securityStatus}
+        lockReason={lockReason}
+        onUnlocked={handleUnlocked}
+      />
+    );
+  }
+
+  if (!workspaceRestored) {
+    return <div className="min-h-screen bg-[#030812] text-slate-100 p-8">{saveError ?? 'Restoring your brain…'}</div>;
+  }
+
+  return (
+    <div className="min-h-screen lg:h-dvh flex flex-col bg-[#030812] text-slate-100 overflow-x-clip">
+      {saveError && <div role="alert" className="bg-rose-950 text-rose-100 px-4 py-2 text-sm">{saveError}</div>}
+      {/* Top Command Header */}
+      <TopHeader
+        motto={brain.profile.headerMotto}
+        onUpdateMotto={(headerMotto) =>
+          setBrain((prev) => ({
+            ...prev,
+            profile: { ...prev.profile, headerMotto },
+          }))
+        }
+        focusMode={focusMode}
+        onToggleFocusMode={() => setFocusMode((f) => !f)}
+        searchQuery={searchQuery}
+        onSearchChange={setSearchQuery}
+        onSubmitQuery={(q) => handleRunAIQuery(q)}
+        isQueryingAI={isQueryingAI}
+        onOpenDomainsModal={() => setActiveModal({ type: 'manage-domains' })}
+        onOpenQuickCapture={() =>
+          setActiveModal({
+            type: 'capture',
+            defaultDomainId: selectedDomainFilter || 'ai-tech',
+            presetKindLabel: 'Quick Capture Node',
+          })
+        }
+        nodes={brain.nodes}
+        domains={brain.domains}
+        onSelectNode={(nodeId) => {
+          setCenterTab('knowledge-map');
+          setSelectedNodeId(nodeId);
+        }}
+        activeProvider={activeProvider}
+        aiProviders={aiProviders}
+        backendStatuses={backendStatuses}
+        activeBackendTarget={activeBackendTarget}
+        onSelectBackendEngine={handleSelectBackendEngine}
+        onSelectProvider={handleSelectProvider}
+        onOpenAiProviders={() => openSettings('providers')}
+        onRescanLocalModels={rescanLocalModels}
+        securityStatus={securityStatus}
+        onOpenSecurity={() => openSettings('security')}
+        onLockNow={() => void handleLockNow()}
+      />
+
+      {/* Workspace selection; reset actions live under Settings → Vault & Storage. */}
+      <div className="shrink-0 px-4 py-1.5 border-b border-cyan-500/20 bg-[#040d1c]/95 flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-1.5">
+          <div className="inline-flex items-center p-0.5 rounded-lg border border-cyan-500/30 bg-[#030814]">
+            <button
+              type="button"
+              disabled={isSwitchingWorkspace}
+              onClick={() => void handleSwitchWorkspaceMode('my-brain')}
+              className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-md text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                workspaceMode === 'my-brain'
+                  ? 'bg-cyan-500/25 text-white border border-cyan-400/50'
+                  : 'text-slate-400 hover:text-slate-200 border border-transparent'
+              }`}
+            >
+              <Brain className="w-3.5 h-3.5 text-cyan-300" />
+              <span>My Brain</span>
+              {workspaceMode === 'my-brain' && (
+                <span className="font-mono text-[10px] text-cyan-200 tabular-nums">
+                  · {brain.nodes.filter((n) => n.kind !== 'core').length} nodes
+                </span>
               )}
-              <ProgramToolsView
-                key={workspaceMode}
-                isOpen={centerTab === 'ask-chat' && askChatMode !== 'chat'}
-                mode={askChatMode === 'preview-changes' ? 'preview-changes' : 'troubleshoot'}
-                activeBackendTarget={activeBackendTarget}
-                activeRouterProviderName={activeProvider?.name ?? 'AI'}
-                onChangeMode={setAskChatMode}
-                onSelectBackendEngine={handleSelectBackendEngine}
+            </button>
+
+            <button
+              type="button"
+              disabled={isSwitchingWorkspace}
+              onClick={() => void handleSwitchWorkspaceMode('simulation')}
+              className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-md text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                workspaceMode === 'simulation'
+                  ? 'bg-amber-500/20 text-amber-100 border border-amber-400/50'
+                  : 'text-slate-400 hover:text-amber-200 border border-transparent'
+              }`}
+            >
+              <FlaskConical className="w-3.5 h-3.5 text-amber-300" />
+              <span>Simulation</span>
+            </button>
+          </div>
+
+          <span className="hidden md:inline text-[11px] text-slate-400 ml-1.5">
+            {workspaceMode === 'simulation'
+              ? 'Testing sandbox · isolated from your personal brain'
+              : vaultStatus && !vaultStatus.isSampleVault
+                ? `Vault: ${vaultStatus.vaultPath.split(/[\\/]/).pop() || 'Personal Vault'}`
+                : 'Personal workspace'}
+          </span>
+        </div>
+
+      </div>
+
+      {workspaceMode === 'simulation' && vaultStatus?.isSampleVault && !sampleBannerDismissed && (
+        <div className="shrink-0 px-4 py-1.5 border-b border-amber-400/30 bg-amber-500/10 text-xs text-amber-100 flex flex-wrap items-center justify-between gap-2">
+          <span>
+            <strong>Simulation Tab Active:</strong> Browsing fictional sample data &amp; sample vault for testing. Switch to <strong>My Brain</strong> when ready to build your own. Reset controls are in Settings → Vault &amp; Storage.
+          </span>
+          <button
+            type="button"
+            onClick={() => setSampleBannerDismissed(true)}
+            className="text-[11px] text-amber-200/80 hover:text-white cursor-pointer"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
+
+      {/* Persistent application navigation and contextual page tools */}
+      <main className="flex-1 min-h-0 lg:min-h-[560px] p-3 flex flex-col lg:flex-row gap-3 max-w-[1920px] w-full mx-auto">
+        <WorkspaceNavigation active={centerTab} collapsed={navigationCollapsed || isCenterExpanded}
+          onToggle={() => { if (isCenterExpanded) { setIsCenterExpanded(false); setNavigationCollapsed(false); } else setNavigationCollapsed(value => !value); }}
+          onNavigate={navigate} />
+        {centerTab === 'knowledge-map' && mapToolsOpen && !isCenterExpanded && (
+          <LeftSidebar
+            profile={brain.profile}
+            objectives={brain.objectives}
+            domains={brain.domains}
+            nodes={brain.nodes}
+            selectedDomainFilter={selectedDomainFilter}
+            onSelectDomainFilter={(domainId) => {
+              setSelectedDomainFilter(domainId);
+              if (centerTab !== 'knowledge-map') {
+                setCenterTab('knowledge-map');
+              }
+            }}
+            onToggleObjective={handleToggleObjective}
+            onAddObjective={handleAddObjective}
+            onDeleteObjective={handleDeleteObjective}
+            onEditProfile={() => setActiveModal({ type: 'edit-profile' })}
+            onManageDomains={() => setActiveModal({ type: 'manage-domains' })}
+            onDeleteDomain={handleDeleteLifeDomain}
+            onOpenBrainScan={() => setActiveModal({ type: 'brain-scan' })}
+            focusMode={focusMode}
+          />
+        )}
+
+        {/* Center Main Viewport */}
+        <div className="flex-1 min-w-0 min-h-0 flex flex-col gap-3">
+          {/* Center HUD Frame */}
+          <section className="hud-panel hud-panel-glow h-[max(520px,70dvh)] lg:h-auto lg:flex-1 flex flex-col overflow-hidden min-h-0 min-w-0">
+            {/* Current destination and contextual controls */}
+            <div className="shrink-0 flex flex-wrap items-center justify-between gap-2 px-3.5 py-2 border-b border-cyan-500/25 bg-[#051022]/90">
+              <div className="min-w-0 flex-1">
+                {location.group && <div className="text-[11px] text-slate-400">{location.group}</div>}
+                <h1 className="text-base font-semibold text-white break-words" aria-live="polite">{location.label}</h1>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-end gap-2 shrink-0">
+                {centerTab === 'knowledge-map' && <button type="button" onClick={() => { setIsCenterExpanded(false); setMapToolsOpen(value => isCenterExpanded || !value); }}
+                  aria-pressed={mapToolsOpen && !isCenterExpanded} className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-cyan-500/30 bg-[#040c1a] text-cyan-200 hover:border-cyan-300 text-xs">
+                  <PanelLeft className="size-3.5"/> Map tools
+                </button>}
+                {centerTab === 'knowledge-map' && (
+                  <div className="flex items-center p-0.5 rounded-lg border border-cyan-500/30 bg-[#040c1a]">
+                    {(['graph', 'list', 'map'] as const).map((mode) => (
+                      <button
+                        key={mode}
+                        type="button"
+                        onClick={() => setMapViewMode(mode)}
+                        className={`px-2.5 py-1 rounded-md text-[11px] font-medium capitalize transition-colors cursor-pointer ${
+                          mapViewMode === mode
+                            ? 'bg-cyan-500/25 text-white border border-cyan-400/50'
+                            : 'text-slate-400 hover:text-slate-200 border border-transparent'
+                        }`}
+                      >
+                        {mode}
+                      </button>
+                    ))}
+                  </div>
+                )}
+
+                {centerTab === 'knowledge-map' && (
+                  <button
+                    type="button"
+                    onClick={() => { setQuickActionsOpen(true); setQuickNoteFocusTrigger((c) => c + 1); }}
+                    disabled={isSwitchingWorkspace}
+                    aria-haspopup="dialog"
+                    aria-expanded={quickActionsOpen}
+                    title="Open note capture and workspace actions (Ctrl+Shift+N)"
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-cyan-500/30 bg-[#040c1a] text-cyan-200 hover:text-white hover:border-cyan-400 disabled:opacity-50 transition-colors cursor-pointer text-[11px] font-medium"
+                  >
+                    <LayoutGrid className="w-3.5 h-3.5" /> Actions
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setIsCenterExpanded((v) => !v)}
+                  title={isCenterExpanded ? 'Exit expanded view' : 'Expand center canvas'}
+                  className="p-1.5 rounded-lg border border-cyan-500/30 bg-[#040c1a] text-cyan-300 hover:text-white hover:border-cyan-400 transition-colors cursor-pointer"
+                >
+                  {isCenterExpanded ? (
+                    <Minimize2 className="w-3.5 h-3.5" />
+                  ) : (
+                    <Maximize2 className="w-3.5 h-3.5" />
+                  )}
+                </button>
+              </div>
+            </div>
+
+            {/* Active Center Viewport */}
+            <div className="flex-1 min-h-0 min-w-0 relative overflow-hidden">
+              <WorkspaceViewport
+                active={centerTab}
+                workspaceMode={workspaceMode}
+                programToolsOpen={askChatMode !== 'chat'}
+                page={centerTab === 'home' ? (
+                  <HomeDashboard
+                    revision={workspaceMode + ':' + (vaultStatus?.docCount ?? 0) + ':' + recentVaultDocs.map(doc=>doc.id+':'+doc.updatedAt).join(',')}
+                    onNavigate={navigate}
+                    onCreateNote={() => { setQuickActionsOpen(true); setQuickNoteFocusTrigger(value=>value+1); }}
+                    onOpenTask={openHomeTask}
+                    onOpenApprovals={openApprovals}
+                    stagedApprovals={maintenanceDrafts.length}
+                    onOpenMaintenance={openHomeMaintenance}
+                    onOpenNote={handleOpenVaultNoteFromUi}
+                  />
+                ) : centerTab === 'knowledge-map' ? (
+                <KnowledgeMapCanvas
+                  nodes={brain.nodes}
+                  domains={brain.domains}
+                  viewMode={mapViewMode}
+                  selectedDomainFilter={selectedDomainFilter}
+                  onClearDomainFilter={() => setSelectedDomainFilter(null)}
+                  searchQuery={searchQuery}
+                  selectedNodeId={selectedNodeId}
+                  onSelectNode={(id) => setSelectedNodeId(id)}
+                  onMoveNodes={handleMoveNodes}
+                  onClearConnections={handleClearConnections}
+                  activeBackendTarget={activeBackendTarget}
+                  onSaveTags={(node, tags) => handleApplyAutoTag([{ nodeId: node.id, vaultRelativePath: node.vaultRelativePath, tags }], [])}
+                  onQuickCreateInDomain={(domainId) =>
+                    setActiveModal({
+                      type: 'capture',
+                      defaultDomainId: domainId,
+                      presetKindLabel: 'Add Domain Node',
+                    })
+                  }
+                  workspaceMode={workspaceMode}
+                  onAddFirstNote={() =>
+                    setActiveModal({
+                      type: 'capture',
+                      defaultDomainId: brain.domains[0]?.id || 'general',
+                      presetKindLabel: 'Add Your First Note',
+                    })
+                  }
+                  onAddFirstDomain={() => setActiveModal({ type: 'manage-domains' })}
+                  onOpenVaultTab={() => setCenterTab('vault-search')}
+                  onOpenSimulationTab={() => void handleSwitchWorkspaceMode('simulation')}
+                />
+              ) : centerTab === 'approvals' ? (
+                <ApprovalsWorkspace key={workspaceMode+':'+(vaultStatus?.vaultPath??'')} initialFocus={approvalFocus}
+                  drafts={maintenanceDrafts} onDiscardDraft={id=>setMaintenanceDrafts(previous=>previous.filter(d=>d.id!==id))}
+                  onOpenTask={openHomeTask} onOpenMaintenance={openHomeMaintenance} onVaultChanged={()=>void syncVaultToMap()}
+                  onOrganizerVaultChanged={onOrganizerVaultChanged}/>
+              ) : centerTab === 'maintenance' ? (
+                <KnowledgeMaintenance initialNoteId={maintenanceFocus} initialDraft={maintenanceInitialDraft} onStageApproval={stageMaintenanceApproval} onBack={() => navigate('vault-search')} onVaultChanged={() => void syncVaultToMap()} />
+              ) : centerTab === 'settings' ? (
+                <SettingsWorkspace section={settingsSection} onChange={setSettingsSection}>
+                  {settingsSection === 'providers' && <AiRouterView
+                    providers={aiProviders}
+                    activeProviderId={activeProviderId}
+                    activeBackendTarget={activeBackendTarget}
+                    backendStatuses={backendStatuses}
+                    localDiscovery={localDiscovery}
+                    nodes={brain.nodes}
+                    domains={brain.domains}
+                    objectives={brain.objectives}
+                    profile={brain.profile}
+                    onSelectProvider={handleSelectProvider}
+                    onSelectBackendEngine={handleSelectBackendEngine}
+                    onAddProvider={handleAddProvider}
+                    onRemoveProvider={handleRemoveProvider}
+                    onRunProviderQuery={(prompt, provider, domainScopeId) =>
+                      handleRunAIQuery(prompt, undefined, { provider, domainScopeId })
+                    }
+                    onRefreshBackendProviders={() => void loadBackendProviders()}
+                    onRescanLocalModels={rescanLocalModels}
+                  />}
+                  {(settingsSection === 'connections' || settingsSection === 'mcp') && <>
+                    {settingsSection === 'mcp' && <SecondBrainMcpPanel onVaultChanged={() => void syncVaultToMap()} />}
+                    <AgentConnectionSettings view="connections" onOpenTasks={openTasks} onOpenSettings={openSettings} />
+                    {settingsSection === 'connections' && <SecondBrainMcpPanel onVaultChanged={() => void syncVaultToMap()} />}
+                  </>}
+                  {settingsSection === 'agent-defaults' && <AgentConnectionSettings view="agent-defaults" onOpenTasks={openTasks} onOpenSettings={openSettings} />}
+                  {settingsSection === 'security' && <SecuritySettings
+                    status={securityStatus}
+                    domains={brain.domains}
+                    nodes={brain.nodes}
+                    onStatusUpdated={handleSecurityStatusUpdated}
+                    onToggleDomainLocalOnlyPrivacy={handleToggleDomainLocalOnlyPrivacy}
+                    onLockNow={handleLockNow}
+                  />}
+                  {settingsSection === 'storage' && <>
+                    <VaultSearchView key={workspaceMode + ':' + vaultSettingsRevision} mode="settings"
+                      onVaultChanged={() => { setOpenVaultPath(null); void syncVaultToMap(); }} />
+                    <PluginsBackupView section="storage" onVaultChanged={() => {
+                      setOpenVaultPath(null);
+                      setVaultSettingsRevision(previous => previous + 1);
+                      void syncVaultToMap();
+                    }} />
+                    <section className="rounded-xl border border-rose-500/25 bg-[#1c101b]/75 p-4 space-y-3">
+                      <h3 className="text-sm font-semibold text-rose-200">Workspace resets</h3>
+                      <p className="text-xs text-slate-300">Resetting clears workspace data. Back up first. My Brain and Simulation remain separate.</p>
+                      {confirmingBlankStart ? <div className="rounded-lg border border-rose-500/40 bg-rose-950/30 p-3 space-y-2" role="alert">
+                        <p className="text-xs text-rose-100">Reset My Brain and its default local vault? This clears personal workspace data and the default vault. Simulation stays intact.</p>
+                        <div className="flex flex-wrap gap-2">
+                          <button type="button" disabled={isSwitchingWorkspace} onClick={() => void handleBlankStart(true)} className="rounded-lg border border-rose-400/55 bg-rose-500/25 px-3 py-2 text-xs text-white disabled:opacity-40">Confirm Blank Start</button>
+                          <button type="button" onClick={() => setConfirmingBlankStart(false)} className="rounded-lg border border-slate-600 px-3 py-2 text-xs text-slate-200">Cancel</button>
+                        </div>
+                      </div> : <div className="flex flex-wrap gap-2">
+                        <button type="button" disabled={isSwitchingWorkspace} onClick={() => setConfirmingBlankStart(true)} className="inline-flex items-center gap-1.5 rounded-lg border border-rose-400/40 bg-rose-500/10 px-3 py-2 text-xs text-rose-200 disabled:opacity-40"><Eraser className="size-3.5"/>Blank Start (My Brain)</button>
+                        {workspaceMode === 'simulation' && <button type="button" disabled={isSwitchingWorkspace}
+                          onClick={() => { if (window.confirm('Restore the fictional Simulation workspace to its original sample data? My Brain will not be reset.')) void handleResetSimulation(); }}
+                          className="inline-flex items-center gap-1.5 rounded-lg border border-amber-400/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-200 disabled:opacity-40"><RotateCcw className="size-3.5"/>Reset Simulation</button>}
+                      </div>}
+                    </section>
+                  </>}
+                  {settingsSection === 'plugins' && <PluginsBackupView section="plugins" onVaultChanged={() => void syncVaultToMap()} />}
+                  {settingsSection === 'preferences' && <PreferencesPanel
+                    focusMode={focusMode}
+                    onToggleFocusMode={() => setFocusMode(value => !value)}
+                    motto={brain.profile.headerMotto}
+                    onUpdateMotto={headerMotto => setBrain(previous => ({
+                      ...previous, profile: { ...previous.profile, headerMotto },
+                    }))}
+                    onEditProfile={() => setActiveModal({ type: 'edit-profile' })}
+                  />}
+                </SettingsWorkspace>
+              ) : !isAgentPage ? renderCenterSubView(centerTab, true) : null}
+                agents={(isAgentPage || lastAgentPage)
+                  ? renderCenterSubView(isAgentPage ? centerTab as 'agents' | 'tasks' : lastAgentPage!, isAgentPage)
+                  : null}
+                programTools={<ProgramToolsView
+                  isOpen={centerTab === 'ask-chat' && askChatMode !== 'chat'}
+                  mode={askChatMode === 'preview-changes' ? 'preview-changes' : 'troubleshoot'}
+                  activeBackendTarget={activeBackendTarget}
+                  activeRouterProviderName={activeProvider?.name ?? 'AI'}
+                  onChangeMode={setAskChatMode}
+                  onSelectBackendEngine={handleSelectBackendEngine}
+                />}
               />
             </div>
           </section>
@@ -3285,7 +3332,6 @@ export default function App() {
         activeBackendTarget={activeBackendTarget}
         profile={brain.profile}
         agents={brain.agents}
-        workspaceMode={workspaceMode}
         onCreateNode={handleCreateNode}
         onBatchCreateNodes={handleBatchCreateNodes}
         onCommitFolderNodes={handleCommitFolderNodes}
@@ -3295,13 +3341,7 @@ export default function App() {
         onUpdateProfile={(profile: UserProfile) =>
           setBrain((prev) => ({ ...prev, profile }))
         }
-        onResetWorkspace={() => {
-          if (workspaceMode === 'simulation') {
-            void handleResetSimulation();
-          } else {
-            void handleBlankStart(true);
-          }
-        }}
+        onOpenStorageSettings={() => openSettings('storage')}
         onAddDomain={handleAddDomain}
         onToggleDomainScanLock={handleToggleDomainScanLock}
         onToggleDomainLocalOnlyPrivacy={handleToggleDomainLocalOnlyPrivacy}

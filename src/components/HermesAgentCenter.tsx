@@ -1,8 +1,8 @@
+import type { ApprovalFocus } from '../types/approvals';
 import { OrganizerChangesPanel } from './OrganizerChangesPanel';
 import type { OrganizerBatch } from '../types/organizerChanges';
 import { ResearchControlsPanel, ResearchTaskDetails } from './ResearchControlsPanel';
 import { defaultResearchControls, type ResearchControls } from '../types/research';
-import { HermesProfilesPanel } from './HermesProfilesPanel';
 import type { SettingsSection } from '../types/brain';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -63,22 +63,27 @@ async function json<T>(url: string, init?: RequestInit): Promise<T> {
 
 interface LiveEvent { at: string; text: string }
 
-const sections = [
-  { id: 'library', label: 'Agent Library' },
-  { id: 'tasks', label: 'Task Center' },
-  { id: 'connections', label: 'Connections' },
-  { id: 'settings', label: 'Settings' },
-] as const;
-type AgentSection = typeof sections[number]['id'];
+export interface TaskFocusRequest { id: string; requestId: number; }
 
-export function AgentsWorkspace({ onOpenSettings, onOrganizerVaultChanged, children }: {
-  onOpenSettings: (section: SettingsSection) => void; onOrganizerVaultChanged?: (batch:OrganizerBatch)=>void; children: React.ReactNode;
+export interface TaskProfileSelection {
+  id: string;
+  requestId: number;
+}
+
+export function AgentsWorkspace({ section, onOpenTasks, onOpenApprovals, onOpenSettings, onOrganizerVaultChanged, profileSelection, onProfileSelectionHandled, taskFocus, onTaskFocusHandled, visible = true, children }: {
+  section: 'library' | 'tasks';
+  onOpenTasks: () => void;
+  onOpenApprovals?: (focus?: ApprovalFocus)=>void;
+  onOpenSettings: (section: SettingsSection) => void;
+  onOrganizerVaultChanged?: (batch:OrganizerBatch)=>void;
+  profileSelection?: TaskProfileSelection | null;
+  visible?: boolean;
+  onProfileSelectionHandled?: () => void;
+  taskFocus?: TaskFocusRequest | null;
+  onTaskFocusHandled?: () => void;
+  children: React.ReactNode;
 }) {
-  const [section, setSection] = useState<AgentSection>('library');
   const [profileError, setProfileError] = useState('');
-  const [settingsBusy, setSettingsBusy] = useState(false);
-  const [settingsMessage, setSettingsMessage] = useState('');
-  const [settingsError, setSettingsError] = useState('');
   const [capabilitiesByProfile, setCapabilitiesByProfile] = useState<Record<string, HermesRunCapabilities>>({});
   const [profiles, setProfiles] = useState<HermesProfiles | null>(null);
   const [profileId, setProfileId] = useState('default');
@@ -114,18 +119,37 @@ export function AgentsWorkspace({ onOpenSettings, onOrganizerVaultChanged, child
     selectedRef.current = id;
     setSelectedId(id);
   };
-  const refreshTasks = useCallback(async () => {
+  const visibleRef = useRef(visible);
+  visibleRef.current = visible;
+  const refreshTasks = useCallback(async function refreshTaskSnapshot() {
     if (loadingRef.current) return;
     loadingRef.current = true;
+    const requestedId = selectedRef.current;
+    let loaded = false;
     try {
-      const id = selectedRef.current;
-      const data = await json<HermesTaskList>(`/api/hermes/tasks${id ? '?detailId=' + encodeURIComponent(id) : ''}`);
+      const data = await json<HermesTaskList>(`/api/hermes/tasks${requestedId ? '?detailId=' + encodeURIComponent(requestedId) : ''}`);
       setTasks(data.tasks);
       setWarning(data.connectionWarning || '');
-      if (!data.tasks.some(task => task.id === selectedRef.current)) select(data.tasks.find(active)?.id || data.tasks[0]?.id || '');
+      // A deep link or click may have selected another task while this
+      // response was in flight. Fetch that selection's full detail next.
+      if (requestedId === selectedRef.current && !data.tasks.some(task => task.id === requestedId)) select(data.tasks.find(active)?.id || data.tasks[0]?.id || '');
+      loaded = true;
     } catch (err) { setWarning(err instanceof Error ? err.message : 'Task status could not be refreshed.'); }
-    finally { setLoading(false); loadingRef.current = false; }
+    finally {
+      setLoading(false); loadingRef.current = false;
+      if (loaded && visibleRef.current && requestedId !== selectedRef.current) void refreshTaskSnapshot();
+    }
   }, []);
+  // Open a saved task from Home without touching the queued task or draft.
+  const handledTaskFocus = useRef<number|null>(null);
+  useEffect(() => {
+    if (!visible || section !== 'tasks' || !taskFocus || handledTaskFocus.current === taskFocus.requestId) return;
+    handledTaskFocus.current = taskFocus.requestId;
+    select(taskFocus.id);
+    setFilter('all');
+    void refreshTasks();
+    onTaskFocusHandled?.();
+  }, [visible, section, taskFocus, refreshTasks]);
   const refreshProfiles = useCallback(async () => {
     try { setProfiles(await json<HermesProfiles>('/api/hermes/profiles')); setProfileError(''); }
     catch (err) { setProfileError(err instanceof Error ? err.message : 'Profile registry unavailable.'); }
@@ -142,13 +166,13 @@ export function AgentsWorkspace({ onOpenSettings, onOrganizerVaultChanged, child
     catch { setResources(null); }
   }, []);
 
-  useEffect(() => { void refreshProfiles(); }, [refreshProfiles]);
+  useEffect(() => { if (visible) void refreshProfiles(); }, [visible, refreshProfiles]);
 
   const selected = tasks.find(task => task.id === selectedId);
   const activeTask = tasks.find(active);
   // Native agents do not need a running Hermes gateway. Keep monitoring a run
   // already discovered in Task Center even when another Agents section is open.
-  const monitorTasks = section === 'tasks' || Boolean(activeTask);
+  const monitorTasks = visible && (section === 'tasks' || Boolean(activeTask));
   useEffect(() => {
     if (!monitorTasks) return;
     void refreshTasks();
@@ -156,11 +180,11 @@ export function AgentsWorkspace({ onOpenSettings, onOrganizerVaultChanged, child
     return () => window.clearInterval(timer);
   }, [monitorTasks, refreshTasks]);
   useEffect(() => {
-    if (section !== 'tasks') return;
+    if (!visible || section !== 'tasks') return;
     void refreshStats();
     const timer = window.setInterval(() => void refreshStats(), 10000);
     return () => window.clearInterval(timer);
-  }, [section, refreshStats]);
+  }, [visible, section, refreshStats]);
   const queue = useMemo(() => tasks.filter(task => task.status === 'queued').sort((a, b) => a.createdAt.localeCompare(b.createdAt)), [tasks]);
   const history = tasks.filter(terminal);
   const filtered = filter === 'queue' ? queue : filter === 'history' ? history : tasks;
@@ -188,9 +212,40 @@ export function AgentsWorkspace({ onOpenSettings, onOrganizerVaultChanged, child
     else if (organizerMode) { setResearchMode(false); setToolScope('unrestricted'); }
     else setToolScope(researchMode ? 'research' : 'unrestricted');
   };
+  const handledProfileSelection = useRef<number | null>(null);
+  useEffect(() => {
+    if (!visible || !profileSelection || handledProfileSelection.current === profileSelection.requestId) return;
+    let cancelled = false;
+    // Settings may have just registered a new profile. Resolve from the live
+    // registry, never a hidden Task Center's earlier cached profile list.
+    void (async () => {
+      try {
+        const latest = await json<HermesProfiles>('/api/hermes/profiles');
+        if (cancelled) return;
+        setProfiles(latest);
+        setProfileError('');
+        const chosen = latest.profiles.find(p => p.id === profileSelection.id);
+        if (!chosen) {
+          setError('The selected Hermes profile is no longer registered. Choose a profile before queuing a task.');
+        } else {
+          chooseProfile(chosen.id, chosen.purpose);
+          if (chosen.purpose === 'knowledge') setPrompt(previous => previous.trim() ? previous : organizerTemplate);
+          if (chosen.purpose !== 'research' && chosen.purpose !== 'knowledge') { setResearchMode(false); setToolScope('unrestricted'); }
+        }
+      } catch (err) {
+        if (cancelled) return;
+        setError(err instanceof Error ? err.message : 'The selected profile could not be loaded.');
+      }
+      if (!cancelled) {
+        handledProfileSelection.current = profileSelection.requestId;
+        onProfileSelectionHandled?.();
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [visible, profileSelection]);
   const selectOrganizer = () => {
     const target = composeProfile?.purpose === 'knowledge' && composeProfile.keyConfigured ? composeProfile : knowledgeProfile;
-    if (!target) { setSection('connections'); return; }
+    if (!target) { onOpenSettings('connections'); return; }
     chooseProfile(target.id, target.purpose);
     setPrompt(previous => previous.trim() ? previous : organizerTemplate);
   };
@@ -201,7 +256,7 @@ export function AgentsWorkspace({ onOpenSettings, onOrganizerVaultChanged, child
     setToolScope(target==='default'?'research':'profile_research');
     setResearch(prev=>({...prev,requireStorage:true,saveProgress:true}));
   };
-  const liveId = activeTask?.runId ? activeTask.id : undefined;
+  const liveId = visible && activeTask?.runId ? activeTask.id : undefined;
   const hasEvents = activeCapability?.events === true && !activeTask?.research;
 
   useEffect(() => {
@@ -260,7 +315,7 @@ export function AgentsWorkspace({ onOpenSettings, onOrganizerVaultChanged, child
     }
   };
   const enqueue = () => {
-    if (!prompt.trim() || (profileId!=='default' && !composeProfile)) return;
+    if (profileSelection || !prompt.trim() || (profileId!=='default' && !composeProfile)) return;
     const allowedDomains = organizerMode ? [] : researchDomains.split(/[,\n]+/).map(domain => domain.trim()).filter(Boolean);
     void mutate('/api/hermes/tasks', { prompt: prompt.trim(), workingFolder: organizerMode ? '' : workingFolder.trim(), continueTaskId: continuedFrom?.id, toolScope, profileId,
       ...(toolScope === 'profile_research' && handoffProfileId ? { organizerHandoffProfileId: handoffProfileId } : {}),
@@ -277,28 +332,9 @@ export function AgentsWorkspace({ onOpenSettings, onOrganizerVaultChanged, child
     ? 'Remove this task from the local queue? No request will be sent to Hermes.'
     : 'Request a stop in Hermes? This will not undo any changes already made. Wait for the gateway to confirm cancellation.');
 
-  const updateResearchDefault = async (id: string) => {
-    if (settingsBusy) return;
-    setSettingsBusy(true); setSettingsError(''); setSettingsMessage('');
-    try {
-      const updated = await json<HermesProfiles>('/api/hermes/profiles/research-default', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ profileId: id || null }),
-      });
-      setProfiles(updated);
-      setSettingsMessage('Research default saved.');
-    } catch (err) {
-      setSettingsError(err instanceof Error ? err.message : 'Could not save research default.');
-    } finally { setSettingsBusy(false); }
-  };
   const registeredAgents = profiles?.profiles.filter(p => p.routing !== 'default' || p.keyConfigured) ?? [];
 
   return <div className="absolute inset-0 overflow-y-auto p-4 lg:p-5 space-y-4 text-slate-200 bg-[#040d1a]">
-    <nav aria-label="Agents sections" className="sticky top-0 z-10 flex flex-wrap gap-1.5 rounded-xl border border-cyan-500/25 bg-[#07162a] p-1.5">
-      {sections.map(item => <button key={item.id} type="button" aria-pressed={section === item.id}
-        onClick={() => setSection(item.id)} className={`flex-1 min-w-28 ${section === item.id ? primary : normal}`}>{item.label}</button>)}
-    </nav>
-
     {profileError && <div role="alert" className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-500/25 bg-amber-500/10 p-3 text-xs text-amber-100">
       <span>Hermes profile registry: {profileError}</span><button type="button" className={normal} onClick={() => void refreshProfiles()}>Retry</button>
     </div>}
@@ -309,7 +345,7 @@ export function AgentsWorkspace({ onOpenSettings, onOrganizerVaultChanged, child
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div><h3 className="text-base font-semibold text-white">Hermes agents</h3>
             <p className="text-xs text-slate-400 mt-0.5">Optional execution profiles created in Hermes Desktop and registered in Second Brain.</p></div>
-          <button type="button" className={normal} onClick={() => setSection('connections')}>Manage connections <ChevronRight className="size-3" /></button>
+          <button type="button" className={normal} onClick={() => onOpenSettings('connections')}>Manage connections <ChevronRight className="size-3" /></button>
         </div>
         {registeredAgents.length ? <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
           {registeredAgents.map(p => <div key={p.id} className="min-w-0 rounded-xl border border-cyan-500/25 bg-[#07162a] p-3 space-y-2">
@@ -324,41 +360,13 @@ export function AgentsWorkspace({ onOpenSettings, onOrganizerVaultChanged, child
               if (p.purpose !== 'research' && p.purpose !== 'knowledge') {
                 setResearchMode(false); setToolScope('unrestricted');
               }
-              setSection('tasks');
+              onOpenTasks();
             }}><Plus className="size-3.5" /> Create task</button>
           </div>)}
         </div> : <div className="rounded-lg border border-cyan-500/20 bg-[#07162a] p-4 text-xs text-slate-400">
-          {profiles ? 'No Hermes agents registered for tasks. Register a profile in Connections if you want to use Hermes.' : profileError ? 'Profile list unavailable. Native agents remain available.' : 'Loading registered profiles…'}
+          {profiles ? 'No Hermes agents registered for tasks. Register a profile in Settings → Connections if you want to use Hermes.' : profileError ? 'Profile list unavailable. Native agents remain available.' : 'Loading registered profiles…'}
         </div>}
       </section>
-    </>}
-
-    {section === 'connections' && <>
-      <HermesProfilesPanel data={profiles} selectedId={profileId} onSelect={chooseProfile} onRefresh={refreshProfiles}
-        onCapability={cap => setCapabilitiesByProfile(previous=>({...previous,[cap.profileId || profileId]:cap}))}/>
-      <div className="flex flex-wrap gap-2">
-        <button type="button" className={normal} onClick={() => setSection('tasks')}>Open Task Center <ChevronRight className="size-3" /></button>
-        <button type="button" className={normal} onClick={() => setSection('settings')}>Research defaults <ChevronRight className="size-3" /></button>
-        <button type="button" className={normal} onClick={() => onOpenSettings('mcp')}>MCP access settings <ChevronRight className="size-3" /></button>
-      </div>
-    </>}
-
-    {section === 'settings' && <>
-      <section className="rounded-xl border border-cyan-500/25 bg-[#07162a] p-4 space-y-3">
-        <h3 className="text-sm font-semibold text-white">Research execution default</h3>
-        <label className="block text-xs text-slate-300">Default Hermes profile for research tasks
-          <select disabled={!profiles || settingsBusy || Boolean(profileError)} value={profiles?.researchDefault || ''} onChange={event => void updateResearchDefault(event.target.value)}
-            className="mt-1 w-full rounded-lg border border-slate-700 bg-[#040d1b] px-2.5 py-2 text-xs text-white">
-            <option value="">Default Hermes (no specialist default)</option>
-            {profiles?.profiles.filter(p => p.routing !== 'default' && p.purpose === 'research').map(p => <option key={p.id} value={p.id}>{p.label}</option>)}
-          </select>
-        </label>
-        {settingsError && <p role="alert" className="text-xs text-rose-200">{settingsError}</p>}
-        {settingsMessage && <p role="status" className="text-xs text-cyan-200">{settingsMessage}</p>}
-        <p className="text-xs text-slate-400">New research tasks use this default when Research task is selected. Individual tasks retain their saved profile, tool scope, and research budgets.</p>
-        <button type="button" className={normal} onClick={() => setSection('tasks')}>Configure task scope &amp; research controls <ChevronRight className="size-3" /></button>
-      </section>
-
     </>}
 
     {section === 'tasks' && <>
@@ -380,6 +388,7 @@ export function AgentsWorkspace({ onOpenSettings, onOrganizerVaultChanged, child
     {capability && (!capability.runs || !capability.stop) && <div className="flex gap-2 rounded-xl border border-amber-500/25 bg-amber-500/10 p-3 text-xs text-amber-100">
       <AlertTriangle className="size-4 shrink-0" /><span>{capability.message} {capability.runs && !capability.stop ? 'Stop controls are not advertised, so new runs are disabled.' : ''} Queueing remains available; no fallback to Direct Chat.</span>
     </div>}
+    {profileSelection && <div role="status" className="text-xs text-slate-400">Loading selected Hermes profile…</div>}
     {(error || warning) && <div role="alert" className="rounded-xl border border-rose-400/30 bg-rose-500/10 p-3 text-xs text-rose-200 whitespace-pre-wrap">{error || warning}</div>}
 
     <div className="grid grid-cols-1 lg:grid-cols-3 gap-3">
@@ -397,8 +406,8 @@ export function AgentsWorkspace({ onOpenSettings, onOrganizerVaultChanged, child
       </div>
     </div>
 
-    <section className="rounded-xl border border-cyan-500/20 bg-[#07162a] p-4 space-y-3">
-      <div className="flex items-center justify-between gap-2"><h3 className="text-sm font-semibold text-white flex items-center gap-2"><Cpu className="size-4 text-cyan-300" /> Host resources</h3><span className="text-[10px] text-slate-500">Updates every 10s · entire host</span></div>
+    <details className="rounded-xl border border-cyan-500/20 bg-[#07162a] p-4 space-y-3">
+      <summary className="cursor-pointer text-sm font-semibold text-white"><Cpu className="size-4 text-cyan-300" /> Host resources <span className="text-[10px] text-slate-400 font-normal">· Updates every 10s · entire host</span></summary>
       {resources ? <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-4">
         <Meter label="CPU" value={resources.cpuPercent} detail={resources.cpuPercent === null ? 'Sampling' : `${resources.cpuPercent.toFixed(0)}%`} />
         <Meter label="System RAM" value={100 * resources.ramUsedBytes / resources.ramTotalBytes} detail={`${formatGb(resources.ramUsedBytes)} / ${formatGb(resources.ramTotalBytes)} GB`} />
@@ -406,7 +415,7 @@ export function AgentsWorkspace({ onOpenSettings, onOrganizerVaultChanged, child
           value={100 * gpu.usedMiB / gpu.totalMiB} detail={`${(gpu.usedMiB / 1024).toFixed(1)} / ${(gpu.totalMiB / 1024).toFixed(1)} GB VRAM`} />)
           : <div className="text-xs text-slate-400 flex items-center gap-2"><HardDrive className="size-4" /> NVIDIA telemetry unavailable</div>}
       </div> : <div className="text-xs text-slate-400">Resource sample unavailable.</div>}
-    </section>
+    </details>
 
     <div className="grid grid-cols-1 xl:grid-cols-[minmax(260px,0.8fr)_minmax(0,1.4fr)] gap-3">
       <section className="min-w-0 rounded-xl border border-cyan-500/20 bg-[#07162a] p-3 space-y-3">
@@ -437,6 +446,13 @@ export function AgentsWorkspace({ onOpenSettings, onOrganizerVaultChanged, child
           <button type="button" aria-pressed={researchMode && !organizerMode} className={researchMode && !organizerMode ? primary : normal} onClick={selectResearch}>Research task</button>
           <button type="button" aria-pressed={organizerMode} className={organizerMode ? primary : normal} onClick={selectOrganizer}>Organize vault</button>
         </div>
+        <div className="rounded-lg border border-cyan-500/20 p-3 text-xs space-y-1">
+          <p className="text-white font-medium">{composeProfile?.label || (profileId==='default'?'Default Hermes':'Profile unavailable')} · {organizerMode?'Read-only Organizer review':researchMode?'Research task':'General task'}</p>
+          <p className="text-slate-400">{organizerMode?'Review knowledge and propose changes for approval.':researchMode?'Research within the selected budget and storage requirements.':'Run explicit instructions using the selected Hermes profile.'}</p>
+          <p className="text-amber-200">{toolScope==='unrestricted'?'Unrestricted scope: all enabled tools may be available.':'Scope: '+toolScope.replaceAll('_',' ')+' · Scope checks are not a sandbox.'}{workingFolder?' · Working folder set':''}</p>
+        </div>
+        <details className="rounded-lg border border-slate-700/70 p-3 space-y-3">
+        <summary className="cursor-pointer text-xs font-medium text-cyan-200">Advanced execution settings</summary>
         <label className="block text-xs text-slate-300">Hermes execution profile
           <select value={profileId} onChange={e=>chooseProfile(e.target.value)} className="mt-1 w-full rounded-lg border border-slate-700 bg-[#040d1b] px-2.5 py-2 text-xs text-white">
             {profileId!=='default' && !composeProfile && <option value={profileId}>Profile unavailable — select another explicitly</option>}
@@ -464,6 +480,11 @@ export function AgentsWorkspace({ onOpenSettings, onOrganizerVaultChanged, child
               </details>
             </div>}
         </section>
+        {!organizerMode && <label className="block text-xs text-slate-300">Working folder (optional)
+          <input value={workingFolder} onChange={event => setWorkingFolder(event.target.value)} maxLength={1000} placeholder="C:\\Users\\you\\Desktop\\Project"
+            className="mt-1.5 w-full rounded-lg border border-cyan-500/25 bg-[#040d1b] px-3 py-2 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-cyan-300" />
+        </label>}
+        </details>
         {organizerMode && <div className="rounded-lg bg-cyan-500/5 border border-cyan-500/25 p-3 space-y-2 text-xs text-slate-200">
           <p><strong className="text-cyan-100">Review only.</strong> Use the dedicated Organizer credential and <code>/mcp/organizer</code> endpoint. The agent returns recommendations for approval without making vault changes. Do not use the Organizer in Desktop while a review is active; its reads could count toward that review. Profile monitoring is reactive and cannot verify the actual Hermes configuration.</p>
           <div className="flex flex-wrap gap-2"><button type="button" onClick={() => onOpenSettings('mcp')} className={normal}>Organizer MCP credential</button><button type="button" onClick={() => { if (!prompt.trim() || window.confirm('Replace the current instructions with the organization review template?')) setPrompt(organizerTemplate); }} className={normal}>Use review template</button></div>
@@ -484,13 +505,9 @@ export function AgentsWorkspace({ onOpenSettings, onOrganizerVaultChanged, child
           <p className="text-[11px] text-slate-400">After a verified save, queue a focused read-only review of the research note. You still confirm Start and all organization changes.</p>
           {!knowledgeProfile && <p className="text-xs text-amber-200">Register a Knowledge Organizer profile and dedicated read-only MCP credential first.</p>}
         </div>}
-        {!organizerMode && <label className="block text-xs text-slate-300">Working folder (optional)
-          <input value={workingFolder} onChange={event => setWorkingFolder(event.target.value)} maxLength={1000} placeholder="C:\\Users\\you\\Desktop\\Project"
-            className="mt-1.5 w-full rounded-lg border border-cyan-500/25 bg-[#040d1b] px-3 py-2 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-cyan-300" />
-        </label>}
         <div className="flex justify-between gap-3 items-center">
           <span className="text-[11px] text-slate-400">{organizerMode ? 'Review and approve proposals after the verified task finishes.' : 'Folder guidance is not a sandbox. Hermes controls its own tools and file permissions.'}</span>
-          <button className={primary} onClick={enqueue} disabled={busy || !prompt.trim() || (profileId!=='default' && !composeProfile)}><Plus className="size-4" /> Queue task</button>
+          <button className={primary} onClick={enqueue} disabled={busy || Boolean(profileSelection) || !prompt.trim() || (profileId!=='default' && !composeProfile)}><Plus className="size-4" /> Queue task</button>
         </div>
         <div className="rounded-lg bg-amber-500/5 border border-amber-500/20 p-2.5 text-xs text-amber-200 flex gap-2">
           <ShieldCheck className="size-4 shrink-0" /><span>Only your explicit instructions are sent. Verify Hermes uses LM Studio and has no cloud fallbacks. No vault retrieval is attached; Hermes may retrieve notes through its configured MCP.</span>
@@ -511,7 +528,7 @@ export function AgentsWorkspace({ onOpenSettings, onOrganizerVaultChanged, child
       {selected.status === 'unknown' && <div className="p-3 rounded-lg border border-rose-500/25 bg-rose-500/10 text-xs text-rose-200">The execution outcome is uncertain. No additional Hermes task will start until the run is resolved or you explicitly acknowledge it. Inspect Hermes before proceeding.</div>}
       {selected.status === 'waiting_for_clarification' && <div className="p-3 rounded-lg border border-amber-500/25 bg-amber-500/10 text-xs text-amber-200">Hermes is waiting for clarification. Answer in the Hermes interface that owns this run; this version does not send clarification responses.</div>}
       {selected.status === 'waiting_for_approval' && <div className="space-y-2 rounded-lg border border-amber-500/35 bg-amber-500/10 p-3">
-        <h4 className="text-xs font-semibold text-amber-200">Approval requested</h4>
+        <div className="flex gap-2 items-center justify-between"><h4 className="text-xs font-semibold text-amber-200">Approval requested</h4>{onOpenApprovals&&<button className={normal} onClick={()=>onOpenApprovals({kind:'hermes',id:selected.id})}>Open Approvals</button>}</div>
         {!selected.approvals.length ? <p className="text-xs text-amber-100">This gateway did not expose a reviewable approval identity and action. Review it in Hermes; approval is intentionally unavailable here.</p> :
           selected.approvals.map(approval => <div key={approval.requestId} className="rounded-lg bg-[#081323] p-3">
             <pre className="text-xs text-slate-200 whitespace-pre-wrap break-words">{approval.description}</pre>
@@ -528,7 +545,7 @@ export function AgentsWorkspace({ onOpenSettings, onOrganizerVaultChanged, child
         {selected.organizerHandoff.taskId && tasks.some(t=>t.id===selected.organizerHandoff!.taskId) && <button className={normal} onClick={()=>{select(selected.organizerHandoff!.taskId!);void refreshTasks();}}>Open Organizer review</button>}
       </div>}
       {selected.researchSource && <div className="rounded-lg border border-cyan-500/25 bg-[#081524] p-3 text-xs space-y-2"><div className="font-semibold text-cyan-100">Research handoff</div><p className="text-slate-300 break-all">Verified research note: {selected.researchSource.noteId}</p>{tasks.some(t=>t.id===selected.researchSource!.taskId)&&<button className={normal} onClick={()=>{select(selected.researchSource!.taskId);void refreshTasks();}}>View research task</button>}</div>}
-      {selected.toolScope==='profile_organizer' && selected.status==='completed' && selected.organizerVerification?.status==='verified' && <OrganizerChangesPanel key={selected.id} taskId={selected.id} onVaultChanged={onOrganizerVaultChanged} />}
+      {selected.toolScope==='profile_organizer' && selected.status==='completed' && selected.organizerVerification?.status==='verified' && (onOpenApprovals?<div className="rounded-lg border border-cyan-500/25 p-3 flex flex-wrap items-center justify-between gap-2"><span className="text-sm text-slate-200">Inspect the verified review, preview changes and view decision history.</span><button className={primary} onClick={()=>onOpenApprovals({kind:'organizer',id:selected.id})}>Review in Approvals</button></div>:<OrganizerChangesPanel key={selected.id} taskId={selected.id} onVaultChanged={onOrganizerVaultChanged} />)}
       {selected.error && <div className="text-xs text-rose-200">{selected.error}</div>}
       <div className="grid lg:grid-cols-2 gap-4">
         <div className="min-w-0 space-y-3">

@@ -1,18 +1,22 @@
 export type CenterTab =
+  | 'home'
   | 'knowledge-map'
   | 'ask-chat'
   | 'vault-search'
+  | 'maintenance'
   | 'sources-web'
   | 'timeline'
   | 'projects'
   | 'goals'
   | 'agents'
+  | 'tasks'
+  | 'approvals'
   | 'context-engine'
   | 'insights'
   | 'settings'
   | 'analytics';
 
-export type SettingsSection = 'providers' | 'mcp' | 'security' | 'storage' | 'plugins' | 'preferences';
+export type SettingsSection = 'providers' | 'connections' | 'mcp' | 'agent-defaults' | 'security' | 'storage' | 'plugins' | 'preferences';
 
 export type MapViewMode = 'graph' | 'list' | 'map';
 

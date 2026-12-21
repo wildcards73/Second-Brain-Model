@@ -2,7 +2,7 @@
 
 ## Use the workflow
 
-1. Open **Agents → Task Center**, choose **Research task**, and select the registered Research Agent with **Research profile — configured + observed** tool scope and required MCP save/readback enabled.
+1. Open **Tasks & Agents → Task Center**, choose **Research task**, and select the registered Research Agent with **Research profile — configured + observed** tool scope and required MCP save/readback enabled.
 2. In **After verified research**, select **Queue review · Knowledge Organizer** (or another explicitly registered knowledge profile configured with the dedicated `/mcp/organizer` read-only endpoint). The default is **No follow-up review**. Queue and explicitly start the research task as usual.
 3. When the app receives a completed research status and verifies a saved/read-back note in the current accessible vault, it queues one local Organizer task. The research task shows the linked follow-up; use **Open Organizer review**. If the app is closed or locked, this happens when terminal status is reconciled on the next unlocked task refresh, not while locked.
 4. Click **Start** to authorize that new session. It asks the Organizer to read the specific verified research note, optionally up to two related notes, and return structured recommendations. Start is blocked if the original note or receipt no longer matches or if privacy rules prevent access. The usual scope, credentials, budget and tool-event checks still apply.

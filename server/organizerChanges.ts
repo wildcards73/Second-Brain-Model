@@ -10,6 +10,7 @@ import {vaultHash} from './researchStorage.ts';
 import {verifyReview,reviewNoteLimit,reviewNoteReadCount} from './organizerReview.ts';
 import type {installSecondBrainMcp} from './secondBrainMcp.ts';
 import type {HermesTask} from '../src/types/hermes.ts';
+import type {HomeReviewSummary} from '../src/types/home.ts';
 import type {OrganizerChange,OrganizerProposal,OrganizerNoteState,OrganizerFilePreview,OrganizerPreview,OrganizerBatch,OrganizerChangesResponse} from '../src/types/organizerChanges.ts';
 
 const safeId = z.string().min(1).max(200).regex(/^[A-Za-z0-9_-]+$/);
@@ -293,6 +294,25 @@ export function installOrganizerApprovals(app:Express,db:LocalBrainDatabase,vaul
     try{if(security.isLocked())throw new Error('Unlock Second Brain first.');fn(req,res);}
     catch(e){res.status(409).json({error:e instanceof Error?e.message:'Organization action failed.'});}
   };
+  // Home only advertises reviews with actionable proposals that still pass
+  // the current vault, receipt, privacy and note-hash checks. No preview/apply.
+  const dashboardReviews = (): HomeReviewSummary => {
+    if (security.isLocked() || vault.getActiveVaultConfig().isSampleVault)
+      return { items: [], moreCandidates: false, available: false };
+    const rows = db.db.prepare(`SELECT t.id, t.updated_at FROM hermes_tasks t
+      WHERE t.status='completed'
+      AND EXISTS (SELECT 1 FROM hermes_organizer_receipts r WHERE r.task_id=t.id)
+      AND NOT EXISTS (SELECT 1 FROM organizer_change_batches b WHERE b.task_id=t.id)
+      ORDER BY t.updated_at DESC, t.id DESC LIMIT 31`).all() as {id:string;updated_at:string}[];
+    const items = rows.slice(0,30).flatMap(row=>{
+      try {
+        const proposalCount = proposed(row.id).filter(change=>!change.blocked).length;
+        return proposalCount ? [{taskId:row.id, proposalCount, updatedAt:row.updated_at}] : [];
+      } catch { return []; }
+    });
+    const recoveryCount=(db.db.prepare("SELECT COUNT(*) AS n FROM organizer_change_batches WHERE vault_hash=? AND status IN ('applying','undoing','recovery_required')").get(vaultHash(vault)) as {n:number}).n;
+    return { items, moreCandidates:rows.length>30, available:true, recoveryCount };
+  };
   const base='/api/hermes/organizer-changes/:id';
   app.get(base,endpoint((req,res)=>{
     const id=req.params.id,j=journal(id);
@@ -311,4 +331,11 @@ export function installOrganizerApprovals(app:Express,db:LocalBrainDatabase,vaul
     if(req.body?.confirmed!==true)throw new Error('Explicit undo confirmation is required.');
     undo(req.params.id);res.json(publicBatch(journal(req.params.id)!));
   }));
+  const decisionHistory = (): import('../src/types/approvals').ApprovalSummary['organizer']['history'] => {
+    if (security.isLocked() || vault.getActiveVaultConfig().isSampleVault) return [];
+    return db.db.prepare(`SELECT task_id AS taskId, status, updated_at AS updatedAt FROM organizer_change_batches
+      WHERE vault_hash=? ORDER BY CASE WHEN status IN ('applying','undoing','recovery_required') THEN 0 ELSE 1 END, updated_at DESC LIMIT 100`)
+      .all(vaultHash(vault)) as unknown as import('../src/types/approvals').ApprovalSummary['organizer']['history'];
+  };
+  return { dashboardReviews, decisionHistory };
 }

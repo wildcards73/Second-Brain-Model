@@ -5,7 +5,7 @@ import {
   Plus,
   Loader2,
   CheckCircle2,
-  RotateCcw,
+  Database,
   Send,
   ExternalLink,
   Copy,
@@ -26,7 +26,6 @@ import {
   GeminiQueryResult,
   LifeDomain,
   UserProfile,
-  WorkspaceMode,
 } from '../types/brain';
 import { FileIngestModal, IngestCommitItem } from './FileIngestModal';
 import { FolderCommitPayload, FolderConnectModal } from './FolderConnectModal';
@@ -84,7 +83,6 @@ interface ActionModalsProps {
   activeBackendTarget?: SelectedBackendTarget;
   profile: UserProfile;
   agents: BrainAgent[];
-  workspaceMode?: WorkspaceMode;
   onCreateNode: (payload: {
     title: string;
     domainId: string;
@@ -107,7 +105,7 @@ interface ActionModalsProps {
     linkUpdates: AutoTagLinkApplyItem[]
   ) => Promise<void>;
   onUpdateProfile: (profile: UserProfile) => void;
-  onResetWorkspace: () => void;
+  onOpenStorageSettings: () => void;
   onAddDomain: (
     name: string,
     color: string,
@@ -132,7 +130,6 @@ export const ActionModals: React.FC<ActionModalsProps> = ({
   activeBackendTarget,
   profile,
   agents,
-  workspaceMode,
   onCreateNode,
   onBatchCreateNodes,
   onCommitFolderNodes,
@@ -140,7 +137,7 @@ export const ActionModals: React.FC<ActionModalsProps> = ({
   onApplyBrainScan,
   onApplyAutoTag,
   onUpdateProfile,
-  onResetWorkspace,
+  onOpenStorageSettings,
   onAddDomain,
   onToggleDomainScanLock,
   onToggleDomainLocalOnlyPrivacy,
@@ -501,17 +498,13 @@ export const ActionModals: React.FC<ActionModalsProps> = ({
               <button
                 type="button"
                 onClick={() => {
-                  onResetWorkspace();
+                  onOpenStorageSettings();
                   onClose();
                 }}
-                className="inline-flex items-center gap-1.5 text-xs text-slate-400 hover:text-rose-300 cursor-pointer"
+                className="inline-flex items-center gap-1.5 text-xs text-slate-400 hover:text-cyan-300 cursor-pointer"
               >
-                <RotateCcw className="w-3.5 h-3.5" />
-                <span>
-                  {workspaceMode === 'simulation'
-                    ? 'Reset Simulation'
-                    : 'Blank Start (Clear My Brain)'}
-                </span>
+                <Database className="w-3.5 h-3.5" />
+                <span>Vault &amp; Storage settings</span>
               </button>
               <div className="flex gap-2">
                 <button
