@@ -27,7 +27,7 @@ function NoteDiff({file:f}:{file:OrganizerFilePreview}){
   </div>;
 }
 
-export function OrganizerChangesPanel({taskId,onVaultChanged}:{taskId:string;onVaultChanged?:(batch:OrganizerBatch)=>void}){
+export function OrganizerChangesPanel({taskId,onVaultChanged,onDecisionChanged}:{taskId:string;onVaultChanged?:(batch:OrganizerBatch)=>void;onDecisionChanged?:()=>void}){
   const [data,setData]=useState<OrganizerChangesResponse|null>(null);
   const [selected,setSelected]=useState<number[]>([]);
   const [preview,setPreview]=useState<OrganizerPreview|null>(null);
@@ -47,12 +47,12 @@ export function OrganizerChangesPanel({taskId,onVaultChanged}:{taskId:string;onV
     setBusy(true);setError('');try{
       const batch=await request<OrganizerBatch>('/apply',{selected:preview.selected,token:preview.token,confirmed:true});
       setData(prev=>({...prev!,batch}));setPreview(null);if(batch.status==='applied')onVaultChanged?.(batch);
-    }catch(e){setError(e instanceof Error?e.message:'Application failed.');try{setData(await request<OrganizerChangesResponse>());}catch{};setPreview(null);}finally{setBusy(false);}
+    }catch(e){setError(e instanceof Error?e.message:'Application failed.');try{setData(await request<OrganizerChangesResponse>());}catch{};setPreview(null);}finally{setBusy(false);onDecisionChanged?.();}
   };
   const undo=async()=>{
     if(!window.confirm('Restore the exact pre-approval files? Undo will be refused if any affected file has changed.'))return;
     setBusy(true);setError('');try{const batch=await request<OrganizerBatch>('/undo',{confirmed:true});setData(prev=>({...prev!,batch}));onVaultChanged?.(batch);}
-    catch(e){setError(e instanceof Error?e.message:'Undo failed.');try{setData(await request<OrganizerChangesResponse>());}catch{}}finally{setBusy(false);}
+    catch(e){setError(e instanceof Error?e.message:'Undo failed.');try{setData(await request<OrganizerChangesResponse>());}catch{}}finally{setBusy(false);onDecisionChanged?.();}
   };
   const batch=data?.batch,proposals=data?.proposals??[];
   const recovery=!!batch&&['applying','undoing','recovery_required'].includes(batch.status);

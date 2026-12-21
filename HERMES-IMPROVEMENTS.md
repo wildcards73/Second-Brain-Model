@@ -11,7 +11,7 @@
    .\launch-windows.bat
    ```
    If dependencies are missing, run `npm install` first. The launcher uses tsx to load the TypeScript backend on supported Node versions.
-5. Open Second Brain at http://127.0.0.1:3000 and refresh the page. Go to Agents → Task Center.
+5. Open Second Brain at http://127.0.0.1:3000 and refresh the page. Go to Tasks & Agents → Task Center.
 
 Existing settings, notes, tokens and run history are retained. The database creates the receipt table automatically. No MCP token rotation is required. Restart/reconnect Hermes if it has cached the six old tool schemas; `create_note`, `update_note`, and `get_note` now accept `researchTaskId`.
 
@@ -34,7 +34,7 @@ platform_toolsets:
 
 Back up the existing config first; do not duplicate the platform_toolsets key. Restart the Hermes gateway using your existing method. Refresh inventory in Second Brain. For a research task with web_search, web_extract and the six MCP tools, the expected count is 8 (actual tools depend on the Hermes version). If Hermes returns additional tools or does not report the needed tools, strict admission blocks the run before submission. Restore your original api_server toolset settings when you want all integrations available again. This configuration affects the entire active Hermes API profile, including API Direct Chat; it does not remove MCP servers or edit their credentials.
 
-This is a **preflight inventory check**, not a sandbox, not a network domain allowlist, and not an enforcement mechanism for toolset changes after admission. Profile routing is now available through the Agents → Connections profile registry; see the profile management guide. If you choose General/unrestricted, all gateway tools may be exposed. Tool scope reduction can reduce prompt size but does not guarantee token usage, because saved context and model behavior also contribute.
+This is a **preflight inventory check**, not a sandbox, not a network domain allowlist, and not an enforcement mechanism for toolset changes after admission. Profile routing is now available through the Settings → Connections profile registry; see the profile management guide. If you choose General/unrestricted, all gateway tools may be exposed. Tool scope reduction can reduce prompt size but does not guarantee token usage, because saved context and model behavior also contribute.
 
 Hermes documentation:
 - https://hermesagent.com/docs/user-guide/features/api-server
@@ -57,7 +57,7 @@ The checkbox can be disabled if you intentionally want output-only research. Oth
 ## Verification checklist
 
 ### A. Confirm the connection
-Use Settings → MCP → Second Brain MCP panel. Confirm enabled, read-only off, token configured, and the six tools available. If necessary, restart/reconnect Hermes to reload tool schemas.
+Use Settings → Connections → Second Brain MCP panel. Confirm enabled, read-only off, token configured, and the six tools available. If necessary, restart/reconnect Hermes to reload tool schemas.
 
 ### B. Confirm strict scope
 Choose Research task; tool scope defaults to Research. With the original broad inventory, queue a task and press Start. Expect a scope blocked message if unrelated tools are enabled, with no run submitted. After configuring the narrower API toolset and restarting Hermes, refresh inventory and start the same queued task. It must have no unrelated tools.

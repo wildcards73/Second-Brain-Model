@@ -156,12 +156,13 @@ export function installKnowledgeMaintenance(
     }
   };
   const base = '/api/maintenance';
-  app.get(base, route((_req,res) => {
+  const overview = (): MaintenanceOverview => {
     const sample = vault.getActiveVaultConfig().isSampleVault;
     const ctx = context();
     const notes = sample ? [] : db.listVaultDocs().filter(doc => eligible(doc,ctx)).map(noteView);
-    res.json({ vaultId: active(), defaultDays: defaultDays(), sample, notes } satisfies MaintenanceOverview);
-  }));
+    return { vaultId: active(), defaultDays: defaultDays(), sample, notes };
+  };
+  app.get(base, route((_req,res) => { res.json(overview()); }));
   app.post(base+'/preferences', route((req,res) => {
     const input = z.object({vaultId:z.string(),days:interval}).parse(req.body);
     if (input.vaultId !== active() || vault.getActiveVaultConfig().isSampleVault) fail('Switch to the selected local vault.');
@@ -239,4 +240,11 @@ export function installKnowledgeMaintenance(
     } catch(error) { db.db.exec('ROLLBACK'); throw error; }
     res.json(detail(id));
   }));
+  const decisionHistory = (snapshot: MaintenanceOverview): import('../src/types/approvals').ApprovalSummary['maintenanceHistory'] => {
+    if (snapshot.sample) return [];
+    const notes = new Map(snapshot.notes.map(note => [note.id, note.title]));
+    const rows = db.db.prepare('SELECT note_id AS id, at, outcome FROM maintenance_history WHERE vault_id=? ORDER BY id DESC LIMIT 100').all(active()) as unknown as {id:string;at:string;outcome:'reviewed'|'appended'}[];
+    return rows.filter(row => notes.has(row.id)).map(row => ({...row,title:notes.get(row.id)!}));
+  };
+  return { overview, decisionHistory };
 }

@@ -151,6 +151,14 @@ test('Local Organizer approval requires actual full-read hash receipts, previews
     const route=await newReview(changes);
     const proposals=await api(route);assert.equal(proposals.status,200);assert.equal(proposals.data.proposals.length,7);assert(proposals.data.proposals[5].blocked);assert(proposals.data.proposals[6].blocked);
     assert(!proposals.data.proposals[0].blocked);
+    const pendingHome=await api('home/summary');assert.equal(pendingHome.status,200);
+    const pendingApprovals=await api('approvals/summary');assert.equal(pendingApprovals.status,200);
+    assert.deepEqual(pendingApprovals.data.organizer.items,pendingHome.data.reviews.items);
+    assert(pendingApprovals.data.organizer.history.some((h:any)=>h.status==='rejected'));
+    assert.equal((await api('approvals/summary',undefined,{Authorization:'Bearer '+orgToken})).status,403);
+    assert.deepEqual(pendingHome.data.reviews.items.map((review:{taskId:string;proposalCount:number})=>[review.taskId,review.proposalCount]),[[route.split('/').at(-1),5]]);
+    assert.equal((await api('home/summary',undefined,{Authorization:'Bearer '+orgToken})).data.reviews.available,false);
+
     assert.equal(fs.readFileSync(aPath,'utf8'),custom);
     assert.equal((await api(route+'/preview',{selected:[5]})).status,409);
     assert.equal((await api(route+'/preview',{selected:[6]})).status,409);
@@ -179,10 +187,16 @@ test('Local Organizer approval requires actual full-read hash receipts, previews
     assert.equal(db.getVaultDocById(a.docId)?.domain_id,'ai-tech');assert.equal(db.getVaultDocById(a.docId)?.relative_path,'Ideas/MCP/'+path.basename(aPath));
     assert(JSON.parse(db.getVaultDocById(a.docId)!.links_json).includes('vault-'+b.docId));
     assert(JSON.parse(db.getVaultDocById(b.docId)!.links_json).includes('vault-'+a.docId));
-    assert.equal((await api(route)).data.batch.status,'applied');assert.equal((await api(route+'/apply',{selected,token:preview2.data.token,confirmed:true})).status,409);
+    assert.equal((await api(route)).data.batch.status,'applied');
+    const approved=await api('approvals/summary');
+    assert(approved.data.organizer.history.some((h:any)=>h.taskId===route.split('/').at(-1)&&h.status==='applied'));
+    assert(!approved.data.organizer.items.some((h:any)=>h.taskId===route.split('/').at(-1)));
+    assert(!JSON.stringify(approved.data).includes('Body A'));
+    assert.equal((await api(route+'/apply',{selected,token:preview2.data.token,confirmed:true})).status,409);
     // Never allow undo to overwrite an external edit.
     fs.appendFileSync(bPath,'\nExternal change');assert.equal((await api(route+'/undo',{confirmed:true})).status,409);assert(fs.existsSync(dest));fs.writeFileSync(bPath,changedB);
     assert.equal((await api(route+'/undo',{confirmed:true})).data.status,'undone');
+    assert((await api('approvals/summary')).data.organizer.history.some((h:any)=>h.taskId===route.split('/').at(-1)&&h.status==='undone'));
     assert.equal(fs.readFileSync(aPath,'utf8'),custom);assert.equal(fs.readFileSync(bPath,'utf8'),rawB);assert(!fs.existsSync(dest));assert(!fs.existsSync(path.dirname(dest)));
     assert.equal(db.getVaultDocById(a.docId)?.relative_path,a.relativePath);assert.equal(db.getVaultDocById(a.docId)?.domain_id,'ideas');
     // Legacy over-budget reviews stay advisory even if their ranked JSON is valid.
@@ -225,6 +239,8 @@ test('Local Organizer approval requires actual full-read hash receipts, previews
     vault.refreshIndex=()=>{if(once){once=false;throw new Error('Simulated index failure');}return originalRefresh();};
     try{assert.equal((await api(rollbackRoute+'/apply',{selected:[0],token:rollbackPreview.data.token,confirmed:true})).status,409);}finally{vault.refreshIndex=originalRefresh;}
     assert.equal((await api(rollbackRoute)).data.batch.status,'rolled_back');assert.equal(fs.readFileSync(aPath,'utf8'),custom);
+    const decidedHome=await api('home/summary');
+    assert(!decidedHome.data.reviews.items.some((review:{taskId:string})=>review.taskId===route.split('/').at(-1)));
     // Existing at-rest encryption protects approval snapshots after password setup.
     security.setupMasterPassword({password:'local example password'});
     const stored=db.db.prepare('SELECT payload FROM organizer_change_batches WHERE task_id=?').get(route.split('/').at(-1)!) as {payload:string};

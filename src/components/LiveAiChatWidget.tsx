@@ -797,7 +797,7 @@ export const ProgramToolsView: React.FC<ProgramToolsViewProps> = ({
       : null;
 
   return (
-    <section className="h-full min-h-[520px] flex flex-col overflow-hidden bg-[#040c1a]/60" aria-label="Program tools">
+    <section className="h-full min-h-0 flex flex-col overflow-hidden bg-[#040c1a]/60" aria-label="Program tools">
       <div className="px-3.5 py-2.5 border-b border-cyan-500/25 bg-[#051022] flex flex-wrap items-center justify-between gap-2">
           {/* Mode Switcher */}
           <div className="flex items-center p-0.5 rounded-lg border border-cyan-500/30 bg-[#030916] shrink-0">

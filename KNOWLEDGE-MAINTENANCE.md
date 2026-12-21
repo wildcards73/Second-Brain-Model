@@ -3,7 +3,7 @@
 ## Start here
 
 1. Update the app, launch Second Brain, and open your **local** vault.
-2. In **Vault & Search**, select **Knowledge Maintenance**. The feature is intentionally inside the existing vault tab; no additional top-level navigation.
+2. Open **Knowledge → Maintenance** in the workspace sidebar.
 3. Choose a default review interval (30 days on a new vault). Override a note's schedule as needed. Existing notes start as **Not reviewed**; neither file creation nor file modification is treated as evidence of verification.
 4. Select a note and use **Queue review** to save it in the local queue. Select **Queued** to view queued notes. Nothing runs automatically.
 5. Read the current note. Optionally check a citation (online only). Enter your reviewed findings or leave the field blank for a manual review with no Markdown edits.

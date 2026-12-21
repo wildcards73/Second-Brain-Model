@@ -11,6 +11,7 @@ import os from 'node:os';
 import type { LocalBrainDatabase } from './db.ts';
 import { HermesProfilesStore } from './hermesProfiles.ts';
 import { redactSensitiveText, type SecurityManager } from './security.ts';
+import type { HomeSummary, HomeTask } from '../src/types/home.ts';
 import type {
   HermesApproval, HermesHostStats, HermesRunCapabilities, HermesTask,
   HermesTaskList, HermesTaskState, HermesToolInventory, HermesToolScope,
@@ -359,6 +360,38 @@ export class HermesControl {
       history: [{ at, message: 'Added to local queue. Waiting for explicit start.' }] };
     this.save(task);
     return this.asPublic(task);
+  }
+
+  /** Read only the persisted task snapshot. Never poll or submit to Hermes here. */
+  homeSnapshot(): NonNullable<HomeSummary['tasks']> {
+    this.assertUnlocked();
+    const rows = this.db.db.prepare('SELECT * FROM hermes_tasks ORDER BY created_at DESC, id DESC').all() as unknown as TaskRow[];
+    const cards = rows.map(row => {
+      const task = this.unpack(row);
+      const title = redactSensitiveText(task.prompt || '').split(/\r?\n/).find(line=>line.trim())?.trim().slice(0, 120) || 'Untitled task';
+      return { id: row.id, title, status: row.status, profileLabel: task.profileLabel || 'Default Hermes', updatedAt: task.updatedAt } satisfies HomeTask;
+    });
+    const queued = cards.filter(task => task.status === 'queued').reverse();
+    const active = cards.filter(task => task.status !== 'queued' && !TERMINAL.has(task.status));
+    const attention = active.filter(task => ['waiting_for_approval','waiting_for_clarification','unknown'].includes(task.status));
+    return {
+      activeCount: active.length, queuedCount: queued.length, attentionCount: attention.length,
+      active: active.slice(0,5), queued: queued.slice(0,5),
+      recent: cards.filter(task=>TERMINAL.has(task.status)).sort((a,b)=>b.updatedAt.localeCompare(a.updatedAt)).slice(0,4),
+    };
+  }
+
+  approvalSnapshot(): import('../src/types/approvals').ApprovalSummary['hermes'] {
+    this.assertUnlocked();
+    const rows = this.db.db.prepare("SELECT * FROM hermes_tasks WHERE status IN ('waiting_for_approval','waiting_for_clarification','unknown') ORDER BY updated_at DESC").all() as unknown as TaskRow[];
+    return rows.map(row => {
+      const task = this.unpack(row);
+      return {
+        id: row.id, status: row.status, profileLabel: task.profileLabel || 'Default Hermes', updatedAt: task.updatedAt,
+        title: redactSensitiveText(task.prompt || '').split(/\r?\n/).find(line=>line.trim())?.trim().slice(0,120) || 'Untitled task',
+        approvals: row.status === 'waiting_for_approval' ? (task.approvals || []).filter(a => typeof a.description === 'string' && a.description.trim() && redactSensitiveText(a.description) === a.description).map(({requestId,generation,description})=>({requestId,generation,description})) : [],
+      };
+    });
   }
 
   async list(detailId?: string): Promise<HermesTaskList> {

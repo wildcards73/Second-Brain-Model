@@ -2,6 +2,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
+import { WorkspaceNavigation, workspaceLocation, workspaceNavigation } from '../src/components/WorkspaceNavigation';
+import { WorkspaceViewport } from '../src/components/WorkspaceViewport';
+import { AgentConnectionSettings } from '../src/components/AgentConnectionSettings';
+import { KnowledgeMaintenance } from '../src/components/KnowledgeMaintenance';
 import { SettingsWorkspace, PreferencesPanel } from '../src/components/SettingsWorkspace';
 import { AgentsWorkspace } from '../src/components/HermesAgentCenter';
 import { VaultSearchView } from '../src/components/VaultSearchView';
@@ -10,15 +14,15 @@ import { SecuritySettings } from '../src/components/SecurityModal';
 import { AiRouterView } from '../src/components/AiRouterView';
 import { SecondBrainMcpPanel } from '../src/components/SecondBrainMcpPanel';
 import { createBlankBrainState, DEFAULT_AI_PROVIDERS } from '../src/data/initialBrainData';
-import type { SettingsSection } from '../src/types/brain';
+import type { CenterTab, SettingsSection } from '../src/types/brain';
 
 const noop = () => {};
 const render = renderToStaticMarkup;
 const h = React.createElement;
 
-test('Application Settings exposes six sections with exactly one active section', () => {
+test('Application Settings has seven sections and maps the MCP credential link to Connections', () => {
   const sections: Record<SettingsSection, string> = {
-    providers: 'AI Providers', mcp: 'MCP', security: 'Security &amp; Privacy',
+    providers: 'AI Providers', connections: 'Connections', mcp: 'Connections', 'agent-defaults': 'Agent Defaults', security: 'Security &amp; Privacy',
     storage: 'Vault &amp; Storage', plugins: 'Plugins &amp; Updates', preferences: 'Preferences',
   };
   for (const [section, label] of Object.entries(sections)) {
@@ -33,11 +37,14 @@ test('Application Settings exposes six sections with exactly one active section'
 });
 
 test('Vault search and vault settings render their separate controls', () => {
-  const search = render(h(VaultSearchView, { onOpenStorageSettings: noop }));
+  const search = render(h(VaultSearchView, { onOpenStorageSettings: noop, onCreateNote: noop, onImportFiles: noop }));
   assert.match(search, /Search filenames, headings, body, tags/);
   assert.match(search, /Vault &amp; Storage settings/);
   assert.match(search, /Refresh Index/);
-  assert.match(search, /Knowledge Maintenance/);
+  assert.match(search, /New note/);
+  assert.match(search, /Import files/);
+  assert.doesNotMatch(search, /Knowledge Maintenance/);
+  assert.match(render(h(KnowledgeMaintenance,{onBack:noop})), /Knowledge maintenance/);
   assert.doesNotMatch(search, /Open Existing Folder|Create Starter Vault|Automatic Filing Rules|Rebuild FTS5/);
   const settings = render(h(VaultSearchView, { mode: 'settings' }));
   assert.match(settings, /Open Existing Folder/);
@@ -105,10 +112,85 @@ test('Preferences expose existing controls and Agent Library stays independent',
   assert.match(preferences, /Header motto/);
   assert.match(preferences, /Example motto/);
   assert.match(preferences, /Edit profile/);
-  const agents = render(h(AgentsWorkspace, { onOpenSettings: noop, children: h('div', null, 'Native agents') }));
-  assert.match(agents, /Agent Library/);
-  assert.match(agents, /Task Center/);
-  assert.match(agents, /Connections/);
+  const agents = render(h(AgentsWorkspace, { section: 'library', onOpenTasks: noop, onOpenSettings: noop, children: h('div', null, 'Native agents') }));
+  assert.match(agents, /Manage connections/);
+  assert.doesNotMatch(agents, /Agents sections|Research execution default|New task/);
   assert.match(agents, /Native agents/);
   assert.doesNotMatch(agents, /Second Brain MCP|API Keys|Portable Vault Backup/);
+});
+
+test('navigation exposes every existing destination exactly once with current-page semantics', () => {
+  const expected: CenterTab[] = ['home','knowledge-map','ask-chat','vault-search','maintenance','sources-web','timeline','projects','goals','agents','tasks','approvals','context-engine','insights','settings','analytics'];
+  const all = workspaceNavigation.flatMap(group => group.items.map(item => item.id));
+  assert.deepEqual([...all].sort(), [...expected].sort());
+  assert.equal(new Set(all).size, expected.length);
+  for (const current of expected) {
+    for (const collapsed of [false,true]) {
+      const html = render(h(WorkspaceNavigation,{active:current,collapsed,onToggle:noop,onNavigate:noop}));
+      assert.equal((html.match(/aria-current="page"/g)||[]).length,1);
+      for (const id of expected) assert.ok(html.includes('title="'+workspaceLocation(id).label.replaceAll('&','&amp;')+'"'));
+      assert.match(html, collapsed ? /Expand navigation/ : /Collapse navigation/);
+    }
+  }
+  assert.deepEqual(workspaceLocation('maintenance'),{group:'Knowledge',label:'Maintenance'});
+  assert.deepEqual(workspaceLocation('tasks'),{group:'Tasks & Agents',label:'Task Center'});
+});
+test('Task Center is directly renderable; settings no longer duplicate agent navigation',()=>{
+  const task = render(h(AgentsWorkspace,{section:'tasks',onOpenTasks:noop,onOpenSettings:noop,children:h('div',null,'Native agent library content')}));
+  assert.match(task,/Task Center/);
+  assert.match(task,/Task queue/);
+  assert.match(task,/New task/);
+  assert.match(task,/Advanced execution settings/);
+  assert.match(task,/General task/);
+  assert.match(task,/Research task/);
+  assert.match(task,/Organize vault/);
+  assert.doesNotMatch(task,/Native agent library content|Agents sections|Research execution default/);
+  const settings = render(h(AgentConnectionSettings,{view:'agent-defaults',onOpenTasks:noop,onOpenSettings:noop}));
+  assert.match(settings,/Research execution default/);
+  assert.match(settings,/Open Task Center/);
+  assert.doesNotMatch(settings,/Task queue|New task/);
+});
+
+test('maintenance and navigation own their overflow within the bounded workspace', () => {
+  const html = render(h(KnowledgeMaintenance,{onBack:noop}));
+  assert.match(html, /class="h-full min-h-0 min-w-0 overflow-y-auto overflow-x-hidden[^"]*maintenance-viewport/);
+  assert.match(html, /Back to Notes &amp; Search/);
+  const navigation = render(h(WorkspaceNavigation,{active:'maintenance',collapsed:false,onToggle:noop,onNavigate:noop}));
+  assert.match(navigation, /lg:max-h-full lg:flex lg:flex-col/);
+  assert.match(navigation, /lg:flex-1 lg:min-h-0 lg:overflow-y-auto/);
+});
+
+
+test('workspace layers have distinct identities and only the selected layer is visible', () => {
+  const destinations = workspaceNavigation.flatMap(group => group.items.map(item => item.id));
+  const pages = destinations.flatMap(active => [
+    { active, programToolsOpen: false },
+    ...(active === 'ask-chat' ? [{active, programToolsOpen: true}] : []),
+  ]);
+  for (const {active, programToolsOpen} of pages) {
+    const props = {
+      active, programToolsOpen, workspaceMode: 'my-brain' as const,
+      page: active === 'maintenance'
+        ? h(KnowledgeMaintenance, {onBack: noop})
+        : h('div', null, 'Current destination ' + active),
+      agents: h('div', null, 'Persistent task draft'),
+      programTools: h('div', null, 'Persistent program tools'),
+    };
+    const tree = WorkspaceViewport(props);
+    const layers = tree.props.children as React.ReactElement<{hidden: boolean; 'data-workspace-layer':string}>[];
+    assert.equal(layers.length, 3);
+    assert.equal(new Set(layers.map(layer => layer.key)).size, 3);
+    assert.deepEqual(layers.map(layer => layer.key), [
+      'page:my-brain:' + active, 'agents:my-brain', 'program-tools:my-brain',
+    ]);
+    const expected = active === 'agents' || active === 'tasks' ? 'agents'
+      : active === 'ask-chat' && programToolsOpen ? 'program-tools' : 'page';
+    assert.deepEqual(layers.filter(layer => !layer.props.hidden).map(layer => layer.props['data-workspace-layer']), [expected]);
+    const html = render(tree);
+    assert.equal((html.match(/hidden=""/g) || []).length, 2);
+    assert.match(html, /Persistent task draft/);
+    assert.match(html, /Persistent program tools/);
+    if (active === 'maintenance') assert.match(html, /Knowledge maintenance/);
+    else assert.doesNotMatch(html, /Knowledge maintenance/);
+  }
 });

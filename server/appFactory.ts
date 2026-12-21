@@ -1,3 +1,4 @@
+import type { HomeSummary } from '../src/types/home.ts';
 import { installKnowledgeMaintenance } from './knowledgeMaintenance.ts';
 import { installSecondBrainMcp } from './secondBrainMcp.ts';
 import { installOrganizerApprovals } from './organizerChanges.ts';
@@ -319,7 +320,7 @@ export function createSecondBrainApp(
     }
     // Agent Center background polling must not keep a locked/idle session
     // alive. Explicit POST actions still count as user activity.
-    const passiveHermesPoll = req.method === 'GET' && (req.path.startsWith('/hermes/') || req.path === '/mcp/status');
+    const passiveHermesPoll = req.method === 'GET' && (req.path.startsWith('/hermes/') || req.path === '/mcp/status' || req.path === '/home/summary' || req.path === '/approvals/summary');
     if (security.isConfigured() && !security.validateSession(req.headers.authorization, !passiveHermesPoll)) {
       res.status(401).json({
         error: 'Second Brain OS is locked. Enter your Master Password to continue.',
@@ -333,7 +334,7 @@ export function createSecondBrainApp(
 
   const organizerReadContext=installSecondBrainMcp(app, db, vault, security);
   hermesControl.setOrganizerReadCheck(id => { const doc = db.getVaultDocById(id); return !!doc && !!organizerReadContext().read(doc); });
-  installOrganizerApprovals(app, db, vault, security, organizerReadContext);
+  const organizerApprovals = installOrganizerApprovals(app, db, vault, security, organizerReadContext);
 
   const enforceLocalOnlyPrivacyLock = async (
     res: express.Response,
@@ -391,7 +392,61 @@ export function createSecondBrainApp(
     return true;
   };
 
-  installKnowledgeMaintenance(app, db, vault, security, organizerReadContext, assertSameOrigin, options.maintenanceSourceReaderForTest);
+  const maintenance = installKnowledgeMaintenance(app, db, vault, security, organizerReadContext, assertSameOrigin, options.maintenanceSourceReaderForTest);
+
+  // Home is a same-origin, authenticated local snapshot. No gateway queries,
+  // source requests, task dispatch, approval or index refresh are performed.
+  app.get('/api/home/summary', (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    if (!assertSameOrigin(req, res)) return;
+    if (security.isLocked()) { res.status(401).json({ error:'Unlock Second Brain first.' }); return; }
+    try {
+      const snapshot = maintenance.overview();
+      const needsReview = snapshot.notes.filter(note=>note.status!=='current'||note.sourceAttention);
+      const queued = snapshot.notes.filter(note=>note.queued);
+      const noteCard = ({id,title,path,updatedAt}: typeof snapshot.notes[number]) => ({id,title,path,updatedAt});
+      const reviewItems = [...queued, ...needsReview.filter(note=>!note.queued)].slice(0,5)
+        .map(note=>({...noteCard(note),queued:note.queued,status:note.status,sourceAttention:note.sourceAttention}));
+      // Organization decisions remain local UI only, consistent with their
+      // original guard. Remote deployments get no proposal details here.
+      const organizerLocal = ['127.0.0.1','::1','::ffff:127.0.0.1'].includes(req.socket.remoteAddress||'')
+        && /^(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?$/i.test(req.headers.host||'')
+        && !req.headers['x-forwarded-for'] && !req.headers['x-forwarded-host']
+        && (security.isConfigured() || !req.headers.authorization);
+      const summary: HomeSummary = {
+        asOf:new Date().toISOString(), sample:snapshot.sample,
+        tasks:snapshot.sample ? null : hermesControl.homeSnapshot(),
+        reviews:organizerLocal&&!snapshot.sample ? organizerApprovals.dashboardReviews() : {items:[],moreCandidates:false,available:false},
+        maintenance:{total:snapshot.notes.length, needsReview:needsReview.length, queued:queued.length, reviewed:snapshot.notes.length-needsReview.length, items:reviewItems},
+        recentNotes:snapshot.notes.slice(0,6).map(noteCard),
+      };
+      res.json(summary);
+    } catch {
+      res.status(500).json({error:'The local Home summary could not be loaded. Retry or open the individual workspace.'});
+    }
+  });
+
+  app.get('/api/approvals/summary', (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    if (!assertSameOrigin(req,res)) return;
+    const local = ['127.0.0.1','::1','::ffff:127.0.0.1'].includes(req.socket.remoteAddress||'')
+      && /^(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?$/i.test(req.headers.host||'')
+      && !req.headers['x-forwarded-for'] && !req.headers['x-forwarded-host']
+      && (security.isConfigured() || !req.headers.authorization);
+    if (!local) { res.status(403).json({error:'Approvals require the local Second Brain UI.'}); return; }
+    if (security.isLocked()) { res.status(401).json({error:'Unlock Second Brain first.'}); return; }
+    try {
+      const snapshot=maintenance.overview();
+      const summary: import('../src/types/approvals').ApprovalSummary = {
+        asOf:new Date().toISOString(), sample:snapshot.sample, vaultId:snapshot.vaultId,
+        hermes:snapshot.sample?[]:hermesControl.approvalSnapshot(),
+        organizer:{...organizerApprovals.dashboardReviews(),history:organizerApprovals.decisionHistory()},
+        maintenance:snapshot.notes.filter(note=>note.queued).map(({id,title,path})=>({id,title,path})),
+        maintenanceHistory:maintenance.decisionHistory(snapshot),
+      };
+      res.json(summary);
+    } catch { res.status(500).json({error:'The local approval summary could not be loaded. Retry or use the original workspace.'}); }
+  });
 
   const retrieveGroundedPassages = (question: string, maxPassages = 6): RetrievedPassage[] => {
     const hits = db.searchFts(question, maxPassages);

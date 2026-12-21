@@ -158,7 +158,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
   };
 
   return (
-    <aside className="flex flex-col gap-3 w-full lg:w-[270px] xl:w-[280px] shrink-0">
+    <aside className="flex flex-col gap-3 w-full lg:w-[270px] xl:w-[280px] shrink-0 lg:min-h-0 lg:overflow-y-auto">
       {/* Top Left YOU Identity & Mission Panel */}
       <section className="hud-panel hud-panel-glow p-3.5 flex flex-col gap-3.5">
         <div className="flex items-center justify-between border-b border-cyan-500/20 pb-2">

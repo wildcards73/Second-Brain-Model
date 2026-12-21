@@ -112,3 +112,26 @@ body,
     transition-duration: 0.01ms !important;
   }
 }
+
+/* Maintenance layout follows its available pane width, not the full window. */
+.maintenance-viewport {
+  container-type: inline-size;
+  overflow-wrap: anywhere;
+}
+
+@container (min-width: 640px) {
+  .maintenance-summary { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+}
+
+@container (min-width: 800px) {
+  .maintenance-columns { grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.4fr); }
+}
+
+/* The dashboard responds to the real pane width, including sidebar collapse. */
+.home-viewport { container-type: inline-size; overflow-wrap: anywhere; }
+@container (min-width: 760px) {
+  .home-actions, .home-metrics { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+}
+@container (min-width: 860px) {
+  .home-columns { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+}
