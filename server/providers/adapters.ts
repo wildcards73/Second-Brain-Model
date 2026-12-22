@@ -1543,6 +1543,9 @@ export interface StructuredJsonTaskInput {
   userPrompt: string;
   geminiResponseSchema?: unknown;
   inlineParts?: StructuredInlinePart[];
+  strictLocalVision?: boolean;
+  visionPlainText?: boolean; // Internal direct-image path only; never a remote provider option.
+  visionJsonSchema?: { name: string; schema: Record<string, unknown> };
   maxTokens?: number;
 }
 
@@ -1580,6 +1583,57 @@ export function parseStructuredJsonResponse<T = Record<string, unknown>>(rawText
         'Ensure the selected model is an instruction/chat model capable of returning JSON (not an embedding-only model).',
         'Try reducing the number of files in the batch or switching to a stronger model in Settings > AI Providers.',
       ],
+    });
+  }
+}
+
+// A local vision model may spend its generation budget on reasoning instead of
+// producing the requested final JSON. Never recover this by fabricating missing
+// fields or parsing internal reasoning as the result.
+type LocalVisionChoice = { finish_reason?: string; message?: { content?: unknown } };
+function localVisionFinalText(choice: LocalVisionChoice | undefined): string {
+  const truncated = choice?.finish_reason === 'length' || choice?.finish_reason === 'max_tokens';
+  if (truncated) {
+    throw new ProviderDiagnosticError({
+      message: 'The local vision model reached its output limit before completing the response.',
+      status: 502, errorCode: 'LLM_VISION_TRUNCATED',
+    });
+  }
+  let candidate = typeof choice?.message?.content === 'string' ? choice.message.content.trim() : '';
+  // Some OpenAI-compatible runtimes include a completed thinking block in
+  // content rather than a separate reasoning_content field.
+  while (/^<think>/i.test(candidate)) {
+    const end = candidate.toLowerCase().indexOf('</think>');
+    if (end < 0) { candidate = ''; break; }
+    candidate = candidate.slice(end + '</think>'.length).trim();
+  }
+  if (/^<\/think>/i.test(candidate)) candidate = candidate.slice('</think>'.length).trim();
+  return candidate;
+}
+
+export function parseLocalVisionTextResponse(choice: LocalVisionChoice | undefined): string {
+  const candidate=localVisionFinalText(choice);
+  if(!candidate || /<\/?think(?:\s|>)/i.test(candidate) ||
+    (choice?.finish_reason && choice.finish_reason!=='stop')){
+    throw new ProviderDiagnosticError({
+      message:'The local vision model did not return a complete final answer.',status:502,errorCode:'LLM_VISION_INVALID_OUTPUT',
+    });
+  }
+  return candidate;
+}
+
+export function parseLocalVisionResponse<T>(choice: LocalVisionChoice | undefined): T {
+  let candidate=localVisionFinalText(choice);
+  const fenced = candidate.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i);
+  if (fenced) candidate = fenced[1].trim();
+  try {
+    const parsed: unknown = JSON.parse(candidate);
+    if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('Expected an object');
+    return parsed as T;
+  } catch {
+    throw new ProviderDiagnosticError({
+      message: 'The local vision model returned no complete final JSON object.',
+      status: 502, errorCode: 'LLM_VISION_INVALID_OUTPUT',
     });
   }
 }
@@ -1676,10 +1730,18 @@ export class ProviderRegistry {
     };
   }
 
+  async executeLocalVisionTextTask(input: Omit<StructuredJsonTaskInput,'providerId'|'strictLocalVision'|'visionJsonSchema'|'visionPlainText'>): Promise<StructuredJsonTaskOutput<string>> {
+    return this.executeStructuredJsonTask<string>({...input,providerId:'custom',strictLocalVision:true,visionPlainText:true});
+  }
+
   async executeStructuredJsonTask<T = Record<string, unknown>>(
     input: StructuredJsonTaskInput
   ): Promise<StructuredJsonTaskOutput<T>> {
     const pid: ProviderId = input.providerId || 'gemini';
+    if(input.visionPlainText&&!input.strictLocalVision)throw makeStatusError('Direct vision text requires the local image-analysis route.',400);
+    if(input.strictLocalVision && (pid!=='custom'||!input.customBaseUrl||!isLoopbackUrl(input.customBaseUrl)||!input.inlineParts?.some(part=>part.inlineData.mimeType.startsWith('image/')))){
+      throw makeStatusError('Image analysis requires a direct loopback vision runtime and an image attachment.',400);
+    }
     if (pid === 'hermes') {
       throw makeStatusError(
         'Hermes is reserved for explicit Direct Chat. Select LM Studio or another model for structured knowledge tasks.',
@@ -1687,7 +1749,7 @@ export class ProviderRegistry {
       );
     }
     const adapter = this.getAdapter(pid);
-    const jsonSystemInstruction = [
+    const jsonSystemInstruction = input.visionPlainText ? input.systemInstruction : [
       input.systemInstruction,
       'OUTPUT FORMAT: Respond ONLY with a valid JSON object matching the requested schema. Do not wrap in commentary.',
     ].join('\n\n');
@@ -2133,15 +2195,22 @@ export class ProviderRegistry {
       ]),
     ] : input.userPrompt;
 
-    const sendCustom = (withResponseFormat: boolean) =>
+    // Qwen 3.5 reasoning can conflict with LM Studio's JSON grammar (issue #1773).
+    // Direct image drafts use ordinary text; detailed Qwen reviews use prompt-only JSON.
+    const promptOnlyVision = !!input.strictLocalVision && (input.visionPlainText || /qwen[\s_-]*3[._-]5(?:[\s/:_.-]|$)/i.test(modelId));
+    const sendCustom = (format: 'schema' | 'object' | 'none') =>
       safeLlmFetch(
         endpointUrl,
         {
           method: 'POST',
           headers,
+          ...(input.strictLocalVision ? {redirect:'error' as const} : {}),
           body: JSON.stringify({
             model: modelId,
-            ...(withResponseFormat ? { response_format: { type: 'json_object' } } : {}),
+            ...(format === 'schema' && input.visionJsonSchema
+              ? { response_format: { type: 'json_schema', json_schema: { ...input.visionJsonSchema, strict: true } } }
+              : format === 'object' ? { response_format: { type: 'json_object' } } : {}),
+            ...(input.strictLocalVision ? {max_tokens:input.maxTokens??4096, ...(promptOnlyVision?{}:{temperature:0.2}), stream:false} : {}),
             messages: [
               { role: 'system', content: jsonSystemInstruction },
               { role: 'user', content: customContent },
@@ -2156,9 +2225,17 @@ export class ProviderRegistry {
         }
       );
 
-    let res = await sendCustom(true);
-    if (res.status === 400 || res.status === 422) {
-      res = await sendCustom(false);
+    // LM Studio supports constrained JSON schema output; older OpenAI-compatible
+    // local runtimes may reject it. Fall back only on explicit HTTP rejection,
+    // always preserving the image, local endpoint and JSON validation.
+    let res = await sendCustom(promptOnlyVision ? 'none' : input.strictLocalVision && input.visionJsonSchema ? 'schema' : 'object');
+    if (!promptOnlyVision && (res.status === 400 || res.status === 422) && input.strictLocalVision && input.visionJsonSchema) {
+      await res.body?.cancel();
+      res = await sendCustom('object');
+    }
+    if (!promptOnlyVision && (res.status === 400 || res.status === 422)) {
+      await res.body?.cancel();
+      res = await sendCustom('none');
     }
     if (!res.ok) {
       const errBody = await res.text();
@@ -2172,21 +2249,30 @@ export class ProviderRegistry {
       });
     }
 
-    const json = (await res.json()) as {
-      choices?: Array<{ message?: { content?: string } }>;
+    type CustomStructuredResponse = {
+      choices?: Array<{ finish_reason?: string; message?: { content?: string } }>;
       usage?: { prompt_tokens?: number; completion_tokens?: number };
     };
+    let json: CustomStructuredResponse;
+    try {
+      json = await res.json() as CustomStructuredResponse;
+    } catch (err) {
+      if (!input.strictLocalVision) throw err;
+      throw new ProviderDiagnosticError({message:'Local runtime returned an unreadable response envelope.',status:502,errorCode:'LLM_VISION_INVALID_OUTPUT'});
+    }
     recordTelemetry(
       modelId,
       {
-        inputTokens: json.usage?.prompt_tokens ?? null,
-        outputTokens: json.usage?.completion_tokens ?? null,
-        sourceType: json.usage ? 'provider_reported' : 'measured_by_app',
+        inputTokens: json?.usage?.prompt_tokens ?? null,
+        outputTokens: json?.usage?.completion_tokens ?? null,
+        sourceType: json?.usage ? 'provider_reported' : 'measured_by_app',
       },
       local ? 'Local Runtime' : 'Custom Endpoint'
     );
 
-    const parsed = parseStructuredJsonResponse<T>(json.choices?.[0]?.message?.content ?? '{}');
+    const parsed = input.strictLocalVision
+      ? input.visionPlainText ? parseLocalVisionTextResponse(json?.choices?.[0]) as T : parseLocalVisionResponse<T>(json?.choices?.[0])
+      : parseStructuredJsonResponse<T>(json.choices?.[0]?.message?.content ?? '{}');
     return {
       data: parsed,
       providerId: 'custom',

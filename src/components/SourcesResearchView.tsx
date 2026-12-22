@@ -26,6 +26,7 @@ import type {
 } from '../types/brain';
 import type { SelectedBackendTarget } from '../utils/aiProviderSync';
 import { apiFetch } from '../utils/securityClient';
+import { ImageAnalysisPanel } from './ImageAnalysisPanel';
 
 interface SourcesResearchViewProps {
   activeBackendTarget?: SelectedBackendTarget;
@@ -69,6 +70,7 @@ export const SourcesResearchView: React.FC<SourcesResearchViewProps> = ({
   onVaultChanged,
   onOpenVaultNote,
 }) => {
+  const [imageMode,setImageMode]=useState(false);
   const [sources, setSources] = useState<SourceRecordItem[]>([]);
   const [selectedSourceId, setSelectedSourceId] = useState<string | null>(null);
 
@@ -525,8 +527,14 @@ export const SourcesResearchView: React.FC<SourcesResearchViewProps> = ({
     ? activeBackendTarget.displayName
     : 'Selected AI';
 
+  const sourceTabs=<div className="flex flex-wrap gap-2 border-b border-cyan-500/20 pb-2">
+    <button type="button" aria-pressed={!imageMode} onClick={()=>setImageMode(false)} className={'rounded-lg px-3 py-2 text-xs font-medium border '+(!imageMode?'border-cyan-400/60 bg-cyan-500/15 text-cyan-100':'border-slate-700 text-slate-300')}>Web &amp; YouTube</button>
+    <button type="button" aria-pressed={imageMode} onClick={()=>setImageMode(true)} className={'rounded-lg px-3 py-2 text-xs font-medium border '+(imageMode?'border-cyan-400/60 bg-cyan-500/15 text-cyan-100':'border-slate-700 text-slate-300')}>Image Analysis</button>
+  </div>;
+  if(imageMode)return <div className="h-full min-h-0 min-w-0 overflow-y-auto overflow-x-hidden p-4 space-y-4 bg-[#040c1a]/60">{sourceTabs}<ImageAnalysisPanel initialPageUrl={selectedSource?.kind==='web'?selectedSource.canonical_url:webUrl} onVaultChanged={onVaultChanged} onOpenVaultNote={onOpenVaultNote}/></div>;
   return (
     <div className="h-full overflow-y-auto p-4 space-y-4 bg-[#040c1a]/60">
+      {sourceTabs}
       {/* Import Forms Row */}
       <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
         {/* Website Research & Crawler */}
