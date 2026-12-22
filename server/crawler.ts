@@ -214,6 +214,10 @@ export async function safePublicFetch(
     });
 
     if (res.status >= 300 && res.status < 400) {
+      if (hop === maxRedirects) {
+        await res.body?.cancel();
+        throw new Error('Too many HTTP redirects.');
+      }
       const location = res.headers.get('location');
       if (!location) {
         throw new Error(`Redirect (${res.status}) missing Location header.`);

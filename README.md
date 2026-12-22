@@ -20,6 +20,7 @@ A local-first personal AI knowledge vault, Markdown organizer, multi-provider AI
    - [Vault & Full-Text Search (`VAULT & SEARCH`)](#vault--full-text-search-vault--search)
    - [Ask My Notes (`ASK & CHAT`) & Live AI Troubleshooter](#ask-my-notes-ask--chat--live-ai-troubleshooter)
    - [Web & YouTube Research (`SOURCES & WEB`)](#web--youtube-research-sources--web)
+   - [Image Analysis (Sources)](IMAGE-ANALYSIS.md)
    - [Security, Encryption, Privacy Locks & MFA Readiness](#security-encryption-privacy-locks--mfa-readiness)
    - [Command Center Tabs (`TIMELINE` to `ANALYTICS`)](#command-center-tabs-timeline-to-analytics)
    - [Application Settings](#application-settings-settings)

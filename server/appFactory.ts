@@ -1,3 +1,4 @@
+import { installImageAnalysis } from './imageAnalysis.ts';
 import type { HomeSummary } from '../src/types/home.ts';
 import { installKnowledgeMaintenance } from './knowledgeMaintenance.ts';
 import { installSecondBrainMcp } from './secondBrainMcp.ts';
@@ -133,6 +134,7 @@ export function createSecondBrainApp(
     archiveApiBaseForTest?: string;
     archiveCodeloadBaseForTest?: string;
     maintenanceSourceReaderForTest?: (url: string) => Promise<string>;
+    imagePublicFetchForTest?: typeof import('./crawler.ts').safePublicFetch;
   } = {}
 ): ServerServices {
   const app = express();
@@ -393,6 +395,8 @@ export function createSecondBrainApp(
   };
 
   const maintenance = installKnowledgeMaintenance(app, db, vault, security, organizerReadContext, assertSameOrigin, options.maintenanceSourceReaderForTest);
+
+  installImageAnalysis(app,db,vault,security,providers,assertSameOrigin,organizerReadContext,options.imagePublicFetchForTest);
 
   // Home is a same-origin, authenticated local snapshot. No gateway queries,
   // source requests, task dispatch, approval or index refresh are performed.
