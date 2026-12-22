@@ -8,6 +8,7 @@ export type CenterTab =
   | 'projects'
   | 'goals'
   | 'agents'
+  | 'agent-center'
   | 'context-engine'
   | 'insights'
   | 'ai-router'
