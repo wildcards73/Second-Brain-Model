@@ -1,3 +1,4 @@
+import { installDocuments } from './documents.ts';
 import { installImageAnalysis } from './imageAnalysis.ts';
 import type { HomeSummary } from '../src/types/home.ts';
 import { installKnowledgeMaintenance } from './knowledgeMaintenance.ts';
@@ -396,6 +397,7 @@ export function createSecondBrainApp(
 
   const maintenance = installKnowledgeMaintenance(app, db, vault, security, organizerReadContext, assertSameOrigin, options.maintenanceSourceReaderForTest);
 
+  installDocuments(app, vault, security, assertSameOrigin);
   installImageAnalysis(app,db,vault,security,providers,assertSameOrigin,organizerReadContext,options.imagePublicFetchForTest);
 
   // Home is a same-origin, authenticated local snapshot. No gateway queries,

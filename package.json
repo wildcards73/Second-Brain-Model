@@ -10,7 +10,7 @@
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit",
-    "test": "tsx --test tests/acceptance.test.ts tests/security-regressions.test.ts tests/hermes.test.ts tests/hermes-control.test.ts tests/second-brain-mcp.test.ts tests/research-controls.test.ts tests/hermes-improvements.test.ts tests/hermes-profiles.test.ts tests/settings-workspace.test.ts tests/organizer-approvals.test.ts tests/knowledge-maintenance.test.ts tests/home-dashboard.test.ts tests/image-analysis.test.ts",
+    "test": "tsx --test tests/acceptance.test.ts tests/security-regressions.test.ts tests/hermes.test.ts tests/hermes-control.test.ts tests/second-brain-mcp.test.ts tests/research-controls.test.ts tests/hermes-improvements.test.ts tests/hermes-profiles.test.ts tests/settings-workspace.test.ts tests/organizer-approvals.test.ts tests/knowledge-maintenance.test.ts tests/home-dashboard.test.ts tests/image-analysis.test.ts tests/documents.test.ts",
     "keys": "node scripts/configure-keys.mjs"
   },
   "dependencies": {
@@ -32,7 +32,9 @@
     "react": "^19.0.1",
     "react-dom": "^19.0.1",
     "vite": "^8.3.0",
-    "zod": "^3.25.76"
+    "zod": "^3.25.76",
+    "unpdf": "3.1.0",
+    "@napi-rs/canvas": "0.1.80"
   },
   "devDependencies": {
     "@types/express": "^4.17.21",

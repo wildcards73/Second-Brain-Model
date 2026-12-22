@@ -23,6 +23,8 @@ if not exist "node_modules\dotenv\package.json" set NEEDS_INSTALL=1
 if not exist "node_modules\vite\package.json" set NEEDS_INSTALL=1
 if not exist "node_modules\@modelcontextprotocol\sdk\package.json" set NEEDS_INSTALL=1
 if not exist "node_modules\zod\package.json" set NEEDS_INSTALL=1
+if not exist "node_modules\@napi-rs\canvas\package.json" set NEEDS_INSTALL=1
+if not exist "node_modules\unpdf\package.json" set NEEDS_INSTALL=1
 if not exist "node_modules\tsx\package.json" set NEEDS_INSTALL=1
 
 if "%NEEDS_INSTALL%"=="1" (
