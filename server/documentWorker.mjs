@@ -8,6 +8,7 @@ function reply(result) {
   else process.send(result, () => { if (process.connected) process.disconnect(); });
 }
 const visuals = [];
+const pageTexts = [];
 let image;
 const maxImage = 5 * 1024 * 1024;
 const limit = 150000;
@@ -118,6 +119,7 @@ async function readPdf() {
     const content = await page.getTextContent();
     const text = content.items.map(item => 'str' in item ? item.str + (item.hasEOL ? '\n' : ' ') : '').join('').trim();
     page.cleanup();
+    pageTexts.push(text);
     if (text) count++;
     pages.push('Page ' + i + '\n' + (text || '[No extractable text on this page]'));
     total += pages.at(-1).length;
@@ -133,7 +135,7 @@ try {
   if (/[\x00-\x08\x0b\x0e-\x1f]/.test(raw)) reject('File contains binary data. Choose a text document.');
   const text = raw.replace(/\r\n?|\f/g,'\n').trim();
   if (!text && !image && !(inventory && visuals.length)) reject('No readable text was found in this document.');
-  reply({ text, visuals, image });
+  reply({ text, visuals, image, pageTexts });
 } catch (err) {
   reply({ error: err.userFacing ? err.message :
     visual ? 'Could not render this visual. Check the local canvas installation or try another page.' : ext === 'txt' ? 'Choose a UTF-8 text file.' : 'Unable to extract text. Check the format and remove password protection.' });

@@ -1,3 +1,7 @@
+import {knowledgeChat} from './knowledgeChat.ts';
+import { askDocument, localDocumentModels } from './documentQuestions.ts';
+import { savedDocuments } from './savedDocuments.ts';
+import type { LocalBrainDatabase } from './db.ts';
 import { validateImage } from './imageAnalysis.ts';
 import type { AnalysisImage } from '../src/types/imageAnalysis.ts';
 import { renderPdfPage } from './pdfRenderer.ts';
@@ -15,7 +19,7 @@ export function extractDocument(bytes: Buffer, ext: string): Promise<string> {
   return processDocument(bytes, ext, false).then(result => result.text);
 }
 
-type Extraction = {text:string; visuals:string[]; image?:Omit<AnalysisImage,'name'>};
+type Extraction = {pageTexts?:string[]; text:string; visuals:string[]; image?:Omit<AnalysisImage,'name'>};
 function processDocument(bytes:Buffer, ext:string, inventory:boolean, visual?:number):Promise<Extraction> {
   if (ext === 'pdf' && visual !== undefined) return renderPdfPage(bytes, visual);
   return new Promise((resolve, reject) => {
@@ -42,10 +46,12 @@ function processDocument(bytes:Buffer, ext:string, inventory:boolean, visual?:nu
 }
 
 export function installDocuments(app: Express, vault: VaultManager, security: SecurityManager,
-  sameOrigin: (req: Request, res: Response) => boolean) {
+  sameOrigin: (req: Request, res: Response) => boolean, db:LocalBrainDatabase, hidden:(path:string)=>boolean) {
+  const chat=knowledgeChat(db,vault,hidden,processDocument);
+  const savedFiles=savedDocuments(db,vault,hidden);
   const previews = new Map<string, { binding: string; expires: number; textHash: string; count:number }>();
   let busy = false;
-  app.post(['/api/documents/preview', '/api/documents/visual', '/api/documents/save'], async (req, res) => {
+  app.post(['/api/documents/catalog','/api/documents/knowledge-preview','/api/documents/knowledge-ask','/api/documents/models', '/api/documents/ask', '/api/documents/list', '/api/documents/open', '/api/documents/page', '/api/documents/preview', '/api/documents/visual', '/api/documents/save'], async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     if (!sameOrigin(req, res)) return;
     if (!['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress || '') ||
@@ -63,6 +69,74 @@ export function installDocuments(app: Express, vault: VaultManager, security: Se
         return vaultHash(vault);
       };
       const id = guard();
+      if(req.path.endsWith('/list')) {
+        res.json({items:savedFiles.list()});
+        return;
+      }
+      if(req.path.endsWith('/models')){
+        const inventory=await localDocumentModels(db);
+        if(guard()!==id)throw new Error('Vault changed.');
+        res.json(inventory);
+        return;
+      }
+      if(req.path.endsWith('/catalog')){res.json({items:chat.catalog()});return;}
+      if(req.path.endsWith('/knowledge-preview')||req.path.endsWith('/knowledge-ask')){
+        if(busy)throw new Error('Document processor busy. Try again shortly.');
+        const controller=new AbortController();
+        const cancel=()=>controller.abort();
+        res.once('close',cancel);
+        busy=true;
+        try{
+          const check=()=>{if(guard()!==id)throw new Error('Vault changed.');};
+          const result=await chat.run(req.body,req.path.endsWith('/knowledge-ask'),check,controller.signal);
+          check();
+          if(!res.destroyed)res.json(result);
+        }finally{busy=false;res.off('close',cancel);}
+        return;
+      }
+      const asking=req.path.endsWith('/ask');
+      if(asking || req.path.endsWith('/open') || req.path.endsWith('/page')) {
+        if(busy) throw new Error('Document processor busy. Try again shortly.');
+        const {target,index}=req.body || {};
+        const {bytes,ext,digest,name,reviewed}=savedFiles.load(target);
+        const page=req.path.endsWith('/page');
+        if(page && (ext==='txt' || !Number.isInteger(index) || index<1 || index>200))
+          throw new Error('Invalid page or picture number.');
+        busy=true;
+        try {
+          const result=await processDocument(bytes,ext,true,page?index:undefined);
+          if(guard()!==id || savedFiles.load(target).digest!==digest) throw new Error('Source changed during review.');
+          if(asking) {
+            const controller=new AbortController();
+            const cancel=()=>controller.abort();
+            res.once('close',cancel);
+            try {
+              if(res.destroyed) return;
+              const check=()=>{
+                if(guard()!==id || savedFiles.load(target).digest!==digest)throw new Error('Source changed during the question.');
+              };
+              const answer=await askDocument(db,ext==='pdf'?result.pageTexts||[]:[result.text],req.body,check,controller.signal,{
+                pdf:ext==='pdf',count:result.visuals.length,
+                async render(index){
+                  const {image}=await processDocument(bytes,ext,true,index);
+                  if(!image)throw new Error('Unable to render the selected visual.');
+                  validateImage(image.mimeType,Buffer.from(image.data,'base64'));
+                  return 'data:'+image.mimeType+';base64,'+image.data;
+                }
+              });
+              res.json(answer);
+            } finally {res.off('close',cancel);}
+          } else if(page) {
+            if(!result.image) throw new Error('Unable to display this visual.');
+            validateImage(result.image.mimeType,Buffer.from(result.image.data,'base64'));
+            res.json(result.image);
+          } else {
+            res.json({name,ext,digest,reviewed,visuals:result.visuals,
+              pages:ext==='pdf'?result.pageTexts:[result.text]});
+          }
+        } finally { busy=false; }
+        return;
+      }
       const { name, data, token, confirmed, privateNote, text } = req.body || {};
       if (typeof name !== 'string' || !/^[^/\\\x00-\x1f]{1,200}\.(pdf|docx|txt)$/i.test(name))
         throw new Error('Choose a PDF, DOCX or TXT file.');
@@ -84,7 +158,9 @@ export function installDocuments(app: Express, vault: VaultManager, security: Se
           const key = randomUUID();
           if (previews.size >= 32) previews.delete(previews.keys().next().value!);
           previews.set(key, { binding, expires: Date.now() + 900000, textHash: hash(extracted), count:visuals.length });
-          res.json({token:key, text:extracted, visuals});
+          const attachment='Sources/Document Attachments/'+digest+'.'+ext+(ext==='txt'?'.bin':'');
+          const duplicate=!hidden(attachment) && fs.existsSync(resolveVaultPath(vault.getActiveVaultConfig().vaultPath,attachment));
+          res.json({token:key, text:extracted, visuals, duplicate});
         } finally { busy = false; }
         return;
       }

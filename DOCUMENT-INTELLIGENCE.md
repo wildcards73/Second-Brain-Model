@@ -20,3 +20,47 @@ Install dependencies once with npm install, including the native @napi-rs/canvas
 4. Approve the document once to save a single searchable note and the original file. The draft includes the visual number, model, analysis time, preset and region. These are editable descriptions, not independently certified evidence. Keep within the original 15-minute preview window and 150,000 characters including additions.
 
 PDF pages render as JPEG with the long side set to 1,800 pixels. Page rendering includes vector charts and scans, but fine print, unusual fonts and complex layers may lose detail. A vision model can misread labels. Word lists up to 200 unique body pictures (PNG, JPEG and WebP, up to 5 MiB each, subject to image validation). Original embedded pictures can include areas hidden by Word cropping. External images are skipped. For native Word charts, SmartArt or unsupported graphics, export a PDF locally and select the page. Document visual review does not make separate image notes.
+
+## Phase 3A — Saved sources and citations
+
+In Documents choose **Browse saved documents** and select a previously imported note. The viewer checks the indexed Markdown and the SHA-256 of the original attachment, then extracts the original locally. No AI provider is needed. Expand **Reviewed note and visual findings** to compare your edited version with the source. The original can include content removed from the reviewed note. Clipboard actions can expose that content to other applications.
+
+Search uses literal, case-insensitive text and shows the first matching passage per PDF page or per Word/text document. Select a search result to navigate to its source. **Copy excerpt** includes a short surrounding passage, filename, PDF page where available and full SHA-256. **Copy citation** copies the reference alone. PDF page numbers count from 1 in file order and can differ from printed labels. Check the rendered page before quoting extracted text. Scanned pages without a text layer can be viewed but cannot be searched by this method. Word and TXT use document-level citations. Word displays the extracted body and individual supported pictures without reproducing the original layout.
+
+Importing the same bytes again under another name triggers a warning if the expected attachment path already exists. Saving another note requires confirmation and the existing attachment is checked again before reuse. This does not detect similar content or stop a deliberate repeat import.
+
+## Phase 3B — Ask This Document
+
+Open a saved document and select **Ask This Document**. Start LM Studio's local server and load a GGUF or MLX language model. The panel reads the native model inventory, preferring the configured model if loaded or selecting the only available model. When multiple models are available you can choose one manually. **Refresh models** updates the list. No model downloads or global provider changes are made.
+
+Enter a question, optionally restrict it to the current PDF page, and select **Ask locally**. Check the endpoint and model before confirming. This sends the question and up to eight original passages of 1,200 characters each to the local endpoint. The original can contain text removed from the reviewed note. No web search, Hermes tools, other notes, previous messages, or cloud fallback are used. Check that LM Studio itself is configured without forwarding. Answers are temporary and independent. Close the panel to clear them.
+
+The app ranks overlapping passages by matching words. Partial coverage indicates that some passages in scope were omitted. Previously saved visual findings are excluded. Try keywords from the source or narrow to one page if the answer is incomplete. Source buttons highlight the original text for each cited passage. The app checks that cited IDs exist in the chosen passages. Always compare the answer with the highlighted material before relying on it. PDF page numbers follow file order.
+
+## Phase 3B.1 — Visual questions
+
+**Auto** suggests an image for visual questions such as “What comes first on the roadmap?” or when the selected scope has no text. It uses keywords and page text, so check the suggestion before sending. **Visual + Text** forces one PDF page or embedded Word picture. Choose a different image in the selector if needed. **Page only** restricts both text and image to that PDF page. **Text only** never sends images.
+
+Image requests require a loaded local model reporting vision support. Confirmation names the image and endpoint. The full selected page or picture may include content omitted from your edited note. Select [V1] to inspect the original visual and [S1] or another text citation to highlight the passage. These references identify supplied sources and cannot guarantee interpretation accuracy.
+
+## Phase 3C — Knowledge Chat
+
+In **Ask & Chat**, select **Knowledge Chat** even if the main provider is Hermes. This temporary workspace uses the local LM Studio inventory independently. Leaving it or selecting **New chat & refresh** clears its history. The last ten exchanges are displayed in memory.
+
+Enter a question and select **Review sources**. Automatic search ranks indexed Markdown using the local full-text index, including reviewed imports. Use **Attach sources** to restrict retrieval to one to three saved items, especially for scans or comparisons. Automatic discovery relies on indexed words and may miss text present only in an image. Hidden or unsearchable items are excluded.
+
+Inspect the proposed excerpts and optional visual. Imported files use the original, which may include material removed from the saved note. Each request can include titles, up to eight excerpts and one PDF page or embedded Word picture. Select **Text only** to exclude images. **Confirm & ask locally** sends the displayed evidence and question to the listed local model. Verify that LM Studio forwarding is disabled. There is no Hermes or cloud fallback.
+
+Expand a text reference to see the exact passage or select a visual reference to inspect the image. With no manual attachments, **Context → Auto** recognizes short follow-ups such as “What should I learn next?” and reuses the last question, answer and cited sources. For next-step questions, a cited visual takes precedence. Choose **Follow up** to continue explicitly or **New topic** for an independent question. Name the topic or attach a source if there is no prior context. The previous image is suggested again unless text-only mode or another page is selected. Review each request independently. A changed source requires a new preview. Citations establish which sources were supplied and still need human verification.
+
+## Phase 3C.2 — Learning preferences
+
+Use **Learning** in Knowledge Chat or Ask This Document. Both panels load the same preference on this browser. Only the mode name is stored for this feature. If browser storage is unavailable the selection is temporary.
+
+- **Adaptive** starts with the immediate topic and distinguishes the next major milestone. It can offer a choice between prerequisites and continuing.
+- **Guided Learning** emphasizes prerequisites, supporting material and a readiness check before moving on.
+- **Main Path** emphasizes milestones while retaining intermediate steps, mandatory requirements and safety instructions.
+
+The preference guides instructional answers for diagrams, manuals, training and similar material. A discussion does not record progress or establish mastery. Check the cited material to verify the model's interpretation, especially when connectors or headings are ambiguous.
+
+After a cited learning answer in Knowledge Chat, **Review prerequisites** and **Continue along the main path** prepare editable follow-ups. Review the selected evidence before confirming. Changing the preference clears the current preview. Ask This Document still handles each question independently, so include the current topic when replying there.

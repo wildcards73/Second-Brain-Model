@@ -1,3 +1,4 @@
+import { SavedDocuments } from './SavedDocuments';
 import { ImageAnalysisPanel } from './ImageAnalysisPanel';
 import { isWholeImageRegion, type AnalysisImage, type ImageAnalysisPreview, type ImageFindings } from '../types/imageAnalysis';
 import React, { useState } from 'react';
@@ -13,7 +14,7 @@ async function request(route: string, body: object) {
   return data;
 }
 
-type Draft = {name:string; data:string; token:string; text:string; visuals:string[]};
+type Draft = {duplicate:boolean; name:string; data:string; token:string; text:string; visuals:string[]};
 type Props = {onVaultChanged?:()=>void; onOpenVaultNote?:(path:string)=>void};
 const button = 'inline-flex items-center gap-2 rounded-lg border border-cyan-500/50 bg-cyan-500/10 px-4 py-2 text-sm font-semibold text-cyan-100 hover:bg-cyan-500/20 disabled:opacity-40';
 
@@ -37,7 +38,7 @@ export function DocumentImportPanel({onVaultChanged,onOpenVaultNote}: Props) {
         reader.readAsDataURL(file);
       });
       const result = await request('preview',{name:file.name, data});
-      setDraft({name:file.name,data,token:result.token,text:result.text,visuals:result.visuals});
+      setDraft({name:file.name,data,token:result.token,text:result.text,visuals:result.visuals,duplicate:result.duplicate});
     } catch (e) { setError((e as Error).message); }
     finally { setStatus(''); }
   }
@@ -71,6 +72,7 @@ export function DocumentImportPanel({onVaultChanged,onOpenVaultNote}: Props) {
   }
   async function save() {
     if (!draft || status) return;
+    if(draft.duplicate && !window.confirm('An identical attachment already exists. Save a separate note using that original?')) return;
     setError(''); setStatus('Saving to Sources…');
     try {
       const result = await request('save',{...draft,confirmed:true,privateNote});
@@ -91,9 +93,11 @@ export function DocumentImportPanel({onVaultChanged,onOpenVaultNote}: Props) {
         </label>
         <p className="text-xs text-slate-400">Up to 10 MiB, 150,000 characters and 200 PDF pages. Scanned PDF pages can be reviewed with local vision.</p>
       </div>
+      <SavedDocuments onOpenVaultNote={onOpenVaultNote}/>
     </>}
     {draft && <>
       <h3 className="break-all font-semibold text-cyan-100">{draft.name}</h3>
+      {draft.duplicate && <p role="status" className="text-amber-200">An identical attachment already exists. Saving creates another note. Discard this preview to browse saved documents.</p>}
       <p>Check reading order and missing text. Word imports include the document body. Preview expires after 15 minutes.</p>
       {draft.visuals.length>0 ? <div className="space-y-2 rounded-lg border border-cyan-500/25 bg-[#040d1b] p-4">
         <h4 className="font-semibold text-white">Visual review</h4>
