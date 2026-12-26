@@ -1,6 +1,6 @@
 import {learningGuidance} from '../server/learningGuidance.ts';
 import {isLearningMode} from '../src/types/learning.ts';
-import {contextSources,isFollowUp} from '../src/types/knowledgeContext.ts';
+import {contextIndex,contextSources,isFollowUp} from '../src/types/knowledgeContext.ts';
 import {suggestedVisual} from '../src/types/documentQuestionPlan.ts';
 import test from 'node:test';
 import {selectPassages, checkedAnswer, documentAnswer} from '../server/documentQuestions.ts';
@@ -10,7 +10,8 @@ import path from 'node:path';
 import os from 'node:os';
 import JSZip from 'jszip';
 import { createSecondBrainApp } from '../server/appFactory.ts';
-import { extractDocument } from '../server/documents.ts';
+import { Worker } from 'node:worker_threads';
+import { extractDocument, pdfWarningReporter } from '../server/documents.ts';
 
 function pdf(text:string) {
   const stream = 'BT /F1 12 Tf 30 80 Td ('+text+') Tj ET';
@@ -30,6 +31,37 @@ function pdf(text:string) {
 test('PDF text has page markers and blank pages alone cannot produce a note',async()=>{
   assert.match(await extractDocument(pdf('Valve calibration'),'pdf'),/Page 1\nValve calibration/);
   await assert.rejects(extractDocument(pdf(''),'pdf'),/No selectable/);
+});
+
+test('PDF extraction resolves built-in fonts locally without PDF.js asset warnings',async()=>{
+  const worker=new Worker(new URL('../server/documentWorker.mjs',import.meta.url),{
+    workerData:{bytes:Uint8Array.from(pdf('Standard font proof')),ext:'pdf',inventory:true},
+    execArgv:[],stderr:true
+  });
+  let diagnostics='';
+  worker.stderr.setEncoding('utf8').on('data',chunk=>{diagnostics+=chunk;});
+  let result:{text:string}|undefined;
+  worker.once('message',value=>{result=value;});
+  const code=await new Promise<number>((resolve,reject)=>{
+    worker.once('error',reject);
+    worker.once('exit',resolve);
+  });
+  assert.equal(code,0);
+  assert.match(result?.text||'',/Standard font proof/);
+  assert.doesNotMatch(diagnostics,/standardFontDataUrl|Unable to load .*font/i);
+});
+
+test('only identical TrueType hint warnings are limited within a minute',()=>{
+  const log:string[]=[];
+  let time=0;
+  const report=pdfWarningReporter(line=>log.push(line),()=>time);
+  const tt='Warning: TT: undefined function: 32';
+  const other='Warning: TT: undefined function: 21';
+  const missing='Warning: UnknownErrorException: Ensure that the `standardFontDataUrl` API parameter is provided.';
+  for(const line of [tt,tt,other,missing,missing])report(line);
+  time=60000;
+  report(tt);
+  assert.deepEqual(log,[tt,other,missing,missing,tt]);
 });
 
 test('DOCX body includes text beyond the previous preview limit and skips deleted runs',async()=>{
@@ -430,4 +462,125 @@ test('learning choices reuse context only for short replies',()=>{
     assert.ok(isFollowUp(q),q);
   }
   assert.ok(!isFollowUp('Explain the basics of Python'));
+});
+
+test('saved knowledge chats survive restart, respect vault and lock, and reject stale edits',async()=>{
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'sb-history-'));
+  const old={...process.env};
+  delete process.env.SECOND_BRAIN_MASTER_PASSWORD;
+  delete process.env.SECOND_BRAIN_VAULT_PATH;
+  async function start(){
+    const {app,db,vault}=createSecondBrainApp({dataDir:path.join(dir,'data'),envFilePath:path.join(dir,'.env')});
+    const server=app.listen(0,'127.0.0.1');
+    await new Promise<void>(resolve=>server.once('listening',resolve));
+    const addr=server.address();assert(addr&&typeof addr!=='string');
+    const base='http://127.0.0.1:'+addr.port;
+    async function post(route:string,body:object,expected=200,token=''){
+      const res=await fetch(base+'/api/'+route,{method:'POST',headers:{Origin:base,'Content-Type':'application/json',
+        ...(token?{Authorization:'Bearer '+token}:{})},body:JSON.stringify(body)});
+      const data=await res.json();
+      assert.equal(res.status,expected,data.error);
+      return data;
+    }
+    async function stop(){
+      await new Promise<void>(resolve=>server.close(()=>resolve()));
+      db.db.close();
+    }
+    const raw=()=>String(db.db.prepare('SELECT payload FROM knowledge_chats').get()?.payload);
+    return {post,vault,stop,raw};
+  }
+  let api=await start();
+  try{
+    api.vault.switchToBlankVault();
+    const {vault}=await api.post('documents/catalog',{});
+    const history=(body:object,status=200,token='')=>api.post('documents/history',{vault,...body},status,token);
+    const source={id:'doc',vaultId:vault,contentHash:'hash',title:'Local manual',path:'Sources/manual.md',document:true,pdf:true,visuals:['Page 1']};
+    const turn={question:'Which step?',answer:'Start here [V1] [S1]',learning:'guided',model:'test',
+      citations:[{id:'V1',page:1,text:'',visual:true},{id:'S1',text:'Cited excerpt',sourceId:source.id,page:1}],
+      plan:{count:2,partial:false,picture:{id:source.id,index:1},sources:[source],passages:['uncited evidence']}};
+    const chat={title:'Private lesson',learning:'guided',turns:[turn]};
+    const save={action:'save',confirmed:true,chat};
+    assert.deepEqual((await history({action:'list'})).items,[]);
+    await history({...save,confirmed:false},400);
+    await history({...save,vault:'other'},400);
+    const created=await history(save);
+    assert.ok(!api.raw().includes('uncited evidence'));
+    assert.equal((await history({action:'list',query:'START HERE'})).items.length,1);
+    const edit={...save,current:created,chat:{...chat,title:'Updated lesson',turns:[turn,{...turn,replyTo:0}]}};
+    const updated=await history(edit);
+    await history(edit,400);
+    await history({action:'delete',...created,confirmed:true},400);
+    await history({action:'open',id:created.id,vault:'other'},400);
+    const password='TestPassword!2026';
+    const auth=await api.post('security/setup',{password,idleTimeoutMinutes:10});
+    assert.ok(!api.raw().includes('Updated lesson')&&!api.raw().includes('Cited excerpt'));
+    await api.post('security/lock',{},200,auth.token);
+    await history({action:'list'},401,auth.token);
+    await api.stop();
+    api=await start();
+    const {token}=await api.post('security/unlock',{password});
+    const reopened=await history({action:'open',id:updated.id},200,token);
+    assert.equal(reopened.chat.learning,'guided');
+    assert.equal(reopened.chat.turns.length,2);
+    assert.equal(reopened.chat.turns[1].replyTo,0);
+    assert.deepEqual(reopened.chat.turns[1].citations,turn.citations);
+    assert.equal(reopened.chat.turns[0].plan.picture.index,1);
+    const latest=await history({...save,current:updated},200,token);
+    assert.ok(!api.raw().includes('Private lesson'));
+    await history({action:'delete',...latest,confirmed:true},200,token);
+    await history({action:'open',id:latest.id},400,token);
+    assert.deepEqual((await history({action:'list'},200,token)).items,[]);
+  }finally{
+    await api.stop();fs.rmSync(dir,{recursive:true,force:true});process.env=old;
+  }
+});
+
+test('top items prefer the start of the central path over adjacent roadmaps',()=>{
+  const q='What are the top 3 item on the AI roadmap?';
+  const pages=['Login Sign Up Join members learning through roadmaps','Course navigation',
+    'AI Agents Related Roadmaps AI Engineer Introduction Learn the Pre-requisites LLM Basics Transformers & LLMs',
+    'Evaluation','Tools','Top related roadmaps AI Engineer Inference Eng. Prompt & Context Eng.','About'];
+  assert.equal(suggestedVisual(q,pages,true,7,'auto'),3);
+  assert.equal(suggestedVisual(q+' Page 6',pages,true,7,'auto'),6);
+  assert.equal(suggestedVisual(q,pages,true,7,'text'),0);
+  const answer=checkedAnswer('The three adjacent tracks are AI Engineer and others [V1].',
+    [{id:'V1',page:6,start:0,text:'',visual:true}],q);
+  assert.deepEqual(answer.citations,[]);
+  assert.match(learningGuidance(q,'adaptive',true),/first items in path order/);
+  assert.doesNotMatch(learningGuidance('What are the top 3 related roadmaps?','adaptive',true),/first items in path order/);
+});
+
+test('starting-point follow-ups preserve the cited subject, including common typing errors',()=>{
+  const q='What would be the easiest wat to start?';
+  for(const text of [q,'What would be the easiest way to start?', 'Where do I begin?', 'How can I get started?']){
+    assert.ok(isFollowUp(text),text);
+  }
+  for(const text of ['How can I get started with electronics?', 'What would be the easiest way to start Python?','What do i need to learn to me a AI Engineer?']){
+    assert.equal(isFollowUp(text),false,text);
+  }
+  const cited=contextSources(q,[{id:'roadmap'},{id:'terms'},{id:'electronics'}],[{sourceId:'terms'},{sourceId:'roadmap'}]);
+  assert.deepEqual(cited.map(x=>x.id),['roadmap','terms']);
+  assert.match(learningGuidance(q,'adaptive',false,'What do i need to learn to me a AI Engineer?'),/beginner-friendly/);
+});
+
+test('repeated starting questions recover the original subject in older saved chats',()=>{
+  const turn=(question:string,...ids:string[])=>({question,plan:{},citations:ids.map(sourceId=>({sourceId}))});
+  const q='What would be the easiest way to start?';
+  const history=[
+    turn('What are the top 3 item on the AI roadmap?','roadmap'),
+    turn('What do i need to learn to me a AI Engineer?','terms','roadmap'),
+    turn('What would be the easiest wat to start?','electronics'),
+    turn(q,'review','python'),turn(q,'review','python')
+  ];
+  assert.equal(contextIndex(history,q,'auto',false),1);
+  assert.equal(contextIndex(history,'Tell me more','auto',false),1);
+  assert.equal(contextIndex(history,q,'continue',false),4);
+  assert.equal(contextIndex(history,q,'new',false),-1);
+  assert.equal(contextIndex(history,q,'auto',true),-1);
+  assert.equal(contextIndex(history,q,'turn-0',false),0);
+  assert.equal(contextIndex([...history,{...turn(q,'roadmap'),replyTo:0}],q,'auto',false),0);
+  assert.equal(contextIndex([...history,{...turn(q,'python'),replyTo:null}],q,'auto',false),5);
+  assert.equal(contextIndex([...history,turn('What is next?','roadmap')],'What is next?','auto',false),5);
+  assert.equal(contextIndex([turn(q,'other')],q,'auto',false),-1);
+  assert.equal(contextIndex(history,'How do I start with Python?','auto',false),-1);
 });

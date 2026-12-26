@@ -19,7 +19,7 @@ export function useLearningPreference(){
     try{localStorage.setItem(key,value);setTemporary(false);}
     catch{setTemporary(true);}
   }
-  return {learning,choose,temporary};
+  return {learning,choose,temporary,restore:change};
 }
 
 export function LearningPreference({preference,disabled,onChange}:{

@@ -777,6 +777,11 @@ export class SecurityManager {
       }
     }
 
+    const chats = this.db.db.prepare('SELECT id, payload FROM knowledge_chats').all() as Array<{id:string;payload:string}>;
+    for (const row of chats) {
+      if (!isEncryptedEnvelope(row.payload)) this.db.db.prepare('UPDATE knowledge_chats SET payload=? WHERE id=?').run(encryptStringWithKey(this.activeDek,row.payload),row.id);
+    }
+
     const organizerBatches = this.db.db.prepare('SELECT task_id, payload FROM organizer_change_batches').all() as Array<{task_id:string;payload:string}>;
     for (const row of organizerBatches) {
       if (!isEncryptedEnvelope(row.payload)) this.db.db.prepare('UPDATE organizer_change_batches SET payload=? WHERE task_id=?').run(encryptStringWithKey(this.activeDek,row.payload),row.task_id);

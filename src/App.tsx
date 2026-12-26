@@ -2830,7 +2830,7 @@ export default function App() {
   const renderCenterSubView = (tab: Exclude<CenterTab, 'home' | 'knowledge-map' | 'settings' | 'maintenance' | 'approvals'>, agentVisible: boolean) => (
                 <CenterSubViews
                   activeTab={tab}
-                  key={workspaceMode}
+                  key={tab==='ask-chat'?JSON.stringify([workspaceMode,vaultStatus?.vaultPath]):workspaceMode}
                   agentVisible={agentVisible}
                   profileSelection={taskProfileSelection}
                   onProfileSelectionHandled={() => setTaskProfileSelection(null)}

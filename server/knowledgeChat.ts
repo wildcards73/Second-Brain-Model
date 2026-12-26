@@ -1,3 +1,4 @@
+import {roadmapStart} from '../src/types/documentQuestionPlan.ts';
 import {learningModes} from '../src/types/learning.ts';
 import {isFollowUp} from '../src/types/knowledgeContext.ts';
 import type {AnalysisImageMime} from '../src/types/imageAnalysis.ts';
@@ -43,7 +44,13 @@ export function knowledgeChat(db:LocalBrainDatabase,vault:VaultManager,hidden:(p
   }
   function find(question:string,items:Item[]){
     const terms=(question.toLowerCase().match(/[\p{L}\p{N}]+/gu)||[])
-      .filter(t=>!/^(what|which|where|when|why|how|is|the|a|an|it|and|on|in|of|to|my|do|i|tell|about|me|does|this|are|thing|first|frist|please|compare|with|from|show|can|you)$/.test(t));
+      .filter(t=>!/^(what|which|where|when|why|how|is|the|a|an|it|and|on|in|of|to|my|do|i|tell|about|me|does|this|are|thing|first|frist|please|compare|with|from|show|can|you|would|should|need|learn|be)$/.test(t));
+    if(roadmapStart(question)){
+      const named=items.filter(i=>/\broad\s*maps?\b/i.test(i.title));
+      const keywords=terms.filter(t=>!/^(top|items?|three|steps?|topics?|roadmaps?|\d+)$/.test(t));
+      const exact=named.filter(i=>keywords.every(t=>i.title.toLowerCase().split(/[^\p{L}\p{N}]+/u).includes(t)));
+      if(exact.length===1)return exact;
+    }
     const ids=new Set(db.searchFts(terms.join(' '),60).map(h=>h.docId));
     const byId=new Map(items.map(i=>[i.id,i]));
     const matches=[...ids].map(id=>byId.get(id)).filter((i):i is Item=>!!i);
