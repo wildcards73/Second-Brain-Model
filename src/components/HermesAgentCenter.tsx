@@ -1,3 +1,5 @@
+import {InteractiveLab} from './InteractiveLab';
+import {tutorExample,researchTutorExample} from '../types/hermesTutor';
 import type { ApprovalFocus } from '../types/approvals';
 import { OrganizerChangesPanel } from './OrganizerChangesPanel';
 import type { OrganizerBatch } from '../types/organizerChanges';
@@ -89,6 +91,8 @@ export function AgentsWorkspace({ section, onOpenTasks, onOpenApprovals, onOpenS
   const [profileId, setProfileId] = useState('default');
   const capability = capabilitiesByProfile[profileId] || null;
   const composeProfile = profiles?.profiles.find(p => p.id === profileId);
+  const webTutor = composeProfile?.purpose === 'learning_web';
+  const tutoring = webTutor || composeProfile?.purpose === 'learning';
   const knowledgeProfile = profiles?.profiles.find(p => p.purpose === 'knowledge' && p.routing !== 'default' && p.keyConfigured);
 
   const [tasks, setTasks] = useState<HermesTask[]>([]);
@@ -207,6 +211,10 @@ export function AgentsWorkspace({ section, onOpenTasks, onOpenApprovals, onOpenS
   const chooseProfile = (id: string, purpose?: HermesProfilePurpose) => {
     const role = purpose || profiles?.profiles.find(p=>p.id===id)?.purpose;
     setProfileId(id); setContinuedFrom(null);
+    if (role === 'learning'||role === 'learning_web') {
+      setResearchMode(false);setToolScope('unrestricted');setHandoffProfileId('');
+      return;
+    }
     if (role === 'research' && id !== 'default') { setResearchMode(true); setToolScope('profile_research'); setResearch(prev=>({...prev,requireStorage:true,saveProgress:true})); }
     else if (role === 'knowledge' && id !== 'default') configureOrganizer();
     else if (organizerMode) { setResearchMode(false); setToolScope('unrestricted'); }
@@ -317,7 +325,7 @@ export function AgentsWorkspace({ section, onOpenTasks, onOpenApprovals, onOpenS
   const enqueue = () => {
     if (profileSelection || !prompt.trim() || (profileId!=='default' && !composeProfile)) return;
     const allowedDomains = organizerMode ? [] : researchDomains.split(/[,\n]+/).map(domain => domain.trim()).filter(Boolean);
-    void mutate('/api/hermes/tasks', { prompt: prompt.trim(), workingFolder: organizerMode ? '' : workingFolder.trim(), continueTaskId: continuedFrom?.id, toolScope, profileId,
+    void mutate('/api/hermes/tasks', { prompt: prompt.trim(), workingFolder: organizerMode || tutoring ? '' : workingFolder.trim(), continueTaskId: continuedFrom?.id, toolScope: webTutor?'tutor_web':tutoring?'tutor':toolScope, profileId,
       ...(toolScope === 'profile_research' && handoffProfileId ? { organizerHandoffProfileId: handoffProfileId } : {}),
       ...(researchMode ? { research: { ...research, allowedDomains, ...(organizerMode ? { requireStorage:false, saveProgress:false, checkExisting:true, stopWhenDone:true } : {}) } } : {}) },
       task => { select(task.id); setPrompt(''); setWorkingFolder(''); setContinuedFrom(null); setHandoffProfileId(''); setFilter('all'); });
@@ -326,8 +334,10 @@ export function AgentsWorkspace({ section, onOpenTasks, onOpenApprovals, onOpenS
     if (!window.confirm(confirmation)) return;
     void mutate(`/api/hermes/tasks/${encodeURIComponent(task.id)}/${action}`, { confirmed: true, ...extra });
   };
-  const start = (task: HermesTask) => taskAction(task, 'start',
-    HERMES_CONSENT_MESSAGE + (task.toolScope === 'profile_organizer' ? ' Read-only review: verify the profile uses /mcp/organizer, the separate Organizer token, and only the five read tools plus discovery helpers (managed connectors disabled). Task-linked MCP reads must be verified. Do not use Knowledge Organizer Desktop chats during this review: reads using the same credential can be attributed to the active task. Recommendations only; no changes to the vault.' : '') + ' Target profile: ' + (task.profileLabel || 'Default Hermes') + '.' + (task.toolScope?.startsWith('profile_') ? ' The reported inventory omits dynamic MCP tools. This is profile-configured scope with reactive event monitoring, not a sandbox; unexpected tools may execute before a stop. Confirm the selected profile is configured.' : '') + (task.continuedFrom ? ' This continues a prior Hermes session and Hermes can use its saved session context.' : '') + ' The task may execute while this tab is closed.' + (task.research && task.toolScope === 'profile_organizer' ? ` Review budget: ${task.research.maxMinutes} minutes; ${task.research.maxToolCalls} observed tool calls; ${task.research.maxSources} full notes. Authorize automatic stop requests at the limits.` : task.research ? ` Research budget: ${task.research.maxMinutes} minutes; ${task.research.maxToolCalls} observed tool calls; ${task.research.maxSources} sources; ${task.research.maxPages} pages. Authorize automatic stop requests at the limits. Note creation and updates remain governed by MCP permissions.` : ''));
+  const start = (task: HermesTask) => task.toolScope==='tutor_web' ?
+    taskAction(task,'start',HERMES_CONSENT_MESSAGE+' Approve online search and page extraction for this lesson only? Search terms can leave this computer. Verify the separate profile has no MCP, mobile, terminal or file access. Inventory checks cannot guarantee isolation. Target: '+task.profileLabel+'\n\n'+task.prompt,{webApproved:true})
+    : taskAction(task, 'start',
+    (task.tutorParentId?'Send this reply and excerpts from up to three prior lesson exchanges to Hermes? Verify local inference and disabled cloud fallback.':HERMES_CONSENT_MESSAGE) + (task.toolScope==='tutor'?' Includes tutor instructions. Verify no MCP connections or tools are enabled in this profile. The gateway inventory may omit tools and cannot enforce isolation.':'') + (task.toolScope === 'profile_organizer' ? ' Read-only review: verify the profile uses /mcp/organizer, the separate Organizer token, and only the five read tools plus discovery helpers (managed connectors disabled). Task-linked MCP reads must be verified. Do not use Knowledge Organizer Desktop chats during this review: reads using the same credential can be attributed to the active task. Recommendations only; no changes to the vault.' : '') + ' Target profile: ' + (task.profileLabel || 'Default Hermes') + '.' + (task.toolScope?.startsWith('profile_') ? ' The reported inventory omits dynamic MCP tools. This is profile-configured scope with reactive event monitoring, not a sandbox; unexpected tools may execute before a stop. Confirm the selected profile is configured.' : '') + (task.continuedFrom ? ' This continues a prior Hermes session and Hermes can use its saved session context.' : '') + ' The task may execute while this tab is closed.' + (task.research && task.toolScope === 'profile_organizer' ? ` Review budget: ${task.research.maxMinutes} minutes; ${task.research.maxToolCalls} observed tool calls; ${task.research.maxSources} full notes. Authorize automatic stop requests at the limits.` : task.research ? ` Research budget: ${task.research.maxMinutes} minutes; ${task.research.maxToolCalls} observed tool calls; ${task.research.maxSources} sources; ${task.research.maxPages} pages. Authorize automatic stop requests at the limits. Note creation and updates remain governed by MCP permissions.` : ''));
   const stop = (task: HermesTask) => taskAction(task, 'stop', task.status === 'queued'
     ? 'Remove this task from the local queue? No request will be sent to Hermes.'
     : 'Request a stop in Hermes? This will not undo any changes already made. Wait for the gateway to confirm cancellation.');
@@ -340,6 +350,7 @@ export function AgentsWorkspace({ section, onOpenTasks, onOpenApprovals, onOpenS
     </div>}
 
     {section === 'library' && <>
+      <InteractiveLab/>
       {children}
       <section className="space-y-3 border-t border-cyan-500/20 pt-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -442,14 +453,28 @@ export function AgentsWorkspace({ section, onOpenTasks, onOpenApprovals, onOpenS
           <span className="truncate">Continuing Hermes session: {label(continuedFrom)}</span><button onClick={() => setContinuedFrom(null)} className="text-violet-200 underline shrink-0">New session</button>
         </div>}
         <div role="group" aria-label="Task mode" className="grid grid-cols-3 gap-1.5">
-          <button type="button" aria-pressed={!researchMode} className={!researchMode ? primary : normal} onClick={() => { setResearchMode(false); setToolScope('unrestricted'); setContinuedFrom(null); setProfileId('default'); }}>General task</button>
+          <button type="button" aria-pressed={!researchMode&&!tutoring} className={!researchMode&&!tutoring ? primary : normal} onClick={() => { setResearchMode(false); setToolScope('unrestricted'); setContinuedFrom(null); setProfileId('default'); }}>General task</button>
           <button type="button" aria-pressed={researchMode && !organizerMode} className={researchMode && !organizerMode ? primary : normal} onClick={selectResearch}>Research task</button>
           <button type="button" aria-pressed={organizerMode} className={organizerMode ? primary : normal} onClick={selectOrganizer}>Organize vault</button>
         </div>
+        <div className="flex flex-wrap gap-2">
+          {(['learning','learning_web'] as const).map(role=>{
+            const matches=registeredAgents.filter(p=>p.purpose===role&&p.keyConfigured);
+            const label=role==='learning'?'Standard Tutor':'Research Tutor';
+            return matches.length?matches.map(p=><button key={p.id} type="button" aria-pressed={p.id===profileId} className={p.id===profileId?primary:normal} onClick={()=>chooseProfile(p.id,p.purpose)}>{label}{matches.length>1?' · '+p.name:''}</button>):
+              <button type="button" key={role} className={normal} onClick={()=>onOpenSettings('connections')}>Set up {label}</button>;
+          })}
+        </div>
         <div className="rounded-lg border border-cyan-500/20 p-3 text-xs space-y-1">
+          {tutoring ? <>
+            <p className="font-semibold text-cyan-200">{composeProfile.label} · {webTutor?'Research Tutor · Online approval required':'Standard Tutor · Text only'}</p>
+            <p>Each task starts fresh. Sends the tutor instructions and your message. No saved cards or vault excerpts are attached automatically.</p>
+            <p className="text-amber-200">{webTutor?'Only web_search and web_extract are allowed. Search terms may leave this computer.':'Reported tools block submission.'} Check for hidden MCP connections and cloud fallbacks in Hermes. This check is not a sandbox.</p>
+            <button type="button" className={normal} onClick={()=>{if(!prompt.trim()||window.confirm('Replace the current instructions with the example?'))setPrompt(webTutor?researchTutorExample:tutorExample);}}>Use tutor example</button>
+          </> : <>
           <p className="text-white font-medium">{composeProfile?.label || (profileId==='default'?'Default Hermes':'Profile unavailable')} · {organizerMode?'Read-only Organizer review':researchMode?'Research task':'General task'}</p>
           <p className="text-slate-400">{organizerMode?'Review knowledge and propose changes for approval.':researchMode?'Research within the selected budget and storage requirements.':'Run explicit instructions using the selected Hermes profile.'}</p>
-          <p className="text-amber-200">{toolScope==='unrestricted'?'Unrestricted scope: all enabled tools may be available.':'Scope: '+toolScope.replaceAll('_',' ')+' · Scope checks are not a sandbox.'}{workingFolder?' · Working folder set':''}</p>
+          <p className="text-amber-200">{toolScope==='unrestricted'?'Unrestricted scope: all enabled tools may be available.':'Scope: '+toolScope.replaceAll('_',' ')+' · Scope checks are not a sandbox.'}{workingFolder?' · Working folder set':''}</p></>}
         </div>
         <details className="rounded-lg border border-slate-700/70 p-3 space-y-3">
         <summary className="cursor-pointer text-xs font-medium text-cyan-200">Advanced execution settings</summary>
@@ -460,7 +485,7 @@ export function AgentsWorkspace({ section, onOpenTasks, onOpenApprovals, onOpenS
           </select>
           <span className="block text-[11px] text-slate-400 mt-1 break-all">{composeProfile?.endpoint || 'Existing default gateway'} · Saved with this task</span>
         </label>
-        <section className="rounded-lg border border-slate-700 bg-[#040d1b] p-3 space-y-2 text-xs">
+        {!tutoring&&<section className="rounded-lg border border-slate-700 bg-[#040d1b] p-3 space-y-2 text-xs">
           <label className="block text-slate-300">Hermes tool scope
             <select value={toolScope} onChange={e => { const next = e.target.value as HermesToolScope; setToolScope(next); if (next !== 'unrestricted') setContinuedFrom(null); if (next==='profile_research') setResearch(prev=>({...prev,requireStorage:true})); if (next==='profile_organizer') configureOrganizer(); }} className="mt-1 w-full rounded-md border border-slate-700 bg-[#07162a] p-2 text-white">
               <option value="unrestricted">General — all gateway tools</option>
@@ -479,8 +504,8 @@ export function AgentsWorkspace({ section, onOpenTasks, onOpenApprovals, onOpenS
                 <p className="mt-1 text-[11px] text-slate-400">Restart Hermes, refresh inventory, and then start the queued task. Apply only inside the selected Hermes profile, not the default/mobile profile; other API tasks in that same profile are affected.</p>
               </details>
             </div>}
-        </section>
-        {!organizerMode && <label className="block text-xs text-slate-300">Working folder (optional)
+        </section>}
+        {!tutoring&&!organizerMode && <label className="block text-xs text-slate-300">Working folder (optional)
           <input value={workingFolder} onChange={event => setWorkingFolder(event.target.value)} maxLength={1000} placeholder="C:\\Users\\you\\Desktop\\Project"
             className="mt-1.5 w-full rounded-lg border border-cyan-500/25 bg-[#040d1b] px-3 py-2 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-cyan-300" />
         </label>}

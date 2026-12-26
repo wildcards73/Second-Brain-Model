@@ -4,6 +4,7 @@ export type CenterTab =
   | 'ask-chat'
   | 'vault-search'
   | 'maintenance'
+  | 'learning'
   | 'sources-web'
   | 'timeline'
   | 'projects'

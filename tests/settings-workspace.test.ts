@@ -120,7 +120,7 @@ test('Preferences expose existing controls and Agent Library stays independent',
 });
 
 test('navigation exposes every existing destination exactly once with current-page semantics', () => {
-  const expected: CenterTab[] = ['home','knowledge-map','ask-chat','vault-search','maintenance','sources-web','timeline','projects','goals','agents','tasks','approvals','context-engine','insights','settings','analytics'];
+  const expected: CenterTab[] = ['home','knowledge-map','ask-chat','vault-search','learning','maintenance','sources-web','timeline','projects','goals','agents','tasks','approvals','context-engine','insights','settings','analytics'];
   const all = workspaceNavigation.flatMap(group => group.items.map(item => item.id));
   assert.deepEqual([...all].sort(), [...expected].sort());
   assert.equal(new Set(all).size, expected.length);
@@ -193,4 +193,33 @@ test('workspace layers have distinct identities and only the selected layer is v
     if (active === 'maintenance') assert.match(html, /Knowledge maintenance/);
     else assert.doesNotMatch(html, /Knowledge maintenance/);
   }
+});
+
+import { TutorInventory,toolReport } from '../src/components/TutorInventory';
+
+test('tutor review displays all names, omits gateway metadata and keeps uncertain access blocked',()=>{
+  const toolNames=[...Array.from({length:16},(_,i)=>'mobile_'+i),'web_search','web_extract'];
+  const inventory={available:true,enabledToolsets:['mobile_device','web'],toolNames,raw:'private payload'};
+  const cap={connected:true,runs:true,stop:true,approval:false,events:true,message:'private message',inventory};
+  const panel=(changes={})=>render(h(TutorInventory,{cap:{...cap,...changes}}));
+  const html=panel();
+  assert.match(html,/Standard Tutor blocked/);
+  assert.match(html,/Mobile · Exclude from tutoring \(16\)/);
+  assert.match(html,/Research approval needed \(2\)/);
+  for(const name of toolNames)assert.ok(html.includes(name));
+  assert.doesNotMatch(html,/private/);
+  assert.equal(toolReport(inventory).split('\n').length,22);
+  assert.doesNotMatch(toolReport({...inventory,enabledToolsets:['secret with spaces']}),/secret|private/);
+  assert.match(panel({inventory:{...inventory,toolNames:[]}}),/Standard Tutor blocked/);
+  assert.match(panel({inventory:{...inventory,available:false}}),/Tutor blocked/);
+  assert.match(panel({stop:false}),/Tutor blocked/);
+  assert.match(panel({inventory:{available:true,toolNames:[],enabledToolsets:[]}}),/Verify Hermes settings/);
+});
+
+test('Interactive Lab runs bounded numeric exercises with fresh memory and no host commands',async()=>{
+  const {practiceLab}=await import('../src/types/practiceLab.ts');
+  assert.equal(practiceLab('x = 10\ny = 3\nprint(y / x * 100)\nprint(-(x + y) * 2)'),'30\n-26');
+  assert.equal(practiceLab('print(5 + 4 * 3)'),'17');
+  for(const input of ['print(x)','print(1/0)','import os','print(fetch(1))','while True:','1'.repeat(2001),'print('+ '-'.repeat(100)+'1)'])
+    assert.throws(()=>practiceLab(input));
 });

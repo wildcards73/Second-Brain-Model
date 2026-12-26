@@ -64,6 +64,7 @@ import { WorkspaceViewport } from './components/WorkspaceViewport';
 import type { ApprovalFocus, MaintenanceApprovalDraft } from './types/approvals';
 import { ApprovalsWorkspace } from './components/ApprovalsWorkspace';
 import { HomeDashboard } from './components/HomeDashboard';
+import {LearningWorkspace} from './components/LearningWorkspace';
 import { KnowledgeMaintenance } from './components/KnowledgeMaintenance';
 import { AgentConnectionSettings } from './components/AgentConnectionSettings';
 import type { TaskProfileSelection, TaskFocusRequest } from './components/HermesAgentCenter';
@@ -2827,10 +2828,10 @@ export default function App() {
     }
   }, []);
 
-  const renderCenterSubView = (tab: Exclude<CenterTab, 'home' | 'knowledge-map' | 'settings' | 'maintenance' | 'approvals'>, agentVisible: boolean) => (
+  const renderCenterSubView = (tab: Exclude<CenterTab, 'home' | 'knowledge-map' | 'settings' | 'maintenance' | 'approvals' | 'learning'>, agentVisible: boolean) => (
                 <CenterSubViews
                   activeTab={tab}
-                  key={tab==='ask-chat'?JSON.stringify([workspaceMode,vaultStatus?.vaultPath]):workspaceMode}
+                  key={tab==='ask-chat'||tab==='agents'?JSON.stringify([workspaceMode,vaultStatus?.vaultPath]):workspaceMode}
                   agentVisible={agentVisible}
                   profileSelection={taskProfileSelection}
                   onProfileSelectionHandled={() => setTaskProfileSelection(null)}
@@ -3178,6 +3179,9 @@ export default function App() {
                   drafts={maintenanceDrafts} onDiscardDraft={id=>setMaintenanceDrafts(previous=>previous.filter(d=>d.id!==id))}
                   onOpenTask={openHomeTask} onOpenMaintenance={openHomeMaintenance} onVaultChanged={()=>void syncVaultToMap()}
                   onOrganizerVaultChanged={onOrganizerVaultChanged}/>
+              ) : centerTab === 'learning' ? (
+                <LearningWorkspace key={JSON.stringify([workspaceMode,vaultStatus?.vaultPath])}
+                  openTask={openHomeTask} connections={()=>openSettings('connections')} />
               ) : centerTab === 'maintenance' ? (
                 <KnowledgeMaintenance initialNoteId={maintenanceFocus} initialDraft={maintenanceInitialDraft} onStageApproval={stageMaintenanceApproval} onBack={() => navigate('vault-search')} onVaultChanged={() => void syncVaultToMap()} />
               ) : centerTab === 'settings' ? (

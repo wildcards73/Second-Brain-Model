@@ -14,6 +14,7 @@ import type { Express, Request, Response } from 'express';
 import { vaultHash } from './researchStorage.ts';
 import { resolveVaultPath, type VaultManager } from './vaultManager.ts';
 import type { SecurityManager } from './security.ts';
+import {learningPlans} from './learningPlans.ts';
 
 const hash = (value: string | Buffer) => createHash('sha256').update(value).digest('hex');
 
@@ -71,7 +72,7 @@ export function installDocuments(app: Express, vault: VaultManager, security: Se
   const savedFiles=savedDocuments(db,vault,hidden);
   const previews = new Map<string, { binding: string; expires: number; textHash: string; count:number }>();
   let busy = false;
-  app.post(['/api/documents/history','/api/documents/catalog','/api/documents/knowledge-preview','/api/documents/knowledge-ask','/api/documents/models', '/api/documents/ask', '/api/documents/list', '/api/documents/open', '/api/documents/page', '/api/documents/preview', '/api/documents/visual', '/api/documents/save'], async (req, res) => {
+  app.post(['/api/documents/learning','/api/documents/history','/api/documents/catalog','/api/documents/knowledge-preview','/api/documents/knowledge-ask','/api/documents/models', '/api/documents/ask', '/api/documents/list', '/api/documents/open', '/api/documents/page', '/api/documents/preview', '/api/documents/visual', '/api/documents/save'], async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     if (!sameOrigin(req, res)) return;
     if (!['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress || '') ||
@@ -89,6 +90,11 @@ export function installDocuments(app: Express, vault: VaultManager, security: Se
         return vaultHash(vault);
       };
       const id = guard();
+      if(req.path.endsWith('/learning')){
+        if(req.body?.vault!==id)throw new Error('Active vault changed. Reopen Learning Agent.');
+        res.json(learningPlans(db,security,id,req.body));
+        return;
+      }
       if(req.path.endsWith('/history')){
         if(req.body?.vault!==id)throw new Error('Active vault changed. Reopen Knowledge Chat.');
         res.json(knowledgeHistory(db,security,id,req.body));

@@ -5,8 +5,8 @@ export type HermesTaskState =
   | 'waiting_for_clarification' | 'stopping' | 'completed'
   | 'failed' | 'cancelled' | 'interrupted' | 'unknown';
 
-export type HermesToolScope = 'unrestricted' | 'research' | 'knowledge' | 'profile_research' | 'profile_knowledge' | 'profile_organizer';
-export type HermesProfilePurpose = 'general' | 'research' | 'knowledge' | 'development' | 'mobile' | 'custom';
+export type HermesToolScope = 'unrestricted' | 'research' | 'knowledge' | 'profile_research' | 'profile_knowledge' | 'profile_organizer' | 'tutor' | 'tutor_web';
+export type HermesProfilePurpose = 'general' | 'research' | 'knowledge' | 'learning' | 'learning_web' | 'development' | 'mobile' | 'custom';
 export interface HermesProfile {
   id: string;
   name: string;
@@ -78,6 +78,8 @@ export interface HermesTask {
   profileLabel?: string;
   admittedToolCount?: number;
   sessionId: string;
+  tutorParentId?: string;
+  localAssessment?: boolean;
   continuedFrom?: string;
   runId?: string;
   createdAt: string;

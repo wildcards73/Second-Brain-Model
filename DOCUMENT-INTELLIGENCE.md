@@ -86,3 +86,17 @@ For “top 3 items on the roadmap”, the default interpretation is the first th
 ## Phase 3D.2 — Follow-up context in saved chats
 
 For a general starting-point question, Auto follows saved reply links to the question that introduced the topic. In older chats it looks back through recognizable short follow-ups. Other short follow-ups prefer recent answers that still cite the topic's sources. Check the question number and source names before sending. **Follow up** uses the latest exchange, and the numbered entries let you select a different exchange. Manual attachments and **New topic** bypass automatic history selection. Only one exchange is included in a follow-up request. Existing answers remain in the conversation.
+
+## Phase 3E — Local Learning Agent
+
+Choose **Study this answer** under a cited Knowledge Chat response, review the prompts and prerequisite suggestions, and save to a new or existing goal. Open **Agent Library → Learning Agent** to resume. This built-in study tool uses simple rules on citation lines and bold terms. It makes no model calls and cannot verify that an answer is accurate. Check the cited evidence before studying. Edit vague questions or remove unsuitable cards before saving.
+
+Each plan keeps a separate copy of the selected answers and text excerpts even if the chat is temporary or deleted. Visual references require matching originals. Plans live in the local database, scoped to the current vault, encrypted when master password protection is enabled. They are outside the backup export. Delete plans separately.
+
+Recall responses are temporary. Choose Again to flag a gap for review in ten minutes, or Recalled for intervals of 1, 3, 9, 27, 81 and up to 90 days. Complete and Mastered stop automatic scheduling. Revisit any card manually to change its status. Due counts update on opening the plan list. There are no background reminders.
+
+## Learning workspace
+
+Under Knowledge → Learning, select a Standard Tutor lesson to answer its last question. Search earlier questions or choose Reply from here to branch. New lesson starts without earlier exchanges. Online Research Tutor runs are excluded. Each confirmed submission creates a Task Center record with a fresh Hermes session, the same registered profile and current inventory checks. Replies include the latest three exchanges at most (first 1,800 characters per learner message, last 4,200 per tutor response). History on screen can therefore be longer than the context provided. The active vault, profile and route are rechecked. Old Standard Tutor tasks predate vault markers and appear as earlier tasks. Check the content before continuing one. Remove dependent turns newest first in Task Center. Removing local history does not erase Hermes sessions.
+
+In My courses, resume a saved plan from Knowledge Chat. Review progress, the most recent 50 self-ratings per card and source snapshots. Drafting a question copies the goal and prompt into a new lesson for review. It does not send anything until confirmed. Progress and course material are not sent automatically. Learning history follows existing local storage, password and backup limitations. No new MCP access is required.
