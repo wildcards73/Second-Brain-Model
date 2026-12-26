@@ -20,15 +20,20 @@ function toBase64(file:File):Promise<string>{
     reader.onerror=()=>reject(new Error('Unable to read this image.'));reader.readAsDataURL(file);
   });
 }
-export function ImageAnalysisPanel({initialPageUrl='',onVaultChanged,onOpenVaultNote}:{initialPageUrl?:string;onVaultChanged?:()=>void;onOpenVaultNote?:(path:string)=>void}){
+type DocumentVisual = {
+  image: AnalysisImage;
+  onAdd: (review:ImageFindings, preview:ImageAnalysisPreview)=>void;
+  onBack: ()=>void;
+};
+export function ImageAnalysisPanel({documentVisual,initialPageUrl='',onVaultChanged,onOpenVaultNote}:{documentVisual?:DocumentVisual;initialPageUrl?:string;onVaultChanged?:()=>void;onOpenVaultNote?:(path:string)=>void}){
   const [source,setSource]=useState<'file'|'web'|'saved'>(initialPageUrl?'web':'file');
   const [page,setPage]=useState(initialPageUrl);
   const [direct,setDirect]=useState('');
   const [results,setResults]=useState<{pageUrl:string;candidates:WebImageCandidate[]}|null>(null);
-  const [image,setImage]=useState<AnalysisImage|null>(null);
+  const [image,setImage]=useState<AnalysisImage|null>(documentVisual?.image??null);
   const [runtime,setRuntime]=useState<VisionModelStatus|null>(null);
   const [model,setModel]=useState('');
-  const [preset,setPreset]=useState<ImagePreset>('general');
+  const [preset,setPreset]=useState<ImagePreset>(documentVisual?'document':'general');
   const [analysisMode,setAnalysisMode]=useState<ImageAnalysisMode>('direct');
   const [resolution,setResolution]=useState<'balanced'|'original'>('balanced');
   const [region,setRegion]=useState<ImageRegion|null>(null);
@@ -146,6 +151,13 @@ export function ImageAnalysisPanel({initialPageUrl='',onVaultChanged,onOpenVault
     {busy&&<div role="status" className="rounded-lg border border-cyan-500/30 p-3 text-sm text-cyan-100 flex items-center gap-2"><Loader2 className="size-4 animate-spin"/>{busy}</div>}
     <div className="grid grid-cols-1 xl:grid-cols-[minmax(0,0.9fr)_minmax(0,1.1fr)] gap-4 items-start">
       <section className={box}>
+        {documentVisual ? <div className="space-y-2">
+          <h3 className="text-sm font-semibold text-cyan-100 break-all">{documentVisual.image.name}</h3>
+          <p className="text-xs text-slate-300">Select a region for a chart or diagram, or analyze the entire visual. Review findings before adding them to your draft.</p>
+          <button type="button" disabled={!!busy} className={button} onClick={()=>{
+            if(!preview || window.confirm('Discard these visual findings and return to the document?')) documentVisual.onBack();
+          }}>Back to document</button>
+        </div> : <>
         <h3 className="text-sm font-semibold text-white">Choose a source</h3>
         <div className="grid grid-cols-3 gap-2">{(['file','web','saved'] as const).map(s=><button type="button" key={s} disabled={!!busy} aria-pressed={source===s} className={source===s?primary:button} onClick={()=>{setSource(s);setImage(null);setTarget(undefined);setRegion(null);clearFinding();if(s==='saved')refreshSaved();}}>{s==='file'?'Import image':s==='web'?'Webpage image':'Saved images'}</button>)}</div>
         {source==='file'?<label className="block rounded-lg border border-dashed border-cyan-500/40 p-4 hover:border-cyan-300 text-sm cursor-pointer text-center text-cyan-100">
@@ -174,6 +186,7 @@ export function ImageAnalysisPanel({initialPageUrl='',onVaultChanged,onOpenVault
           {!savedNotes.length&&<p className="text-xs text-slate-400">No saved image notes found. Save an image first or refresh the Vault index.</p>}
           <p className="text-xs text-slate-400">Open the original attachment. Approved reanalyses append to the existing note, preserving earlier results and permissions.</p>
         </div>}
+        </>}
         {image&&<div className="space-y-2 rounded-lg bg-[#040d1b] p-3 border border-slate-700">
           <ImageRegionViewer key={image.name+':'+image.data.slice(-64)+':'+image.data.length} image={image} region={region} disabled={!!busy} onRegion={next=>{setRegion(next);clearFinding();}}/>
           <p className="text-sm font-medium text-white break-all">{image.name}</p>
@@ -227,7 +240,7 @@ export function ImageAnalysisPanel({initialPageUrl='',onVaultChanged,onOpenVault
           {([['Visible observations','observations'],['Interpretation (not verified fact)','interpretation'],['Limitations & uncertainties','limitations']] as const).map(([title,key])=><div key={key} className="space-y-2"><h4 className="text-xs font-semibold text-cyan-200">{title}</h4>{editing?<textarea aria-label={title} className={input+' min-h-24'} disabled={!!busy} value={reviewed[key].join('\n')} onChange={e=>editField(key,e.target.value.split('\n'))} placeholder="One item per line (up to 12)"/>:reviewed[key].filter(Boolean).length?<ul className="list-disc pl-5 space-y-1 text-sm text-slate-200">{reviewed[key].filter(Boolean).map((item,i)=><li key={i} className="whitespace-pre-wrap break-words">{item}</li>)}</ul>:<p className="text-xs text-slate-400">None reported.</p>}</div>)}
           {JSON.stringify(reviewed)!==JSON.stringify(preview.findings)&&<p className="text-xs text-cyan-200">Edited findings will be saved as user-corrected extraction.</p>}
           <p className="text-xs text-amber-200">Compare against the image before saving. Vision models may misread text or invent details. The original signed preview expires after 15 minutes.</p>
-          {!saved&&<details className="rounded-lg border border-cyan-500/25 p-3 space-y-3" open={comparison?true:undefined}>
+          {!documentVisual&&!saved&&<details className="rounded-lg border border-cyan-500/25 p-3 space-y-3" open={comparison?true:undefined}>
             <summary className="cursor-pointer font-semibold text-sm text-white">Compare with source text (optional)</summary>
             <p className="text-xs text-slate-400">Compare current findings with one public page, or paste a relevant excerpt from a paper or other document. This is an AI-assisted check, not a guarantee of correctness.</p>
             <div className="grid grid-cols-2 gap-2">{(['web','pasted'] as const).map(mode=><button key={mode} type="button" className={compareMode===mode?primary:button} disabled={!!busy||(mode==='web'&&!!target&&!targetNetworkAllowed)} aria-pressed={compareMode===mode} onClick={()=>{setCompareMode(mode);setComparison(null);}}>{mode==='web'?'Public webpage':'Paste excerpt'}</button>)}</div>
@@ -244,7 +257,10 @@ export function ImageAnalysisPanel({initialPageUrl='',onVaultChanged,onOpenVault
               <p className="text-xs text-slate-400">The comparison will be included in the approved note. Editing findings invalidates it.</p>
             </div>}
           </details>}
-          {!saved?<div className="rounded-lg border border-cyan-500/25 p-3 space-y-2">
+          {documentVisual ? <button type="button" disabled={!!busy} className={primary}
+            onClick={()=>{try{documentVisual.onAdd(cleaned(),preview);}catch(e){setError((e as Error).message);}}}>
+            Add reviewed findings to document
+          </button> : !saved?<div className="rounded-lg border border-cyan-500/25 p-3 space-y-2">
             {target?<p className="text-xs text-slate-300">Append an approved reanalysis without changing the note's existing permissions or earlier findings.</p>:<label className="flex items-start gap-2 text-xs text-slate-200"><input type="checkbox" checked={privateNote} disabled={!!busy} onChange={e=>setPrivateNote(e.target.checked)}/><span>Mark this note local-only under the current privacy policy. Uncheck to use ordinary vault permissions.</span></label>}
             <button type="button" className={primary} disabled={!!busy} onClick={save}><CheckCircle2 className="size-4"/>{target?'Approve & append reanalysis':'Approve & save to Sources'}</button>
           </div>:<div role="status" className="rounded-lg border border-emerald-500/40 p-3 text-xs space-y-2">

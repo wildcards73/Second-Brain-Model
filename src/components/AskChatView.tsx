@@ -1,3 +1,4 @@
+import {KnowledgeChat} from './KnowledgeChat';
 import { HERMES_CONSENT_MESSAGE } from '../utils/hermesConsent';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -139,6 +140,7 @@ export const AskChatView: React.FC<AskChatViewProps> = ({
   );
   const [dropdownOpen, setDropdownOpen] = useState(false);
   const [modelSearch, setModelSearch] = useState('');
+  const [knowledge,setKnowledge]=useState(false);
   const [isAskMyNotes, setIsAskMyNotes] = useState(true);
   const isHermes = selectedProviderId === 'hermes';
   useEffect(() => {
@@ -510,6 +512,7 @@ export const AskChatView: React.FC<AskChatViewProps> = ({
     }
   };
 
+  if(knowledge)return <KnowledgeChat close={()=>setKnowledge(false)} />;
   const requestRatioKnown =
     usage?.providerReportedLimitRequests !== null &&
     usage?.providerReportedLimitRequests !== undefined &&
@@ -644,6 +647,7 @@ export const AskChatView: React.FC<AskChatViewProps> = ({
             </div>
 
             {/* Grounded Ask My Notes Toggle */}
+            <button type="button" disabled={sending} className="rounded-lg border border-cyan-400/40 bg-cyan-500/10 text-cyan-100 text-xs font-semibold px-3 py-2 disabled:opacity-40" onClick={()=>setKnowledge(true)}>Knowledge Chat</button>
             <div className="flex items-center p-0.5 rounded-lg border border-cyan-500/30 bg-[#040c1a]">
               <button
                 type="button"

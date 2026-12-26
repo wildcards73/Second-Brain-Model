@@ -198,7 +198,7 @@ export function discoverImageCandidates(html:string,pageUrl:string):WebImageCand
   });
   return found;
 }
-async function readBounded(response:Response,max:number):Promise<Buffer>{
+export async function readBounded(response:Response,max:number):Promise<Buffer>{
   if(!response.ok||!response.body){await response.body?.cancel();throw new Error('Source or local model unavailable.');}
   if(Number(response.headers.get('content-length')||0)>max){await response.body.cancel();throw new Error('Response exceeds the size limit.');}
   const reader=response.body.getReader();const chunks:Uint8Array[]=[];let size=0;
@@ -206,7 +206,7 @@ async function readBounded(response:Response,max:number):Promise<Buffer>{
   finally{await reader.cancel().catch(()=>{});reader.releaseLock();}
   return Buffer.concat(chunks);
 }
-function runtime(db:LocalBrainDatabase){
+export function runtime(db:LocalBrainDatabase){
   const base=(db.getConfig('customAiBaseUrl')?.trim()||process.env.CUSTOM_AI_BASE_URL?.trim()||'http://127.0.0.1:1234/v1').replace(/\/+$/,'');
   let url:URL;try{url=new URL(base);}catch{throw new Error('Configure a valid direct local LM Studio endpoint in Settings → AI Providers.');}
   if(url.protocol!=='http:'||!['localhost','127.0.0.1'].includes(url.hostname)||url.username||url.password||url.search||url.hash||url.pathname!=='/v1'||url.port==='8642')throw new Error('Configure a direct local LM Studio OpenAI-compatible /v1 endpoint in Settings → AI Providers. Hermes and remote endpoints are not supported for image analysis.');
