@@ -21,7 +21,7 @@ export function VisionInteractionCenter({simulation,onVaultChanged,onOpenVaultNo
   const [inspection,setInspection] = useState<SceneInspectionSnapshot|null>(null);
   const [code,setCode] = useState('');
   const [reviewId,setReviewId] = useState<string|null>(null);
-  const [reviewScene,setReviewScene]=useState<SceneInspectionSnapshot|null>(null);
+  const [reviewScene,setReviewScene]=useState<Pick<SceneInspectionSnapshot,'id'|'inspectedAtMs'>|null>(null);
   const [error,setError] = useState('');
   const [busy,setBusy] = useState(false);
   const owned = useRef(false);
@@ -49,7 +49,7 @@ export function VisionInteractionCenter({simulation,onVaultChanged,onOpenVaultNo
           if(controller.signal.aborted||n!==epoch.current||running.current)return;
           setStatus(next);
           if(next.state!=='pairing')setCode('');
-          if(!next.frame){frameId.current='';setFrame(null);setReviewId(null);}
+          if(!next.frame){frameId.current='';setFrame(null);setReviewId(null);setReviewScene(null);}
           else if(next.frame.id!==frameId.current){
             const image=await call<Frame>('frame/'+encodeURIComponent(next.frame.id),false,controller.signal);
             if(!controller.signal.aborted&&n===epoch.current&&!running.current){frameId.current=image.id;setFrame(image);}
@@ -61,7 +61,7 @@ export function VisionInteractionCenter({simulation,onVaultChanged,onOpenVaultNo
           }
         }
       }catch(e){
-        if(!controller.signal.aborted&&n===epoch.current){setStatus(null);setFrame(null);setReviewId(null);frameId.current='';setInspection(null);inspectionId.current='';setCode('');setError(e instanceof Error?e.message:'Connection unavailable');}
+        if(!controller.signal.aborted&&n===epoch.current){setStatus(null);setFrame(null);setReviewId(null);setReviewScene(null);frameId.current='';setInspection(null);inspectionId.current='';setCode('');setError(e instanceof Error?e.message:'Connection unavailable');}
       }finally{if(!controller.signal.aborted)timer=setTimeout(update,1200);}
     };
     void update();
@@ -79,7 +79,7 @@ export function VisionInteractionCenter({simulation,onVaultChanged,onOpenVaultNo
         const p=await call<{code:string}>('pairing',true);setCode(p.code);
       } else {
         await call(path,true);setCode('');
-        if(path==='capture'||path==='stop'){setFrame(null);setReviewId(null);frameId.current='';}
+        if(path==='capture'||path==='stop'){setFrame(null);setReviewId(null);setReviewScene(null);frameId.current='';}
         if(path==='inspect'||path==='stop'){setInspection(null);inspectionId.current='';}
         if(path==='stop')owned.current=false;
       }
@@ -118,7 +118,7 @@ export function VisionInteractionCenter({simulation,onVaultChanged,onOpenVaultNo
         {image&&status?.frame&&<div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-400"><span>{status.frame.width} × {status.frame.height} · {new Date(status.frame.capturedAtMs).toLocaleTimeString()}</span><a className={button} href={image} download={'blender-camera-'+status.frame.id+(frame?.mime==='image/png'?'.png':frame?.mime==='image/jpeg'?'.jpg':'.webp')}><Download className="size-4"/> Download snapshot</a></div>}
         {image&&frame&&<div className="flex flex-wrap gap-2">
           <button className={button} disabled={busy||status?.state!=='connected'} onClick={()=>{setReviewScene(null);setReviewId(frame.id);}}>Review with local AI</button>
-          {currentInspection&&<button className={button} disabled={busy||status?.state!=='connected'||status.inspectionPending||status.pending} onClick={()=>{setReviewScene(currentInspection);setReviewId(frame.id);}}>Review image + scene with local AI</button>}
+          {currentInspection&&<button className={button} disabled={busy||status?.state!=='connected'||status.inspectionPending||status.pending} onClick={()=>{setReviewScene({id:currentInspection.id,inspectedAtMs:currentInspection.inspectedAtMs});setReviewId(frame.id);}}>Review image + scene with local AI</button>}
         </div>}
         {image&&currentInspection&&<p className="text-xs text-amber-200">The scene report and camera frame are independent snapshots. Re-inspect and recapture after scene changes before combining them.</p>}
         <p className="text-xs text-slate-400">Preview is held in memory only. Analyze with your selected local model, review findings, and explicitly approve saving visual memory. No automatic storage.</p>
