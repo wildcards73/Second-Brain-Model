@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {createHash} from 'node:crypto';
 import { VisionSessionBroker, BLENDER_CAMERA_MANIFEST, BLENDER_INSPECTION_MANIFEST } from '../server/vision/sessionBroker.ts';
 import { parseSceneObservation } from '../server/vision/sceneInspection.ts';
 import type { SceneObjectObservation, SceneObservation, SceneInspectCommand } from '../src/types/sceneInspection.ts';
@@ -105,4 +106,44 @@ test('bounded inspection count, one shared pending slot, failed results never be
 test('inspection manifest cannot claim mutation capability',()=>{
   const {broker,pair}=setup({...BLENDER_INSPECTION_MANIFEST,operations:['capture','inspect','modify-object']});
   assert.throws(()=>pair());assert.equal(broker.hasGrant(),false);
+});
+
+test('combined evidence binds exact live IDs, digest, timestamps and owner; replacement and stop revoke it',()=>{
+  let now=100_000;
+  const png=Buffer.from('test-image');
+  const digest=createHash('sha256').update(png).digest('hex');
+  const broker=new VisionSessionBroker(()=>({width:1,height:1}),()=>now);
+  const {token}=broker.pair(broker.begin({owner,valid:()=>true}).code,BLENDER_INSPECTION_MANIFEST,identity);
+  const inspect=(observation:SceneObservation)=>{
+    broker.requestInspection(owner);
+    const c=broker.pollInspection(token,identity).command!;
+    broker.submitInspection(token,identity,{protocolVersion:1,commandId:c.commandId,sessionId:c.sessionId,
+      identity:c.identity,status:'inspected',inspectedAtMs:now,observation});
+    return c.commandId;
+  };
+  const inspectionId=inspect(scene);
+  now+=2000;
+  const captureId=broker.request(owner).commandId;
+  const c=broker.poll(token,identity).command!;
+  broker.submit(token,identity,{protocolVersion:1,commandId:c.commandId,sessionId:c.sessionId,identity:c.identity,
+    sourceId:c.sourceId,status:'captured',mime:'image/png',width:1,height:1,capturedAtMs:now,data:png.toString('base64'),sha256:digest});
+  const evidence=broker.sceneAnalysisEvidence(owner,captureId,inspectionId);
+  assert.deepEqual(evidence.snapshot.observation,scene);
+  assert.equal(evidence.receipt.sha256,createHash('sha256').update(JSON.stringify(scene)).digest('hex'));
+  assert.equal(evidence.receipt.inspectedAtMs,100_000);
+  assert.equal(evidence.receipt.includedObjects,4);
+  evidence.snapshot.observation.objects[0].name='forged';
+  assert.equal(broker.sceneAnalysisEvidence(owner,captureId,inspectionId).snapshot.observation.objects[0].name,'Cube');
+  assert.throws(()=>broker.sceneAnalysisEvidence('other',captureId,inspectionId));
+  assert.throws(()=>broker.sceneAnalysisEvidence(owner,'wrong',inspectionId));
+  const oversize=inspect({...scene,totalObjects:64,objects:Array(64).fill(baseObject)});
+  assert.throws(()=>broker.sceneAnalysisEvidence(owner,captureId,inspectionId));
+  assert.throws(()=>broker.sceneAnalysisEvidence(owner,captureId,oversize),/budget/);
+  assert.equal(broker.sceneInspection(owner,oversize).observation.objects.length,64);
+  now+=1000;
+  const next=inspect(scene);
+  assert.ok(broker.sceneAnalysisEvidence(owner,captureId,next));
+  now+=1000;broker.request(owner);
+  assert.throws(()=>broker.sceneAnalysisEvidence(owner,captureId,next));
+  broker.stop(owner);assert.throws(()=>broker.sceneAnalysisEvidence(owner,captureId,next));
 });
