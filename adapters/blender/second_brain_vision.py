@@ -1,8 +1,8 @@
-"""Second Brain OS: explicit, read-only Blender scene camera snapshots."""
+"""Second Brain OS: explicit, read-only Blender camera and scene snapshots."""
 bl_info = {
     "name": "Second Brain Vision Bridge",
     "author": "Second Brain OS",
-    "version": (1, 0, 0),
+    "version": (1, 1, 0),
     "blender": (4, 2, 0),
     "location": "3D View > Sidebar > Second Brain",
     "category": "3D View",
@@ -10,6 +10,7 @@ bl_info = {
 
 import base64
 import hashlib
+import itertools
 import json
 import pathlib
 import struct
@@ -23,9 +24,9 @@ import bpy
 from bpy.app.handlers import persistent
 from bpy.props import IntProperty, StringProperty
 
-MANIFEST = {"adapterId": "blender", "adapterVersion": "1.0.0",
+MANIFEST = {"adapterId": "blender", "adapterVersion": "1.1.0",
             "protocolVersion": 1, "modes": ["editor"],
-            "sourceKinds": ["camera"], "operations": ["capture"]}
+            "sourceKinds": ["camera"], "operations": ["capture", "inspect"]}
 SESSION = None
 
 
@@ -39,14 +40,17 @@ OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect
 
 
 def post(port, path, body, token=None):
-    if path not in ("pair", "poll", "result", "disconnect"):
+    if path not in ("pair", "poll", "result", "disconnect", "inspect-poll", "inspect-result"):
         raise ValueError("Unsupported bridge route")
     headers = {"Content-Type": "application/json"}
     if token:
         headers["Authorization"] = "Bearer " + token
+    encoded = json.dumps(body, ensure_ascii=False, allow_nan=False).encode("utf-8")
+    if path == "inspect-result" and len(encoded) > 1024 * 1024:
+        raise ValueError("Inspection exceeds payload limit")
     request = urllib.request.Request(
         f"http://127.0.0.1:{port}/vision-bridge/{path}",
-        data=json.dumps(body).encode("utf-8"), headers=headers, method="POST")
+        data=encoded, headers=headers, method="POST")
     with OPENER.open(request, timeout=3) as response:
         payload = response.read(16385)
         if len(payload) > 16384:
@@ -212,6 +216,124 @@ class SBVISION_OT_capture(bpy.types.Operator):
         return {"FINISHED"}
 
 
+# Explicit allowlist. Do not read .blend paths, custom properties, scripts,
+# image/texture paths, evaluated geometry, arbitrary attributes or unrelated scenes.
+def display_label(value):
+    if value is None:
+        return None
+    return "".join(c for c in str(value) if ord(c) >= 32 and ord(c) != 127)[:80] or "(unnamed)"
+
+
+def values(vector):
+    return [float(v) for v in vector]
+
+
+def scene_observation(context):
+    if context.mode != "OBJECT":
+        raise ValueError("Object Mode required")
+    scene = context.scene
+    view_layer = context.view_layer
+    rows = []
+    for obj in itertools.islice(scene.objects, 64):
+        mode = obj.rotation_mode
+        rotation = (obj.rotation_quaternion if mode == "QUATERNION" else
+                    obj.rotation_axis_angle if mode == "AXIS_ANGLE" else obj.rotation_euler)
+        selected = (view_layer.objects.get(obj.name) == obj and obj.select_get(view_layer=view_layer))
+        row = {"name": display_label(obj.name), "type": obj.type,
+               "parent": display_label(obj.parent.name) if obj.parent else None,
+               "selected": bool(selected),
+               "location": values(obj.location), "rotationMode": mode,
+               "rotation": values(rotation), "scale": values(obj.scale),
+               "worldLocation": values(obj.matrix_world.translation),
+               "collectionCount": len(obj.users_collection),
+               "collections": [display_label(col.name) for col in itertools.islice(obj.users_collection, 16)],
+               "materialCount": len(obj.material_slots),
+               "materials": [display_label(slot.material.name) if slot.material else None
+                             for slot in itertools.islice(obj.material_slots, 16)],
+               "modifierCount": len(obj.modifiers),
+               "modifiers": [{"name": display_label(mod.name), "type": mod.type}
+                             for mod in itertools.islice(obj.modifiers, 16)],
+               "mesh": None, "armature": None, "camera": None, "light": None}
+        data = obj.data
+        if obj.type == "MESH":
+            # Original data only: no modifiers evaluated, no edit-mode conversion.
+            if data.is_editmode:
+                raise ValueError("Mesh is in Edit Mode")
+            row["mesh"] = {"vertices": len(data.vertices), "edges": len(data.edges),
+                           "polygons": len(data.polygons)}
+        elif obj.type == "ARMATURE":
+            row["armature"] = {"boneCount": len(data.bones),
+                              "bones": [{"name": display_label(b.name),
+                                         "parent": display_label(b.parent.name) if b.parent else None}
+                                        for b in itertools.islice(data.bones, 32)]}
+        elif obj.type == "CAMERA":
+            row["camera"] = {"type": data.type, "lens": float(data.lens),
+                             "orthoScale": float(data.ortho_scale),
+                             "clipStart": float(data.clip_start), "clipEnd": float(data.clip_end)}
+        elif obj.type == "LIGHT":
+            row["light"] = {"type": data.type, "energy": float(data.energy), "color": values(data.color)}
+        rows.append(row)
+    return {"sceneName": display_label(scene.name), "viewLayer": display_label(view_layer.name),
+            "activeCamera": display_label(scene.camera.name) if scene.camera else None,
+            "frame": scene.frame_current, "totalObjects": len(scene.objects), "objects": rows}
+
+
+class SBVISION_OT_inspect(bpy.types.Operator):
+    bl_idname = "sbvision.inspect"
+    bl_label = "Inspect requested scene"
+
+    def execute(self, context):
+        if not SESSION:
+            return {"CANCELLED"}
+        if context_key(context) != SESSION["context"]:
+            disconnect()
+            self.report({"WARNING"}, "Scene or camera changed. Pair again.")
+            return {"CANCELLED"}
+        session = SESSION
+        try:
+            command = post(session["port"], "inspect-poll", {"identity": session["identity"]},
+                           session["token"])["command"]
+        except Exception:
+            disconnect()
+            self.report({"ERROR"}, "Inspection connection expired or unavailable.")
+            return {"CANCELLED"}
+        if command is None:
+            self.report({"INFO"}, "Request scene inspection in Second Brain first.")
+            return {"FINISHED"}
+        try:
+            if (set(command) != {"protocolVersion", "kind", "commandId", "sessionId", "identity", "deadlineMs"} or
+                command["kind"] != "inspect" or command["protocolVersion"] != 1 or
+                command["identity"] != session["identity"] or
+                time.time_ns() // 1_000_000 >= command["deadlineMs"]):
+                raise ValueError("Invalid inspection command")
+            result = {k: command[k] for k in ("protocolVersion", "commandId", "sessionId", "identity")}
+        except Exception:
+            disconnect()
+            self.report({"ERROR"}, "Invalid inspection request; disconnected.")
+            return {"CANCELLED"}
+        try:
+            observation = scene_observation(context)
+            result.update(status="inspected", inspectedAtMs=time.time_ns() // 1_000_000, observation=observation)
+            # Fail explicitly rather than sending a partial or invalid observation.
+            if len(json.dumps({"identity": session["identity"], "result": result}, ensure_ascii=False, allow_nan=False).encode("utf-8")) > 1024 * 1024:
+                raise ValueError("Inspection too large")
+        except Exception:
+            result = {k: command[k] for k in ("protocolVersion", "commandId", "sessionId", "identity")}
+            result.update(status="failed", code="inspection-failed")
+        try:
+            post(session["port"], "inspect-result", {"identity": session["identity"], "result": result},
+                 session["token"])
+        except Exception:
+            disconnect()
+            self.report({"ERROR"}, "Inspection rejected or expired. Pair again.")
+            return {"CANCELLED"}
+        if result["status"] == "failed":
+            self.report({"ERROR"}, "Scene inspection unavailable. Use Object Mode and try again.")
+            return {"CANCELLED"}
+        self.report({"INFO"}, "Read-only scene inspection sent to Second Brain")
+        return {"FINISHED"}
+
+
 class SBVISION_OT_disconnect(bpy.types.Operator):
     bl_idname = "sbvision.disconnect"
     bl_label = "Disconnect"
@@ -233,15 +355,16 @@ class SBVISION_PT_panel(bpy.types.Panel):
         if SESSION:
             layout.label(text="Camera paired (read-only)")
             layout.operator("sbvision.capture", icon="CAMERA_DATA")
+            layout.operator("sbvision.inspect", icon="OUTLINER")
             layout.operator("sbvision.disconnect")
         else:
             layout.prop(context.window_manager, "sbvision_port")
             layout.prop(context.window_manager, "sbvision_code")
             layout.operator("sbvision.pair")
-        layout.label(text="No object changes or auto capture")
+        layout.label(text="No object changes or automatic inspection")
 
 
-CLASSES = (SBVISION_OT_pair, SBVISION_OT_capture, SBVISION_OT_disconnect, SBVISION_PT_panel)
+CLASSES = (SBVISION_OT_pair, SBVISION_OT_capture, SBVISION_OT_inspect, SBVISION_OT_disconnect, SBVISION_PT_panel)
 
 
 def register():
