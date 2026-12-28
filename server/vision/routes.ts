@@ -73,12 +73,12 @@ export function installVisionRoutes(app:Express, security:SecurityManager,vault:
   app.post('/vision-bridge/disconnect',bridge(req=>{broker.disconnect(token(req),req.body?.identity);return {stopped:true};}));
   // Internal handoff only. The model service must read the exact live frame;
   // no client-supplied pixels or labels can establish camera provenance.
-  const readCapture = (req:Request,id:string):CameraCaptureEvidence => {
+  const readCapture = (req:Request,id:string,inspectionId?:string):CameraCaptureEvidence => {
     if(!isVisionLoopback(req)||(req.headers.origin&&req.headers.origin!=='http://'+req.headers.host)||
       req.headers['sec-fetch-site']==='cross-site')throw new Error('Camera analysis requires direct loopback.');
     const owner=scope(req).owner;
     const provenance=broker.captureProvenance(owner,id);
-    return {provenance,readImage:()=>{
+    return {provenance,scene:inspectionId?broker.sceneAnalysisEvidence(owner,id,inspectionId):undefined,readImage:()=>{
       const f=broker.frame(owner,id);
       const mimeType=f.mime;
       const ext=mimeType==='image/png'?'png':mimeType==='image/jpeg'?'jpg':'webp';
