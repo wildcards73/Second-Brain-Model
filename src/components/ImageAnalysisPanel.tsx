@@ -8,8 +8,9 @@ const box='min-w-0 rounded-xl border border-cyan-500/25 bg-[#071321] p-4 space-y
 const button='inline-flex items-center justify-center gap-2 rounded-lg border border-cyan-500/35 bg-[#0b1930] text-cyan-100 px-3 py-2 text-xs font-semibold hover:border-cyan-300 disabled:opacity-40 disabled:cursor-not-allowed';
 const input='w-full rounded-lg border border-cyan-500/25 bg-[#040d1b] px-3 py-2 text-sm text-white placeholder:text-slate-500';
 const primary=button+' !bg-cyan-500/15 !border-cyan-400/60';
-async function request<T>(route:string,body?:object,signal?:AbortSignal):Promise<T>{
-  const res=await apiFetch('/api/images/'+route,body?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body),signal}:{signal});
+async function imageRequest<T>(route:string,body?:object,signal?:AbortSignal,clientId?:string):Promise<T>{
+  const headers:Record<string,string>={...(body?{'Content-Type':'application/json'}:{}),...(clientId?{'X-Vision-Client':clientId}:{})};
+  const res=await apiFetch('/api/images/'+route,{...(body?{method:'POST',body:JSON.stringify(body)}:{}),headers,signal,cache:'no-store'});
   const data=await res.json();
   if(!res.ok)throw new Error(data.error||'Image request failed.');
   return data as T;
@@ -25,17 +26,19 @@ type DocumentVisual = {
   onAdd: (review:ImageFindings, preview:ImageAnalysisPreview)=>void;
   onBack: ()=>void;
 };
-export function ImageAnalysisPanel({documentVisual,initialPageUrl='',onVaultChanged,onOpenVaultNote}:{documentVisual?:DocumentVisual;initialPageUrl?:string;onVaultChanged?:()=>void;onOpenVaultNote?:(path:string)=>void}){
+type LiveCamera = {image:AnalysisImage;commandId:string;clientId:string;onBack:()=>void};
+export function ImageAnalysisPanel({documentVisual,liveCamera,initialPageUrl='',onVaultChanged,onOpenVaultNote}:{documentVisual?:DocumentVisual;liveCamera?:LiveCamera;initialPageUrl?:string;onVaultChanged?:()=>void;onOpenVaultNote?:(path:string)=>void}){
+  const request=<T,>(route:string,body?:object,signal?:AbortSignal)=>imageRequest<T>(route,body,signal,liveCamera?.clientId);
   const [source,setSource]=useState<'file'|'web'|'saved'>(initialPageUrl?'web':'file');
   const [page,setPage]=useState(initialPageUrl);
   const [direct,setDirect]=useState('');
   const [results,setResults]=useState<{pageUrl:string;candidates:WebImageCandidate[]}|null>(null);
-  const [image,setImage]=useState<AnalysisImage|null>(documentVisual?.image??null);
+  const [image,setImage]=useState<AnalysisImage|null>(liveCamera?.image??documentVisual?.image??null);
   const [runtime,setRuntime]=useState<VisionModelStatus|null>(null);
   const [model,setModel]=useState('');
   const [preset,setPreset]=useState<ImagePreset>(documentVisual?'document':'general');
   const [analysisMode,setAnalysisMode]=useState<ImageAnalysisMode>('direct');
-  const [resolution,setResolution]=useState<'balanced'|'original'>('balanced');
+  const [resolution,setResolution]=useState<'balanced'|'original'>(liveCamera?'original':'balanced');
   const [region,setRegion]=useState<ImageRegion|null>(null);
   const [analyzedRegion,setAnalyzedRegion]=useState<ImageRegionInput|undefined>();
   const [savedNotes,setSavedNotes]=useState<SavedImageNote[]>([]);
@@ -47,7 +50,7 @@ export function ImageAnalysisPanel({documentVisual,initialPageUrl='',onVaultChan
   const [compareMode,setCompareMode]=useState<'web'|'pasted'>('web');
   const [compareUrl,setCompareUrl]=useState('');
   const [compareText,setCompareText]=useState('');
-  const [focus,setFocus]=useState('');
+  const [focus,setFocus]=useState(liveCamera?'Describe the visible scene, objects, apparent shapes, and any visible issues. Separate observation from interpretation.':'');
   const [preview,setPreview]=useState<ImageAnalysisPreview|null>(null);
   const [privateNote,setPrivateNote]=useState(true);
   const [saved,setSaved]=useState<{relativePath:string;attachmentPath:string;reanalysis?:boolean}|null>(null);
@@ -121,8 +124,9 @@ export function ImageAnalysisPanel({documentVisual,initialPageUrl='',onVaultChan
       '\nVerify local vision support and no cloud forwarding. '+(analysisMode==='detailed'?'One local retry may occur if the model returns incomplete JSON. ':'Direct mode makes one request. ')+'Nothing will be saved yet.'))return;
     void run(analysisMode==='direct'?'Checking model and analyzing image…':'Checking model and running detailed analysis…',async()=>{
       clearFinding();
-      const crop=await prepareAnalysisRegion(image,region,resolution==='balanced'?1024:null);
-      const next=await request<ImageAnalysisPreview>('analyze',{image,region:crop,target,preset,analysisMode,model:model.trim(),endpoint:runtime.endpoint,focus,requireModelAvailable:true,confirmed:true});
+      const crop=liveCamera?undefined:await prepareAnalysisRegion(image,region,resolution==='balanced'?1024:null);
+      const sourceInput=liveCamera?{captureId:liveCamera.commandId}:{image,region:crop,target};
+      const next=await request<ImageAnalysisPreview>('analyze',{...sourceInput,preset,analysisMode,model:model.trim(),endpoint:runtime.endpoint,focus,requireModelAvailable:true,confirmed:true});
       setAnalyzedRegion(crop);setPreview(next);setReviewed(next.findings);
     });
   };
@@ -137,7 +141,7 @@ export function ImageAnalysisPanel({documentVisual,initialPageUrl='',onVaultChan
   const save=()=>{
     if(!image||!preview||!reviewed||!window.confirm(target?'Append these approved findings to the existing image note? Earlier analysis and current note permissions are retained.':'Save the displayed findings and a copy of the image in the active local vault?\n'+(privateNote?'The note will be marked local-only.':'The note may be retrieved by agents or cloud providers according to your existing permissions.')))return;
     void run(target?'Appending approved image reanalysis…':'Saving local image note…',async()=>{
-      const result=await request<{relativePath:string;attachmentPath:string;reanalysis?:boolean}>('save',{image,preview,region:analyzedRegion,reviewedFindings:cleaned(),verification:comparison||undefined,privateNote,confirmed:true});
+      const result=await request<{relativePath:string;attachmentPath:string;reanalysis?:boolean}>('save',{...(liveCamera?{}:{image,region:analyzedRegion,verification:comparison||undefined}),preview,reviewedFindings:cleaned(),privateNote:liveCamera?true:privateNote,confirmed:true});
       setSaved(result);setEditing(false);onVaultChanged?.();
       if(source==='saved'){const r=await request<{notes:SavedImageNote[]}>('saved');setSavedNotes(r.notes);}
     });
@@ -151,7 +155,13 @@ export function ImageAnalysisPanel({documentVisual,initialPageUrl='',onVaultChan
     {busy&&<div role="status" className="rounded-lg border border-cyan-500/30 p-3 text-sm text-cyan-100 flex items-center gap-2"><Loader2 className="size-4 animate-spin"/>{busy}</div>}
     <div className="grid grid-cols-1 xl:grid-cols-[minmax(0,0.9fr)_minmax(0,1.1fr)] gap-4 items-start">
       <section className={box}>
-        {documentVisual ? <div className="space-y-2">
+        {liveCamera ? <div className="space-y-2">
+          <h3 className="text-sm font-semibold text-cyan-100">Verified camera source</h3>
+          <p className="text-xs text-slate-300">Analyze the original camera frame locally. Replacing the frame, disconnecting or expiry invalidates this review. Saving requires approval.</p>
+          <button type="button" disabled={!!busy} className={button} onClick={()=>{
+            if(!preview||saved||window.confirm('Discard unsaved camera findings and return to preview?')) liveCamera.onBack();
+          }}>Back to camera preview</button>
+        </div> : documentVisual ? <div className="space-y-2">
           <h3 className="text-sm font-semibold text-cyan-100 break-all">{documentVisual.image.name}</h3>
           <p className="text-xs text-slate-300">Select a region for a chart or diagram, or analyze the entire visual. Review findings before adding them to your draft.</p>
           <button type="button" disabled={!!busy} className={button} onClick={()=>{
@@ -188,7 +198,7 @@ export function ImageAnalysisPanel({documentVisual,initialPageUrl='',onVaultChan
         </div>}
         </>}
         {image&&<div className="space-y-2 rounded-lg bg-[#040d1b] p-3 border border-slate-700">
-          <ImageRegionViewer key={image.name+':'+image.data.slice(-64)+':'+image.data.length} image={image} region={region} disabled={!!busy} onRegion={next=>{setRegion(next);clearFinding();}}/>
+          {liveCamera?<img className="max-h-80 max-w-full mx-auto object-contain" alt="Verified camera frame under review" src={'data:'+image.mimeType+';base64,'+image.data}/>:<ImageRegionViewer key={image.name+':'+image.data.slice(-64)+':'+image.data.length} image={image} region={region} disabled={!!busy} onRegion={next=>{setRegion(next);clearFinding();}}/>}
           <p className="text-sm font-medium text-white break-all">{image.name}</p>
           {image.caption&&<p className="text-xs text-slate-300 break-words">Source caption: {image.caption}</p>}
           {image.pageUrl&&<p className="text-xs break-all text-slate-400">{image.pageUrl}</p>}
@@ -215,8 +225,8 @@ export function ImageAnalysisPanel({documentVisual,initialPageUrl='',onVaultChan
           <label className="block text-xs text-slate-300">Analysis mode<select className={input+' mt-1'} value={analysisMode} disabled={!!busy} onChange={e=>{setAnalysisMode(e.target.value as ImageAnalysisMode);clearFinding();}}><option value="direct">Direct analysis (recommended)</option><option value="detailed">Detailed analysis</option></select></label>
           <p className="text-xs text-slate-400">{analysisMode==='direct'?'Concise image review with one request. No extra prompt or forced JSON required.':'More thorough structured findings; may take longer and retry incomplete JSON once.'}</p>
           <label className="block text-xs text-slate-300">Analysis preset<select className={input+' mt-1'} value={preset} disabled={!!busy} onChange={e=>{setPreset(e.target.value as ImagePreset);clearFinding();}}>{IMAGE_PRESETS.map(item=><option key={item.id} value={item.id}>{item.label}</option>)}</select></label>
-          <label className="block text-xs text-slate-300">Analysis resolution<select className={input+' mt-1'} value={resolution} disabled={!!busy} onChange={e=>{setResolution(e.target.value as 'balanced'|'original');clearFinding();}}><option value="balanced">Balanced — up to 1024 px per side</option><option value="original">Original detail</option></select></label>
-          <p className="text-xs text-slate-400">Balanced reduces large model inputs, keeping your original image unchanged. Use a selected region or Original detail for small labels.</p>
+          {!liveCamera&&<><label className="block text-xs text-slate-300">Analysis resolution<select className={input+' mt-1'} value={resolution} disabled={!!busy} onChange={e=>{setResolution(e.target.value as 'balanced'|'original');clearFinding();}}><option value="balanced">Balanced — up to 1024 px per side</option><option value="original">Original detail</option></select></label>
+          <p className="text-xs text-slate-400">Balanced reduces large model inputs, keeping your original image unchanged. Use a selected region or Original detail for small labels.</p></>}
           <label className="block text-xs text-slate-300">What should the model look for? (optional)<textarea className={input+' mt-1 min-h-20 resize-y'} disabled={!!busy} maxLength={500} value={focus} onChange={e=>{setFocus(e.target.value);clearFinding();}} placeholder="Example: Explain the diagram, extract labels and read chart values."/></label>
           <button type="button" className={primary+' w-full'} disabled={!!busy||!image||!!blocked} onClick={analyze}><Eye className="size-4"/>{region?'Analyze selected region':'Analyze whole image'}</button>
         </div>
@@ -239,8 +249,8 @@ export function ImageAnalysisPanel({documentVisual,initialPageUrl='',onVaultChan
           </>}
           {([['Visible observations','observations'],['Interpretation (not verified fact)','interpretation'],['Limitations & uncertainties','limitations']] as const).map(([title,key])=><div key={key} className="space-y-2"><h4 className="text-xs font-semibold text-cyan-200">{title}</h4>{editing?<textarea aria-label={title} className={input+' min-h-24'} disabled={!!busy} value={reviewed[key].join('\n')} onChange={e=>editField(key,e.target.value.split('\n'))} placeholder="One item per line (up to 12)"/>:reviewed[key].filter(Boolean).length?<ul className="list-disc pl-5 space-y-1 text-sm text-slate-200">{reviewed[key].filter(Boolean).map((item,i)=><li key={i} className="whitespace-pre-wrap break-words">{item}</li>)}</ul>:<p className="text-xs text-slate-400">None reported.</p>}</div>)}
           {JSON.stringify(reviewed)!==JSON.stringify(preview.findings)&&<p className="text-xs text-cyan-200">Edited findings will be saved as user-corrected extraction.</p>}
-          <p className="text-xs text-amber-200">Compare against the image before saving. Vision models may misread text or invent details. The original signed preview expires after 15 minutes.</p>
-          {!documentVisual&&!saved&&<details className="rounded-lg border border-cyan-500/25 p-3 space-y-3" open={comparison?true:undefined}>
+          <p className="text-xs text-amber-200">Compare against the image before saving. Vision models may misread text or invent details. {liveCamera?'The review ends when this frame or camera session expires.':'The original signed preview expires after 15 minutes.'}</p>
+          {!liveCamera&&!documentVisual&&!saved&&<details className="rounded-lg border border-cyan-500/25 p-3 space-y-3" open={comparison?true:undefined}>
             <summary className="cursor-pointer font-semibold text-sm text-white">Compare with source text (optional)</summary>
             <p className="text-xs text-slate-400">Compare current findings with one public page, or paste a relevant excerpt from a paper or other document. This is an AI-assisted check, not a guarantee of correctness.</p>
             <div className="grid grid-cols-2 gap-2">{(['web','pasted'] as const).map(mode=><button key={mode} type="button" className={compareMode===mode?primary:button} disabled={!!busy||(mode==='web'&&!!target&&!targetNetworkAllowed)} aria-pressed={compareMode===mode} onClick={()=>{setCompareMode(mode);setComparison(null);}}>{mode==='web'?'Public webpage':'Paste excerpt'}</button>)}</div>
@@ -261,8 +271,8 @@ export function ImageAnalysisPanel({documentVisual,initialPageUrl='',onVaultChan
             onClick={()=>{try{documentVisual.onAdd(cleaned(),preview);}catch(e){setError((e as Error).message);}}}>
             Add reviewed findings to document
           </button> : !saved?<div className="rounded-lg border border-cyan-500/25 p-3 space-y-2">
-            {target?<p className="text-xs text-slate-300">Append an approved reanalysis without changing the note's existing permissions or earlier findings.</p>:<label className="flex items-start gap-2 text-xs text-slate-200"><input type="checkbox" checked={privateNote} disabled={!!busy} onChange={e=>setPrivateNote(e.target.checked)}/><span>Mark this note local-only under the current privacy policy. Uncheck to use ordinary vault permissions.</span></label>}
-            <button type="button" className={primary} disabled={!!busy} onClick={save}><CheckCircle2 className="size-4"/>{target?'Approve & append reanalysis':'Approve & save to Sources'}</button>
+            {liveCamera?<p className="text-xs text-emerald-200">Camera findings and the original snapshot will be saved as local-only visual memory in Sources. No cloud or agent sharing is enabled by this action.</p>:target?<p className="text-xs text-slate-300">Append an approved reanalysis without changing the note's existing permissions or earlier findings.</p>:<label className="flex items-start gap-2 text-xs text-slate-200"><input type="checkbox" checked={privateNote} disabled={!!busy} onChange={e=>setPrivateNote(e.target.checked)}/><span>Mark this note local-only under the current privacy policy. Uncheck to use ordinary vault permissions.</span></label>}
+            <button type="button" className={primary} disabled={!!busy} onClick={save}><CheckCircle2 className="size-4"/>{liveCamera?'Approve & save visual memory':target?'Approve & append reanalysis':'Approve & save to Sources'}</button>
           </div>:<div role="status" className="rounded-lg border border-emerald-500/40 p-3 text-xs space-y-2">
             <p className="text-emerald-200 flex items-center gap-1.5"><CheckCircle2 className="size-4"/>{saved.reanalysis?'Approved reanalysis appended to existing note':'Saved searchable Markdown note and local image copy'}</p><p className="text-slate-400 break-all">{saved.relativePath}</p><p className="text-slate-400 break-all">{saved.attachmentPath}</p>
             {saved.reanalysis&&<p className="text-slate-400">Reload the note from Saved images before starting another revision.</p>}
