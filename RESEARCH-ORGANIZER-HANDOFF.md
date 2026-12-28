@@ -1,5 +1,11 @@
 # Research → Knowledge Organizer workflow
 
+## Already saved a research note?
+
+Open the completed research task and choose **Send to Knowledge Organizer**. Confirm the profile, then choose **Open Organizer review** and **Start**. The app rechecks the receipt and access. A skipped handoff can be retried after resolving the issue. Each research task can queue one review. No research rerun or new note is needed.
+
+For future research, select the follow-up profile under **After verified research** and choose **Save as default**. This browser remembers only the profile ID. You can override it for one task or select **No follow-up review** and **Clear default**. Existing tasks keep their original choice.
+
 ## Use the workflow
 
 1. Open **Tasks & Agents → Task Center**, choose **Research task**, and select the registered Research Agent with **Research profile — configured + observed** tool scope and required MCP save/readback enabled.
