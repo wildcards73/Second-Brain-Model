@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import {
-  Archive, GraduationCap, Bot, CalendarDays, ClipboardCheck, ChartNoAxesCombined, ChevronDown, Compass, FileSearch,
+  Archive, GraduationCap, Camera, Bot, CalendarDays, ClipboardCheck, ChartNoAxesCombined, ChevronDown, Compass, FileSearch,
   FolderKanban, FolderSync, Globe, House, ListTodo, Menu, MessageSquare, Network, PanelLeftClose,
   PanelLeftOpen, Settings, Target, type LucideIcon,
 } from 'lucide-react';
@@ -21,6 +21,7 @@ export const workspaceNavigation: Group[] = [
   ] },
   { label: 'Research', items: [
     { id: 'sources-web', label: 'Web, YouTube & Sources', icon: Globe },
+    { id: 'vision', label: 'Vision & Interaction', icon: Camera },
   ] },
   { label: 'Tasks & Agents', items: [
     { id: 'tasks', label: 'Task Center', icon: ListTodo },
