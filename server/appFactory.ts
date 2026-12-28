@@ -402,8 +402,8 @@ export function createSecondBrainApp(
   const maintenance = installKnowledgeMaintenance(app, db, vault, security, organizerReadContext, assertSameOrigin, options.maintenanceSourceReaderForTest);
 
   installDocuments(app, vault, security, assertSameOrigin, db, path => organizerReadContext().isHiddenPath(path));
-  installImageAnalysis(app,db,vault,security,providers,assertSameOrigin,organizerReadContext,options.imagePublicFetchForTest);
   const vision = installVisionRoutes(app,security,vault);
+  installImageAnalysis(app,db,vault,security,providers,assertSameOrigin,organizerReadContext,options.imagePublicFetchForTest,vision.readCapture);
 
   // Home is a same-origin, authenticated local snapshot. No gateway queries,
   // source requests, task dispatch, approval or index refresh are performed.

@@ -83,3 +83,20 @@ test('failed capture is not a frame; a new request clears previous image; discon
   assert.equal(broker.status(owner).frame,undefined);
   broker.disconnect(token,identity);assert.equal(broker.hasGrant(),false);
 });
+
+test('internal capture receipt is server-owned, defensive, and revoked with its frame',()=>{
+  const {broker,pair,request,response,advance}=setup();const {token}=pair();
+  request();const c=broker.poll(token,identity).command!;
+  assert.throws(()=>broker.captureProvenance(owner,c.commandId));
+  broker.submit(token,identity,response(c));
+  const receipt=broker.captureProvenance(owner,c.commandId);
+  assert.equal(receipt.commandId,c.commandId);
+  assert.equal(receipt.sessionId,c.sessionId);
+  assert.equal(receipt.projectId,identity.projectId);
+  assert.equal(receipt.sha256,createHash('sha256').update(png).digest('hex'));
+  receipt.projectId='forged';
+  assert.equal(broker.captureProvenance(owner,c.commandId).projectId,identity.projectId);
+  assert.throws(()=>broker.captureProvenance('other',c.commandId));
+  advance(1000);request();
+  assert.throws(()=>broker.captureProvenance(owner,c.commandId));
+});

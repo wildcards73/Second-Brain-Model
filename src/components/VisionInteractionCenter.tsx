@@ -1,19 +1,22 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Camera, ShieldCheck, Link2, Square, Download } from 'lucide-react';
 import { apiFetch } from '../utils/securityClient';
+import { ImageAnalysisPanel } from './ImageAnalysisPanel';
+import type { AnalysisImageMime } from '../types/imageAnalysis';
 
 type Status = { adapters:{adapterId:string;label:string;available:boolean}[];
   state:'idle'|'pairing'|'connected'; occupied:boolean; pending:boolean; expiresAt?:number;
   message?:string; frame?:{id:string;mime:string;width:number;height:number;capturedAtMs:number;sha256:string} };
-type Frame = {id:string;mime:string;data:string};
+type Frame = {id:string;mime:AnalysisImageMime;data:string};
 const button = 'inline-flex items-center gap-2 rounded-lg border border-cyan-500/35 bg-[#0b1930] px-3 py-2 text-xs font-semibold text-cyan-100 hover:border-cyan-300 disabled:opacity-40';
 const panel = 'rounded-xl border border-cyan-500/25 bg-[#071321] p-4 space-y-3';
 
-export function VisionInteractionCenter({simulation}:{simulation:boolean}) {
+export function VisionInteractionCenter({simulation,onVaultChanged,onOpenVaultNote}:{simulation:boolean;onVaultChanged?:()=>void;onOpenVaultNote?:(path:string)=>void}) {
   const [client] = useState(()=>crypto.randomUUID());
   const [status,setStatus] = useState<Status|null>(null);
   const [frame,setFrame] = useState<Frame|null>(null);
   const [code,setCode] = useState('');
+  const [reviewId,setReviewId] = useState<string|null>(null);
   const [error,setError] = useState('');
   const [busy,setBusy] = useState(false);
   const owned = useRef(false);
@@ -40,14 +43,14 @@ export function VisionInteractionCenter({simulation}:{simulation:boolean}) {
           if(controller.signal.aborted||n!==epoch.current||running.current)return;
           setStatus(next);
           if(next.state!=='pairing')setCode('');
-          if(!next.frame){frameId.current='';setFrame(null);}
+          if(!next.frame){frameId.current='';setFrame(null);setReviewId(null);}
           else if(next.frame.id!==frameId.current){
             const image=await call<Frame>('frame/'+encodeURIComponent(next.frame.id),false,controller.signal);
             if(!controller.signal.aborted&&n===epoch.current&&!running.current){frameId.current=image.id;setFrame(image);}
           }
         }
       }catch(e){
-        if(!controller.signal.aborted&&n===epoch.current){setStatus(null);setFrame(null);frameId.current='';setCode('');setError(e instanceof Error?e.message:'Connection unavailable');}
+        if(!controller.signal.aborted&&n===epoch.current){setStatus(null);setFrame(null);setReviewId(null);frameId.current='';setCode('');setError(e instanceof Error?e.message:'Connection unavailable');}
       }finally{if(!controller.signal.aborted)timer=setTimeout(update,1200);}
     };
     void update();
@@ -64,7 +67,7 @@ export function VisionInteractionCenter({simulation}:{simulation:boolean}) {
         owned.current=true;
         const p=await call<{code:string}>('pairing',true);setCode(p.code);
       } else {
-        await call(path,true);setCode('');setFrame(null);frameId.current='';
+        await call(path,true);setCode('');setFrame(null);setReviewId(null);frameId.current='';
         if(path==='stop')owned.current=false;
       }
       setStatus(await call<Status>('status'));
@@ -73,6 +76,7 @@ export function VisionInteractionCenter({simulation}:{simulation:boolean}) {
   };
   if(simulation)return <div className="p-4 text-sm text-slate-300">Vision &amp; Interaction is restricted to My Brain. Switch to a personal vault to connect an application.</div>;
   const image = frame && status?.frame?.id===frame.id ? 'data:'+frame.mime+';base64,'+frame.data : null;
+  const reviewing=Boolean(image&&frame&&reviewId===frame.id);
   return <div className="h-full overflow-y-auto p-4 space-y-4 text-slate-200">
     <div className="flex items-center gap-2 text-sm text-cyan-200"><ShieldCheck className="size-5"/> Local camera snapshots · Read-only · No automatic analysis or storage</div>
     <div className="grid gap-4 xl:grid-cols-[minmax(240px,320px)_minmax(0,1fr)]">
@@ -88,13 +92,19 @@ export function VisionInteractionCenter({simulation}:{simulation:boolean}) {
         <p className="text-xs text-slate-400">Install adapters/blender/second_brain_vision.py from this repository. One connection, up to 15 minutes. Object interaction is not enabled.</p>
       </section>
       <section className={panel}>
-        <div className="flex flex-wrap items-center justify-between gap-2"><h2 className="font-semibold text-white">Camera preview</h2><button className={button} disabled={busy||status?.state!=='connected'||status.pending} onClick={()=>void action('capture')}><Camera className="size-4"/> Request frame</button></div>
+        <div className="flex flex-wrap items-center justify-between gap-2"><h2 className="font-semibold text-white">Camera preview</h2><button className={button} disabled={busy||reviewing||status?.state!=='connected'||status.pending} onClick={()=>void action('capture')}><Camera className="size-4"/> Request frame</button></div>
+        {reviewing&&frame?<ImageAnalysisPanel key={frame.id} liveCamera={{
+          image:{name:'blender-camera-'+frame.id+(frame.mime==='image/png'?'.png':frame.mime==='image/jpeg'?'.jpg':'.webp'),mimeType:frame.mime,data:frame.data},
+          commandId:frame.id,clientId:client,onBack:()=>setReviewId(null)
+        }} onVaultChanged={onVaultChanged} onOpenVaultNote={onOpenVaultNote}/>:<>
         <div className="min-h-52 grid place-items-center rounded-lg border border-slate-700/50 bg-[#040d1b] overflow-hidden">
           {image?<img src={image} alt="Verified Blender scene camera capture" className="max-h-[65vh] max-w-full object-contain"/>:<p className="p-5 text-sm text-slate-400 text-center">Pair Blender, request a frame, then click Capture requested frame in its Second Brain panel.</p>}
         </div>
         {status?.message&&<p className="text-sm text-cyan-100" role="status">{status.message}</p>}
         {image&&status?.frame&&<div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-400"><span>{status.frame.width} × {status.frame.height} · {new Date(status.frame.capturedAtMs).toLocaleTimeString()}</span><a className={button} href={image} download={'blender-camera-'+status.frame.id+(frame?.mime==='image/png'?'.png':frame?.mime==='image/jpeg'?'.jpg':'.webp')}><Download className="size-4"/> Download snapshot</a></div>}
-        <p className="text-xs text-slate-400">Preview is held in memory only. Download is explicit. Local model analysis and visual memory integration follow in Phase 1A.2.</p>
+        {image&&frame&&<button className={button} disabled={busy||status?.state!=='connected'} onClick={()=>setReviewId(frame.id)}>Review with local AI</button>}
+        <p className="text-xs text-slate-400">Preview is held in memory only. Analyze with your selected local model, review findings, and explicitly approve saving visual memory. No automatic storage.</p>
+        </>}
       </section>
     </div>
     {error&&<p role="alert" className="rounded border border-amber-400/40 p-3 text-sm text-amber-200">{error}</p>}

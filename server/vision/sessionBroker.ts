@@ -1,6 +1,7 @@
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { AdapterRegistry, PLANNED_ADAPTERS } from './adapterRegistry.ts';
 import { CaptureLedger, VISION_LIMITS, type ImageValidator, type VerifiedCapture } from './protocol.ts';
+import type { CameraCaptureProvenance } from '../../src/types/imageAnalysis.ts';
 import type { AdapterManifest, CaptureCommand, VisionIdentity, VisionSource } from '../../src/types/vision.ts';
 
 export const BLENDER_CAMERA_MANIFEST: AdapterManifest = {
@@ -143,6 +144,14 @@ export class VisionSessionBroker {
       throw e;
     }
     return {accepted:true};
+  }
+  captureProvenance(owner: string, id: string): CameraCaptureProvenance {
+    const a = this.owned(owner);
+    const f = a.frame;
+    if (!f || f.commandId !== id) throw new Error('Frame no longer available');
+    return {adapterId:f.identity.adapterId,instanceId:f.identity.instanceId,projectId:f.identity.projectId,
+      revision:f.identity.revision,mode:f.identity.mode,sessionId:f.sessionId,commandId:f.commandId,
+      sourceId:f.sourceId,capturedAtMs:f.capturedAtMs,width:f.width,height:f.height,sha256:f.sha256};
   }
   frame(owner: string, id: string) {
     const a = this.owned(owner);

@@ -3184,7 +3184,7 @@ export default function App() {
                 <LearningWorkspace key={JSON.stringify([workspaceMode,vaultStatus?.vaultPath])}
                   openTask={openHomeTask} connections={()=>openSettings('connections')} />
               ) : centerTab === 'vision' ? (
-                <VisionInteractionCenter key={JSON.stringify([workspaceMode,vaultStatus?.vaultPath])} simulation={workspaceMode==='simulation'} />
+                <VisionInteractionCenter key={JSON.stringify([workspaceMode,vaultStatus?.vaultPath])} simulation={workspaceMode==='simulation'} onVaultChanged={()=>void syncVaultToMap()} onOpenVaultNote={handleOpenVaultNoteFromUi} />
               ) : centerTab === 'maintenance' ? (
                 <KnowledgeMaintenance initialNoteId={maintenanceFocus} initialDraft={maintenanceInitialDraft} onStageApproval={stageMaintenanceApproval} onBack={() => navigate('vault-search')} onVaultChanged={() => void syncVaultToMap()} />
               ) : centerTab === 'settings' ? (

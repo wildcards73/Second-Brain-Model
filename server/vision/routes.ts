@@ -4,6 +4,7 @@ import type { SecurityManager } from '../security.ts';
 import type { VaultManager } from '../vaultManager.ts';
 import { validateImage } from '../imageAnalysis.ts';
 import { VisionSessionBroker } from './sessionBroker.ts';
+import type { CameraCaptureEvidence } from '../../src/types/imageAnalysis.ts';
 
 export function isVisionLoopback(req: Request) {
   return ['127.0.0.1','::1','::ffff:127.0.0.1'].includes(req.socket.remoteAddress || '') &&
@@ -66,5 +67,20 @@ export function installVisionRoutes(app:Express, security:SecurityManager,vault:
   app.post('/vision-bridge/poll',bridge(req=>broker.poll(token(req),req.body?.identity)));
   app.post('/vision-bridge/result',bridge(req=>broker.submit(token(req),req.body?.identity,req.body?.result)));
   app.post('/vision-bridge/disconnect',bridge(req=>{broker.disconnect(token(req),req.body?.identity);return {stopped:true};}));
-  return {revoke:()=>broker.revoke()};
+  // Internal handoff only. The model service must read the exact live frame;
+  // no client-supplied pixels or labels can establish camera provenance.
+  const readCapture = (req:Request,id:string):CameraCaptureEvidence => {
+    if(!isVisionLoopback(req)||(req.headers.origin&&req.headers.origin!=='http://'+req.headers.host)||
+      req.headers['sec-fetch-site']==='cross-site')throw new Error('Camera analysis requires direct loopback.');
+    const owner=scope(req).owner;
+    const provenance=broker.captureProvenance(owner,id);
+    return {provenance,readImage:()=>{
+      const f=broker.frame(owner,id);
+      const mimeType=f.mime;
+      const ext=mimeType==='image/png'?'png':mimeType==='image/jpeg'?'jpg':'webp';
+      return {name:provenance.adapterId+'-camera-'+id+'.'+ext,mimeType,data:f.data};
+    }};
+  };
+  return {revoke:()=>broker.revoke(),readCapture};
+
 }
