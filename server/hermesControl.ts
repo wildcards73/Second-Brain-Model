@@ -240,6 +240,28 @@ export class HermesControl {
     } else this.save(task);
   }
 
+  queueOrganizerReview(id: string, profileId: unknown, confirmed: boolean): HermesTask {
+    const task = this.get(id);
+    if (!confirmed || typeof profileId !== 'string' || !profileId.trim()) {
+      throw new HermesControlError(400, 'Confirm the review and select a Knowledge Organizer profile.');
+    }
+    if (task.status !== 'completed' || task.toolScope !== 'profile_research' ||
+        !task.research?.requireStorage || task.storageVerification?.status !== 'verified') {
+      throw new HermesControlError(409, 'This requires completed research with verified vault storage.');
+    }
+    if (task.organizerHandoff && task.organizerHandoff.status !== 'skipped') {
+      throw new HermesControlError(409, 'This task already has an Organizer follow-up.');
+    }
+    const target = this.resolveProfile(profileId);
+    if (target.purpose !== 'knowledge' || target.id === 'default') {
+      throw new HermesControlError(400, 'Select a dedicated Knowledge Organizer profile for the handoff.');
+    }
+    task.organizerHandoff = { profileId: target.id, profileLabel: target.label, status: 'waiting' };
+    task.updatedAt = now();
+    this.finishHandoff(task, false);
+    return this.asPublic(task);
+  }
+
   // Queue locally only. The parent and child are saved together, and an
   // explicit start is still required. No research transcript is forwarded.
   private finishHandoff(task: StoredTask, wasStopping: boolean) {

@@ -22,6 +22,7 @@ import {
   type StructuredInlinePart,
 } from './providers/adapters.ts';
 import { isSafeEndpointUrl } from './providers/localModelDiscovery.ts';
+import { installWebSearch } from './webSearch.ts';
 import { type CrawlScopeConfig, WebCrawlerService } from './crawler.ts';
 import { buildTimestampUrl, YouTubeResearchService } from './youtube.ts';
 import { PluginManager } from './plugins.ts';
@@ -3490,6 +3491,11 @@ export function createSecondBrainApp(
     if (!assertSameOrigin(req, res)) return;
     try { res.status(201).json(hermesControl.queue(req.body ?? {})); } catch (error) { hermesError(res, error); }
   });
+  app.post('/api/hermes/tasks/:id/organizer-review', (req, res) => {
+    if (!assertSameOrigin(req, res)) return;
+    try { res.json(hermesControl.queueOrganizerReview(req.params.id, req.body?.profileId, req.body?.confirmed === true)); }
+    catch (error) { hermesError(res, error); }
+  });
   app.post('/api/hermes/tasks/:id/start', async (req, res) => {
     if (!assertSameOrigin(req, res)) return;
     try { res.json(await hermesControl.start(req.params.id, req.body?.confirmed === true, req.body?.webApproved === true)); } catch (error) { hermesError(res, error); }
@@ -3818,6 +3824,8 @@ export function createSecondBrainApp(
     const existing = crawler.checkExistingUrl(String(req.body?.url ?? ''));
     res.json({ existing: existing ? attachNotePaths([existing])[0] : null });
   });
+
+  installWebSearch(app, () => security.getPolicy().blockAllCloudAi);
 
   app.post('/api/sources/web/crawl', async (req, res) => {
     try {

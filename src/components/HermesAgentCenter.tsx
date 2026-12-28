@@ -93,7 +93,8 @@ export function AgentsWorkspace({ section, onOpenTasks, onOpenApprovals, onOpenS
   const composeProfile = profiles?.profiles.find(p => p.id === profileId);
   const webTutor = composeProfile?.purpose === 'learning_web';
   const tutoring = webTutor || composeProfile?.purpose === 'learning';
-  const knowledgeProfile = profiles?.profiles.find(p => p.purpose === 'knowledge' && p.routing !== 'default' && p.keyConfigured);
+  const organizers = profiles?.profiles.filter(p => p.purpose === 'knowledge' && p.routing !== 'default' && p.keyConfigured) ?? [];
+  const knowledgeProfile = organizers[0];
 
   const [tasks, setTasks] = useState<HermesTask[]>([]);
   const [selectedId, setSelectedId] = useState('');
@@ -105,7 +106,20 @@ export function AgentsWorkspace({ section, onOpenTasks, onOpenApprovals, onOpenS
   const organizerMode = toolScope === 'profile_organizer';
   const [research, setResearch] = useState<ResearchControls>(defaultResearchControls);
   const [researchDomains, setResearchDomains] = useState('');
-  const [handoffProfileId, setHandoffProfileId] = useState('');
+  const preferenceKey = 'secondbrain.research.organizer';
+  const [savedHandoff, setSavedHandoff] = useState(() => {
+    try { return localStorage.getItem(preferenceKey) || ''; } catch { return ''; }
+  });
+  const [handoffOverride, setHandoffProfileId] = useState<string | null>(null);
+  const savedOrganizer = organizers.find(p => p.id === savedHandoff);
+  const handoffProfileId = handoffOverride ?? savedOrganizer?.id ?? '';
+  const rememberHandoff = () => {
+    try {
+      if (handoffProfileId) localStorage.setItem(preferenceKey, handoffProfileId);
+      else localStorage.removeItem(preferenceKey);
+      setSavedHandoff(handoffProfileId);
+    } catch { setError('Could not save the follow-up default in this browser.'); }
+  };
   const [continuedFrom, setContinuedFrom] = useState<HermesTask | null>(null);
   const [resources, setResources] = useState<HermesHostStats | null>(null);
   const [error, setError] = useState('');
@@ -212,7 +226,7 @@ export function AgentsWorkspace({ section, onOpenTasks, onOpenApprovals, onOpenS
     const role = purpose || profiles?.profiles.find(p=>p.id===id)?.purpose;
     setProfileId(id); setContinuedFrom(null);
     if (role === 'learning'||role === 'learning_web') {
-      setResearchMode(false);setToolScope('unrestricted');setHandoffProfileId('');
+      setResearchMode(false);setToolScope('unrestricted');setHandoffProfileId(null);
       return;
     }
     if (role === 'research' && id !== 'default') { setResearchMode(true); setToolScope('profile_research'); setResearch(prev=>({...prev,requireStorage:true,saveProgress:true})); }
@@ -328,7 +342,7 @@ export function AgentsWorkspace({ section, onOpenTasks, onOpenApprovals, onOpenS
     void mutate('/api/hermes/tasks', { prompt: prompt.trim(), workingFolder: organizerMode || tutoring ? '' : workingFolder.trim(), continueTaskId: continuedFrom?.id, toolScope: webTutor?'tutor_web':tutoring?'tutor':toolScope, profileId,
       ...(toolScope === 'profile_research' && handoffProfileId ? { organizerHandoffProfileId: handoffProfileId } : {}),
       ...(researchMode ? { research: { ...research, allowedDomains, ...(organizerMode ? { requireStorage:false, saveProgress:false, checkExisting:true, stopWhenDone:true } : {}) } } : {}) },
-      task => { select(task.id); setPrompt(''); setWorkingFolder(''); setContinuedFrom(null); setHandoffProfileId(''); setFilter('all'); });
+      task => { select(task.id); setPrompt(''); setWorkingFolder(''); setContinuedFrom(null); setHandoffProfileId(null); setFilter('all'); });
   };
   const taskAction = (task: HermesTask, action: string, confirmation: string, extra: object = {}) => {
     if (!window.confirm(confirmation)) return;
@@ -524,10 +538,16 @@ export function AgentsWorkspace({ section, onOpenTasks, onOpenApprovals, onOpenS
           <label className="block text-xs font-medium text-slate-200">After verified research
             <select value={handoffProfileId} onChange={event => setHandoffProfileId(event.target.value)} className="mt-1.5 w-full rounded-md border border-slate-700 bg-[#07162a] p-2 text-xs">
               <option value="">No follow-up review</option>
-              {profiles?.profiles.filter(p=>p.purpose==='knowledge' && p.routing!=='default' && p.keyConfigured).map(p=><option key={p.id} value={p.id}>Queue review · {p.label}</option>)}
+              {organizers.map(p=><option key={p.id} value={p.id}>Queue review · {p.label}</option>)}
             </select>
           </label>
           <p className="text-[11px] text-slate-400">After a verified save, queue a focused read-only review of the research note. You still confirm Start and all organization changes.</p>
+          <div className="flex flex-wrap items-center gap-2 text-xs text-slate-300">
+            <span>Default in this browser · {savedOrganizer?.label || (savedHandoff ? 'Saved profile unavailable' : 'No follow-up review')}</span>
+            <button type="button" className={normal} disabled={busy || savedHandoff === handoffProfileId} onClick={rememberHandoff}>
+              {handoffProfileId ? 'Save as default' : 'Clear default'}
+            </button>
+          </div>
           {!knowledgeProfile && <p className="text-xs text-amber-200">Register a Knowledge Organizer profile and dedicated read-only MCP credential first.</p>}
         </div>}
         <div className="flex justify-between gap-3 items-center">
@@ -564,11 +584,24 @@ export function AgentsWorkspace({ section, onOpenTasks, onOpenApprovals, onOpenS
       <div className="text-xs text-slate-300">Hermes profile: <strong className="text-cyan-200">{selected.profileLabel || 'Default Hermes'}</strong></div>
       {selected.toolScope && <div className="text-xs text-slate-300">Tool scope: {readable(selected.toolScope)} {selected.admittedToolCount !== undefined ? '· ' + selected.admittedToolCount + ' gateway-reported tools at admission' : ''}</div>}
       <ResearchTaskDetails task={selected} />
+      {selected.toolScope === 'profile_research' && !selected.organizerHandoff && selected.status === 'queued' &&
+        <p className="text-xs text-slate-300">No Organizer follow-up selected. You can queue one after verified storage.</p>}
       {selected.organizerHandoff && <div className="rounded-lg border border-cyan-500/25 bg-[#081524] p-3 text-xs space-y-2">
         <div className="font-semibold text-cyan-100">Organizer follow-up · {selected.organizerHandoff.profileLabel}</div>
         <p className="text-slate-300">{selected.organizerHandoff.message || 'Waiting for verified research completion.'}</p>
         {selected.organizerHandoff.taskId && tasks.some(t=>t.id===selected.organizerHandoff!.taskId) && <button className={normal} onClick={()=>{select(selected.organizerHandoff!.taskId!);void refreshTasks();}}>Open Organizer review</button>}
       </div>}
+      {selected.toolScope === 'profile_research' && selected.status === 'completed' && selected.research?.requireStorage &&
+        selected.storageVerification?.status === 'verified' && (!selected.organizerHandoff || selected.organizerHandoff.status === 'skipped') &&
+        <div className="rounded-lg border border-cyan-500/25 bg-[#081524] p-3 text-xs space-y-2">
+          <p>Queue a read-only review of this verified note. You start the review separately.</p>
+          {organizers.map(p => <button type="button" key={p.id} className={normal} disabled={busy}
+            onClick={() => taskAction(selected, 'organizer-review',
+              `Queue a read-only review of ${selected.storageVerification?.noteId} with ${p.label}? You will start it separately.`, {profileId:p.id})}>
+            {selected.organizerHandoff ? 'Retry with ' : 'Send to '}{p.label}
+          </button>)}
+          {!organizers.length && <button type="button" className={normal} onClick={() => onOpenSettings('connections')}>Set up Knowledge Organizer</button>}
+        </div>}
       {selected.researchSource && <div className="rounded-lg border border-cyan-500/25 bg-[#081524] p-3 text-xs space-y-2"><div className="font-semibold text-cyan-100">Research handoff</div><p className="text-slate-300 break-all">Verified research note: {selected.researchSource.noteId}</p>{tasks.some(t=>t.id===selected.researchSource!.taskId)&&<button className={normal} onClick={()=>{select(selected.researchSource!.taskId);void refreshTasks();}}>View research task</button>}</div>}
       {selected.toolScope==='profile_organizer' && selected.status==='completed' && selected.organizerVerification?.status==='verified' && (onOpenApprovals?<div className="rounded-lg border border-cyan-500/25 p-3 flex flex-wrap items-center justify-between gap-2"><span className="text-sm text-slate-200">Inspect the verified review, preview changes and view decision history.</span><button className={primary} onClick={()=>onOpenApprovals({kind:'organizer',id:selected.id})}>Review in Approvals</button></div>:<OrganizerChangesPanel key={selected.id} taskId={selected.id} onVaultChanged={onOrganizerVaultChanged} />)}
       {selected.error && <div className="text-xs text-rose-200">{selected.error}</div>}

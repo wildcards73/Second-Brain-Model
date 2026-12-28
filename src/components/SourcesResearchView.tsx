@@ -26,6 +26,7 @@ import type {
 } from '../types/brain';
 import type { SelectedBackendTarget } from '../utils/aiProviderSync';
 import { apiFetch } from '../utils/securityClient';
+import { WebSearch } from './WebSearch';
 import { DocumentImportPanel } from './DocumentImportPanel';
 import { ImageAnalysisPanel } from './ImageAnalysisPanel';
 
@@ -76,6 +77,8 @@ export const SourcesResearchView: React.FC<SourcesResearchViewProps> = ({
   const [selectedSourceId, setSelectedSourceId] = useState<string | null>(null);
 
   // Web Crawler form state
+  const importField = React.useRef<HTMLInputElement>(null);
+  const urlCheck = React.useRef(0);
   const [webUrl, setWebUrl] = useState('');
   const [crawlMode, setCrawlMode] = useState<'page' | 'site'>('page');
   const [sameDomainOnly, setSameDomainOnly] = useState(true);
@@ -215,10 +218,9 @@ export const SourcesResearchView: React.FC<SourcesResearchViewProps> = ({
   }, [selectedSourceId, selectedSource?.cards_json]);
 
   const handleCheckExistingUrl = async (urlVal: string) => {
-    if (!urlVal.trim().startsWith('http')) {
-      setExistingMatch(null);
-      return;
-    }
+    const check = ++urlCheck.current;
+    setExistingMatch(null);
+    if (!urlVal.trim().startsWith('http')) return;
     try {
       const res = await apiFetch('/api/sources/web/check-existing', {
         method: 'POST',
@@ -226,9 +228,9 @@ export const SourcesResearchView: React.FC<SourcesResearchViewProps> = ({
         body: JSON.stringify({ url: urlVal.trim() }),
       });
       const data = await res.json();
-      setExistingMatch(data.existing ?? null);
+      if (check === urlCheck.current) setExistingMatch(data.existing ?? null);
     } catch {
-      setExistingMatch(null);
+      if (check === urlCheck.current) setExistingMatch(null);
     }
   };
 
@@ -543,6 +545,13 @@ export const SourcesResearchView: React.FC<SourcesResearchViewProps> = ({
   return (
     <div className="h-full overflow-y-auto p-4 space-y-4 bg-[#040c1a]/60">
       {sourceTabs}
+      <WebSearch importing={crawling} onChoose={url => {
+        handleSelectCrawlMode('page');
+        setWebUrl(url);
+        void handleCheckExistingUrl(url);
+        importField.current?.focus();
+        importField.current?.scrollIntoView({block: 'center'});
+      }}/>
       {/* Import Forms Row */}
       <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
         {/* Website Research & Crawler */}
@@ -565,6 +574,7 @@ export const SourcesResearchView: React.FC<SourcesResearchViewProps> = ({
           <div className="flex items-center gap-2">
             <input
               type="url"
+              ref={importField}
               value={webUrl}
               onChange={(e) => {
                 setWebUrl(e.target.value);

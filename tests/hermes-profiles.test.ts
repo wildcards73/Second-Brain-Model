@@ -342,6 +342,29 @@ test('Profile-specific routes and credentials survive queue, stop, approval, SSE
     states.get('research/'+missingRun.runId)!.status='completed';
     const skipped=await control.list(missing.id);assert.equal(skipped.tasks.find(t=>t.id===missing.id)!.organizerHandoff?.status,'skipped');
     assert(!skipped.tasks.some(t=>t.researchSource?.taskId===missing.id));
+    // A completed, verified task without an initial handoff can queue one locally.
+    const reviewRoute='hermes/tasks/'+queued.id+'/organizer-review';
+    const confirmReview={profileId:knowledge.id,confirmed:true};
+    const submissions=serial;
+    assert.equal((await api(reviewRoute,{profileId:knowledge.id})).status,400);
+    assert.equal((await api(reviewRoute,confirmReview,{Origin:'https://example.org'})).status,403);
+    assert.equal((await api(reviewRoute,{...confirmReview,profileId:dev.id})).status,400);
+    assert.equal((await api('hermes/tasks/'+missing.id+'/organizer-review',confirmReview)).status,409);
+    const savedPath=path.join(vault.getActiveVaultConfig().vaultPath,saved.relativePath);
+    const content=fs.readFileSync(savedPath);
+    try {
+      fs.appendFileSync(savedPath,'\nchanged');
+      const stale=await api(reviewRoute,confirmReview);
+      assert.equal((await stale.json()).organizerHandoff.status,'skipped');
+    } finally { fs.writeFileSync(savedPath,content); }
+    const manualRetry=await api(reviewRoute,confirmReview);
+    assert.equal((await manualRetry.json()).organizerHandoff.status,'queued');
+    assert.equal((await api(reviewRoute,confirmReview)).status,409);
+    const children=(await control.list()).tasks.filter(t=>t.researchSource?.taskId===queued.id);
+    assert.equal(children.length,1);
+    assert.equal(children[0].status,'queued');
+    assert.equal(children[0].researchSource?.noteId,saved.docId);
+    assert.equal(serial,submissions);
     const forgedOrg=control.queue(orgInput);
     const forgedRun=await control.start(forgedOrg.id,true);const forgedRef='knowledge-organizer/'+forgedRun.runId;
     assert((await orgCall('list_notes')).isError); // new task cannot inherit the old binding
