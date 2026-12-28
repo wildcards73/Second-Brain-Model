@@ -61,11 +61,15 @@ export function installVisionRoutes(app:Express, security:SecurityManager,vault:
   app.get('/api/vision/status',local(req=>broker.status(scope(req).owner)));
   app.post('/api/vision/pairing',local(req=>{const result=broker.begin(scope(req));ensureSweep();return result;}));
   app.post('/api/vision/capture',local(req=>broker.request(scope(req).owner)));
+  app.post('/api/vision/inspect',local(req=>broker.requestInspection(scope(req).owner)));
+  app.get('/api/vision/inspection/:id',local(req=>broker.sceneInspection(scope(req).owner,String(req.params.id))));
   app.get('/api/vision/frame/:id',local(req=>broker.frame(scope(req).owner,String(req.params.id))));
   app.post('/api/vision/stop',local(req=>{broker.stop(scope(req).owner);return {stopped:true};}));
   app.post('/vision-bridge/pair',bridge(req=>broker.pair(req.body?.code,req.body?.manifest,req.body?.identity)));
   app.post('/vision-bridge/poll',bridge(req=>broker.poll(token(req),req.body?.identity)));
   app.post('/vision-bridge/result',bridge(req=>broker.submit(token(req),req.body?.identity,req.body?.result)));
+  app.post('/vision-bridge/inspect-poll',bridge(req=>broker.pollInspection(token(req),req.body?.identity)));
+  app.post('/vision-bridge/inspect-result',bridge(req=>broker.submitInspection(token(req),req.body?.identity,req.body?.result)));
   app.post('/vision-bridge/disconnect',bridge(req=>{broker.disconnect(token(req),req.body?.identity);return {stopped:true};}));
   // Internal handoff only. The model service must read the exact live frame;
   // no client-supplied pixels or labels can establish camera provenance.
