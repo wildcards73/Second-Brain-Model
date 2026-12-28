@@ -1,5 +1,6 @@
 import { installDocuments } from './documents.ts';
 import { installImageAnalysis } from './imageAnalysis.ts';
+import { installVisionRoutes, visionHttpGuard } from './vision/routes.ts';
 import type { HomeSummary } from '../src/types/home.ts';
 import { installKnowledgeMaintenance } from './knowledgeMaintenance.ts';
 import { installSecondBrainMcp } from './secondBrainMcp.ts';
@@ -166,6 +167,8 @@ export function createSecondBrainApp(
     if (req.headers['sec-fetch-site'] === 'cross-site') return res.status(403).json({ error: 'Cross-site requests are not permitted.' });
     next();
   });
+  app.use('/api/vision', visionHttpGuard(false), express.json({limit:'8mb',inflate:false}));
+  app.use('/vision-bridge', visionHttpGuard(true), express.json({limit:'8mb',inflate:false}));
   app.use(express.json({ limit: '25mb' }));
   app.use(
     (
@@ -324,7 +327,7 @@ export function createSecondBrainApp(
     }
     // Agent Center background polling must not keep a locked/idle session
     // alive. Explicit POST actions still count as user activity.
-    const passiveHermesPoll = req.method === 'GET' && (req.path.startsWith('/hermes/') || req.path === '/mcp/status' || req.path === '/home/summary' || req.path === '/approvals/summary');
+    const passiveHermesPoll = req.method === 'GET' && (req.path.startsWith('/vision/') || req.path.startsWith('/hermes/') || req.path === '/mcp/status' || req.path === '/home/summary' || req.path === '/approvals/summary');
     if (security.isConfigured() && !security.validateSession(req.headers.authorization, !passiveHermesPoll)) {
       res.status(401).json({
         error: 'Second Brain OS is locked. Enter your Master Password to continue.',
@@ -400,6 +403,7 @@ export function createSecondBrainApp(
 
   installDocuments(app, vault, security, assertSameOrigin, db, path => organizerReadContext().isHiddenPath(path));
   installImageAnalysis(app,db,vault,security,providers,assertSameOrigin,organizerReadContext,options.imagePublicFetchForTest);
+  const vision = installVisionRoutes(app,security,vault);
 
   // Home is a same-origin, authenticated local snapshot. No gateway queries,
   // source requests, task dispatch, approval or index refresh are performed.
@@ -568,6 +572,7 @@ export function createSecondBrainApp(
         password?: unknown;
         idleTimeoutMinutes?: unknown;
       };
+      vision.revoke();
       const result = security.setupMasterPassword({
         password: typeof password === 'string' ? password : '',
         idleTimeoutMinutes:
@@ -583,6 +588,7 @@ export function createSecondBrainApp(
     if (!assertSameOrigin(req, res)) return;
     try {
       const password = typeof req.body?.password === 'string' ? req.body.password : '';
+      vision.revoke();
       const result = security.unlock(password);
       res.json(result);
     } catch (err) {
@@ -597,6 +603,7 @@ export function createSecondBrainApp(
 
   app.post('/api/security/lock', (req, res) => {
     if (!assertSameOrigin(req, res)) return;
+    vision.revoke();
     res.json({ status: security.lock('manual') });
   });
 
@@ -608,6 +615,7 @@ export function createSecondBrainApp(
         newPassword?: unknown;
         idleTimeoutMinutes?: unknown;
       };
+      vision.revoke();
       const status = security.changeMasterPassword({
         currentPassword: typeof currentPassword === 'string' ? currentPassword : '',
         newPassword: typeof newPassword === 'string' ? newPassword : '',
@@ -2976,6 +2984,7 @@ export function createSecondBrainApp(
         res.status(400).json({ error: 'A folder path is required.' });
         return;
       }
+      vision.revoke();
       vault.openOrCreateVault(vaultPath, mode === 'create' ? 'create' : 'open');
       res.json({
         status: formatVaultStatus(),
@@ -3054,6 +3063,7 @@ export function createSecondBrainApp(
 
   app.post('/api/vault/sample', (req, res) => {
     const reset = Boolean((req.body as { reset?: unknown } | undefined)?.reset);
+    vision.revoke();
     vault.switchToSampleVault(reset);
     res.json({
       status: formatVaultStatus(),
@@ -3064,6 +3074,7 @@ export function createSecondBrainApp(
 
   app.post('/api/vault/blank', (req, res) => {
     const reset = Boolean((req.body as { reset?: unknown } | undefined)?.reset);
+    vision.revoke();
     vault.switchToBlankVault(reset);
     res.json({
       status: formatVaultStatus(),
@@ -4227,6 +4238,7 @@ export function createSecondBrainApp(
         res.status(400).json({ error: 'Backup ZIP payload is required.' });
         return;
       }
+      vision.revoke();
       const result = await backup.restoreBackupZip({
         zipBase64,
         targetVaultPath: typeof targetVaultPath === 'string' ? targetVaultPath : undefined,
