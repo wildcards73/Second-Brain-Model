@@ -120,7 +120,7 @@ test('Preferences expose existing controls and Agent Library stays independent',
 });
 
 test('navigation exposes every existing destination exactly once with current-page semantics', () => {
-  const expected: CenterTab[] = ['home','knowledge-map','ask-chat','vault-search','learning','maintenance','sources-web','timeline','projects','goals','agents','tasks','approvals','context-engine','insights','settings','analytics'];
+  const expected: CenterTab[] = ['home','knowledge-map','ask-chat','vault-search','learning','maintenance','sources-web','vision','timeline','projects','goals','agents','tasks','approvals','context-engine','insights','settings','analytics'];
   const all = workspaceNavigation.flatMap(group => group.items.map(item => item.id));
   assert.deepEqual([...all].sort(), [...expected].sort());
   assert.equal(new Set(all).size, expected.length);
