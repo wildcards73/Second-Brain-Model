@@ -61,6 +61,7 @@ import { TopHeader } from './components/TopHeader';
 import { LeftSidebar } from './components/LeftSidebar';
 import { WorkspaceNavigation, workspaceLocation } from './components/WorkspaceNavigation';
 import { WorkspaceViewport } from './components/WorkspaceViewport';
+import { VisionInteractionCenter } from './components/VisionInteractionCenter';
 import type { ApprovalFocus, MaintenanceApprovalDraft } from './types/approvals';
 import { ApprovalsWorkspace } from './components/ApprovalsWorkspace';
 import { HomeDashboard } from './components/HomeDashboard';
@@ -2828,7 +2829,7 @@ export default function App() {
     }
   }, []);
 
-  const renderCenterSubView = (tab: Exclude<CenterTab, 'home' | 'knowledge-map' | 'settings' | 'maintenance' | 'approvals' | 'learning'>, agentVisible: boolean) => (
+  const renderCenterSubView = (tab: Exclude<CenterTab, 'home' | 'knowledge-map' | 'settings' | 'maintenance' | 'approvals' | 'learning' | 'vision'>, agentVisible: boolean) => (
                 <CenterSubViews
                   activeTab={tab}
                   key={tab==='ask-chat'||tab==='agents'?JSON.stringify([workspaceMode,vaultStatus?.vaultPath]):workspaceMode}
@@ -3182,6 +3183,8 @@ export default function App() {
               ) : centerTab === 'learning' ? (
                 <LearningWorkspace key={JSON.stringify([workspaceMode,vaultStatus?.vaultPath])}
                   openTask={openHomeTask} connections={()=>openSettings('connections')} />
+              ) : centerTab === 'vision' ? (
+                <VisionInteractionCenter key={JSON.stringify([workspaceMode,vaultStatus?.vaultPath])} simulation={workspaceMode==='simulation'} />
               ) : centerTab === 'maintenance' ? (
                 <KnowledgeMaintenance initialNoteId={maintenanceFocus} initialDraft={maintenanceInitialDraft} onStageApproval={stageMaintenanceApproval} onBack={() => navigate('vault-search')} onVaultChanged={() => void syncVaultToMap()} />
               ) : centerTab === 'settings' ? (
