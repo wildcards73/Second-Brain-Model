@@ -21,6 +21,7 @@ export function VisionInteractionCenter({simulation,onVaultChanged,onOpenVaultNo
   const [inspection,setInspection] = useState<SceneInspectionSnapshot|null>(null);
   const [code,setCode] = useState('');
   const [reviewId,setReviewId] = useState<string|null>(null);
+  const [reviewScene,setReviewScene]=useState<Pick<SceneInspectionSnapshot,'id'|'inspectedAtMs'>|null>(null);
   const [error,setError] = useState('');
   const [busy,setBusy] = useState(false);
   const owned = useRef(false);
@@ -48,7 +49,7 @@ export function VisionInteractionCenter({simulation,onVaultChanged,onOpenVaultNo
           if(controller.signal.aborted||n!==epoch.current||running.current)return;
           setStatus(next);
           if(next.state!=='pairing')setCode('');
-          if(!next.frame){frameId.current='';setFrame(null);setReviewId(null);}
+          if(!next.frame){frameId.current='';setFrame(null);setReviewId(null);setReviewScene(null);}
           else if(next.frame.id!==frameId.current){
             const image=await call<Frame>('frame/'+encodeURIComponent(next.frame.id),false,controller.signal);
             if(!controller.signal.aborted&&n===epoch.current&&!running.current){frameId.current=image.id;setFrame(image);}
@@ -60,7 +61,7 @@ export function VisionInteractionCenter({simulation,onVaultChanged,onOpenVaultNo
           }
         }
       }catch(e){
-        if(!controller.signal.aborted&&n===epoch.current){setStatus(null);setFrame(null);setReviewId(null);frameId.current='';setInspection(null);inspectionId.current='';setCode('');setError(e instanceof Error?e.message:'Connection unavailable');}
+        if(!controller.signal.aborted&&n===epoch.current){setStatus(null);setFrame(null);setReviewId(null);setReviewScene(null);frameId.current='';setInspection(null);inspectionId.current='';setCode('');setError(e instanceof Error?e.message:'Connection unavailable');}
       }finally{if(!controller.signal.aborted)timer=setTimeout(update,1200);}
     };
     void update();
@@ -78,7 +79,7 @@ export function VisionInteractionCenter({simulation,onVaultChanged,onOpenVaultNo
         const p=await call<{code:string}>('pairing',true);setCode(p.code);
       } else {
         await call(path,true);setCode('');
-        if(path==='capture'||path==='stop'){setFrame(null);setReviewId(null);frameId.current='';}
+        if(path==='capture'||path==='stop'){setFrame(null);setReviewId(null);setReviewScene(null);frameId.current='';}
         if(path==='inspect'||path==='stop'){setInspection(null);inspectionId.current='';}
         if(path==='stop')owned.current=false;
       }
@@ -88,7 +89,8 @@ export function VisionInteractionCenter({simulation,onVaultChanged,onOpenVaultNo
   };
   if(simulation)return <div className="p-4 text-sm text-slate-300">Vision &amp; Interaction is restricted to My Brain. Switch to a personal vault to connect an application.</div>;
   const image = frame && status?.frame?.id===frame.id ? 'data:'+frame.mime+';base64,'+frame.data : null;
-  const reviewing=Boolean(image&&frame&&reviewId===frame.id);
+  const currentInspection=inspection&&status?.inspection?.id===inspection.id?inspection:null;
+  const reviewing=Boolean(image&&frame&&reviewId===frame.id&&(!reviewScene||currentInspection?.id===reviewScene.id));
   return <div className="h-full overflow-y-auto p-4 space-y-4 text-slate-200">
     <div className="flex items-center gap-2 text-sm text-cyan-200"><ShieldCheck className="size-5"/> Local camera and scene snapshots · Read-only · No automatic analysis or storage</div>
     <div className="grid gap-4 xl:grid-cols-[minmax(240px,320px)_minmax(0,1fr)]">
@@ -105,16 +107,20 @@ export function VisionInteractionCenter({simulation,onVaultChanged,onOpenVaultNo
       </section>
       <section className={panel}>
         <div className="flex flex-wrap items-center justify-between gap-2"><h2 className="font-semibold text-white">Camera preview</h2><button className={button} disabled={busy||reviewing||status?.state!=='connected'||status.pending||status.inspectionPending} onClick={()=>void action('capture')}><Camera className="size-4"/> Request frame</button></div>
-        {reviewing&&frame?<ImageAnalysisPanel key={frame.id} liveCamera={{
+        {reviewing&&frame?<ImageAnalysisPanel key={frame.id+':'+(reviewScene?.id||'image')} liveCamera={{
           image:{name:'blender-camera-'+frame.id+(frame.mime==='image/png'?'.png':frame.mime==='image/jpeg'?'.jpg':'.webp'),mimeType:frame.mime,data:frame.data},
-          commandId:frame.id,clientId:client,onBack:()=>setReviewId(null)
+          commandId:frame.id,clientId:client,scene:reviewScene?{id:reviewScene.id,inspectedAtMs:reviewScene.inspectedAtMs}:undefined,onBack:()=>{setReviewId(null);setReviewScene(null);}
         }} onVaultChanged={onVaultChanged} onOpenVaultNote={onOpenVaultNote}/>:<>
         <div className="min-h-52 grid place-items-center rounded-lg border border-slate-700/50 bg-[#040d1b] overflow-hidden">
           {image?<img src={image} alt="Verified Blender scene camera capture" className="max-h-[65vh] max-w-full object-contain"/>:<p className="p-5 text-sm text-slate-400 text-center">Pair Blender, request a frame, then click Capture requested frame in its Second Brain panel.</p>}
         </div>
         {status?.message&&<p className="text-sm text-cyan-100" role="status">{status.message}</p>}
         {image&&status?.frame&&<div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-400"><span>{status.frame.width} × {status.frame.height} · {new Date(status.frame.capturedAtMs).toLocaleTimeString()}</span><a className={button} href={image} download={'blender-camera-'+status.frame.id+(frame?.mime==='image/png'?'.png':frame?.mime==='image/jpeg'?'.jpg':'.webp')}><Download className="size-4"/> Download snapshot</a></div>}
-        {image&&frame&&<button className={button} disabled={busy||status?.state!=='connected'} onClick={()=>setReviewId(frame.id)}>Review with local AI</button>}
+        {image&&frame&&<div className="flex flex-wrap gap-2">
+          <button className={button} disabled={busy||status?.state!=='connected'} onClick={()=>{setReviewScene(null);setReviewId(frame.id);}}>Review with local AI</button>
+          {currentInspection&&<button className={button} disabled={busy||status?.state!=='connected'||status.inspectionPending||status.pending} onClick={()=>{setReviewScene({id:currentInspection.id,inspectedAtMs:currentInspection.inspectedAtMs});setReviewId(frame.id);}}>Review image + scene with local AI</button>}
+        </div>}
+        {image&&currentInspection&&<p className="text-xs text-amber-200">The scene report and camera frame are independent snapshots. Re-inspect and recapture after scene changes before combining them.</p>}
         <p className="text-xs text-slate-400">Preview is held in memory only. Analyze with your selected local model, review findings, and explicitly approve saving visual memory. No automatic storage.</p>
         </>}
       </section>

@@ -26,7 +26,7 @@ type DocumentVisual = {
   onAdd: (review:ImageFindings, preview:ImageAnalysisPreview)=>void;
   onBack: ()=>void;
 };
-type LiveCamera = {image:AnalysisImage;commandId:string;clientId:string;onBack:()=>void};
+type LiveCamera = {image:AnalysisImage;commandId:string;clientId:string;scene?:{id:string;inspectedAtMs:number};onBack:()=>void};
 export function ImageAnalysisPanel({documentVisual,liveCamera,initialPageUrl='',onVaultChanged,onOpenVaultNote}:{documentVisual?:DocumentVisual;liveCamera?:LiveCamera;initialPageUrl?:string;onVaultChanged?:()=>void;onOpenVaultNote?:(path:string)=>void}){
   const request=<T,>(route:string,body?:object,signal?:AbortSignal)=>imageRequest<T>(route,body,signal,liveCamera?.clientId);
   const [source,setSource]=useState<'file'|'web'|'saved'>(initialPageUrl?'web':'file');
@@ -50,7 +50,7 @@ export function ImageAnalysisPanel({documentVisual,liveCamera,initialPageUrl='',
   const [compareMode,setCompareMode]=useState<'web'|'pasted'>('web');
   const [compareUrl,setCompareUrl]=useState('');
   const [compareText,setCompareText]=useState('');
-  const [focus,setFocus]=useState(liveCamera?'Describe the visible scene, objects, apparent shapes, and any visible issues. Separate observation from interpretation.':'');
+  const [focus,setFocus]=useState(liveCamera?.scene?'Compare the visible image with the reported scene objects and properties. Identify possible discrepancies and useful improvements. Attribute each observation to its source.':liveCamera?'Describe the visible scene, objects, apparent shapes, and any visible issues. Separate observation from interpretation.':'');
   const [preview,setPreview]=useState<ImageAnalysisPreview|null>(null);
   const [privateNote,setPrivateNote]=useState(true);
   const [saved,setSaved]=useState<{relativePath:string;attachmentPath:string;reanalysis?:boolean}|null>(null);
@@ -119,13 +119,13 @@ export function ImageAnalysisPanel({documentVisual,liveCamera,initialPageUrl='',
   const selectedModel=runtime?.models.find(item=>item.id===model);
   const analyze=()=>{
     if(!image||!runtime||blocked)return;
-    if(!window.confirm('Send '+(region?'only the selected crop':'the whole image')+(resolution==='balanced'?' (downscaled if larger than 1024 px per side)':' (original detail)')+' to this direct local runtime?\n'+runtime.endpoint+'\nModel: '+model+
+    if(!window.confirm('Send '+(region?'only the selected crop':'the whole image')+(resolution==='balanced'?' (downscaled if larger than 1024 px per side)':' (original detail)')+(liveCamera?.scene?' AND the current bounded scene report (object names and numeric properties; independent timestamps)':'')+' to this direct local runtime?\n'+runtime.endpoint+'\nModel: '+model+
       (selectedModel?.capability!=='vision'?'\nVision capability not verified. Confirm this is a local vision-capable model.':'')+
       '\nVerify local vision support and no cloud forwarding. '+(analysisMode==='detailed'?'One local retry may occur if the model returns incomplete JSON. ':'Direct mode makes one request. ')+'Nothing will be saved yet.'))return;
     void run(analysisMode==='direct'?'Checking model and analyzing image…':'Checking model and running detailed analysis…',async()=>{
       clearFinding();
       const crop=liveCamera?undefined:await prepareAnalysisRegion(image,region,resolution==='balanced'?1024:null);
-      const sourceInput=liveCamera?{captureId:liveCamera.commandId}:{image,region:crop,target};
+      const sourceInput=liveCamera?{captureId:liveCamera.commandId,...(liveCamera.scene?{inspectionId:liveCamera.scene.id}:{})}:{image,region:crop,target};
       const next=await request<ImageAnalysisPreview>('analyze',{...sourceInput,preset,analysisMode,model:model.trim(),endpoint:runtime.endpoint,focus,requireModelAvailable:true,confirmed:true});
       setAnalyzedRegion(crop);setPreview(next);setReviewed(next.findings);
     });
@@ -139,7 +139,7 @@ export function ImageAnalysisPanel({documentVisual,liveCamera,initialPageUrl='',
     });
   };
   const save=()=>{
-    if(!image||!preview||!reviewed||!window.confirm(target?'Append these approved findings to the existing image note? Earlier analysis and current note permissions are retained.':'Save the displayed findings and a copy of the image in the active local vault?\n'+(privateNote?'The note will be marked local-only.':'The note may be retrieved by agents or cloud providers according to your existing permissions.')))return;
+    if(!image||!preview||!reviewed||!window.confirm(target?'Append these approved findings to the existing image note? Earlier analysis and current note permissions are retained.':'Save the displayed findings and a copy of the image'+(preview.scene?' plus the scene inspection receipt (not raw scene JSON)':'')+' in the active local vault?\n'+(privateNote?'The note will be marked local-only.':'The note may be retrieved by agents or cloud providers according to your existing permissions.')))return;
     void run(target?'Appending approved image reanalysis…':'Saving local image note…',async()=>{
       const result=await request<{relativePath:string;attachmentPath:string;reanalysis?:boolean}>('save',{...(liveCamera?{}:{image,region:analyzedRegion,verification:comparison||undefined}),preview,reviewedFindings:cleaned(),privateNote:liveCamera?true:privateNote,confirmed:true});
       setSaved(result);setEditing(false);onVaultChanged?.();
@@ -157,6 +157,7 @@ export function ImageAnalysisPanel({documentVisual,liveCamera,initialPageUrl='',
       <section className={box}>
         {liveCamera ? <div className="space-y-2">
           <h3 className="text-sm font-semibold text-cyan-100">Verified camera source</h3>
+          {liveCamera.scene&&<p className="text-xs text-amber-200">Combined image + scene review · Inspection {new Date(liveCamera.scene.inspectedAtMs).toLocaleString()}. Both original camera pixels and the bounded scene report will be sent to the selected local model only. They are not synchronized; replacing either invalidates this review.</p>}
           <p className="text-xs text-slate-300">Analyze the original camera frame locally. Replacing the frame, disconnecting or expiry invalidates this review. Saving requires approval.</p>
           <button type="button" disabled={!!busy} className={button} onClick={()=>{
             if(!preview||saved||window.confirm('Discard unsaved camera findings and return to preview?')) liveCamera.onBack();
@@ -228,7 +229,7 @@ export function ImageAnalysisPanel({documentVisual,liveCamera,initialPageUrl='',
           {!liveCamera&&<><label className="block text-xs text-slate-300">Analysis resolution<select className={input+' mt-1'} value={resolution} disabled={!!busy} onChange={e=>{setResolution(e.target.value as 'balanced'|'original');clearFinding();}}><option value="balanced">Balanced — up to 1024 px per side</option><option value="original">Original detail</option></select></label>
           <p className="text-xs text-slate-400">Balanced reduces large model inputs, keeping your original image unchanged. Use a selected region or Original detail for small labels.</p></>}
           <label className="block text-xs text-slate-300">What should the model look for? (optional)<textarea className={input+' mt-1 min-h-20 resize-y'} disabled={!!busy} maxLength={500} value={focus} onChange={e=>{setFocus(e.target.value);clearFinding();}} placeholder="Example: Explain the diagram, extract labels and read chart values."/></label>
-          <button type="button" className={primary+' w-full'} disabled={!!busy||!image||!!blocked} onClick={analyze}><Eye className="size-4"/>{region?'Analyze selected region':'Analyze whole image'}</button>
+          <button type="button" className={primary+' w-full'} disabled={!!busy||!image||!!blocked} onClick={analyze}><Eye className="size-4"/>{liveCamera?.scene?'Analyze image + scene':region?'Analyze selected region':'Analyze whole image'}</button>
         </div>
       </section>
       <section className={box}>
@@ -238,6 +239,12 @@ export function ImageAnalysisPanel({documentVisual,liveCamera,initialPageUrl='',
             <div className="min-w-0"><h4 className="text-base font-semibold text-white break-words">{reviewed.title}</h4><p className="text-xs mt-1 text-slate-400 break-all">{preview.model} · {preview.analysisMode==='direct'?'Direct analysis':'Detailed analysis'} · {new Date(preview.at).toLocaleString()} · {preview.region&&!isWholeImageRegion(preview.region)?'Selected region':'Whole image'}{preview.region?.renderWidth?' · '+preview.region.renderWidth+'×'+preview.region.renderHeight+' model input':''}</p></div>
             {!saved&&<div className="flex flex-wrap gap-2"><button type="button" className={button} disabled={!!busy} onClick={()=>setEditing(!editing)}>{editing?'Done editing':'Edit findings'}</button>{JSON.stringify(reviewed)!==JSON.stringify(preview.findings)&&<button type="button" className={button} disabled={!!busy} onClick={()=>{setReviewed(preview.findings);setComparison(null);}}>Restore AI draft</button>}</div>}
           </div>
+          {preview.scene&&preview.capture&&<div className="rounded-lg border border-cyan-500/25 p-3 text-xs space-y-1">
+            <p className="font-semibold text-cyan-200">Independent evidence sources</p>
+            <p>Camera captured: {new Date(preview.capture.capturedAtMs).toLocaleString()}</p>
+            <p>Scene inspected: {new Date(preview.scene.inspectedAtMs).toLocaleString()} · Frame {preview.scene.frame} · {preview.scene.includedObjects} of {preview.scene.totalObjects} objects</p>
+            <p className="text-amber-200">These are separate snapshots. Model statements are not verified scene properties; compare against Structured scene inspection below.</p>
+          </div>}
           {preview.region&&analyzedRegion&&<details className="rounded-lg border border-slate-700 p-2"><summary className="cursor-pointer text-xs text-cyan-200">View exact analysis copy sent to model</summary><img className="max-h-60 max-w-full mt-2 mx-auto" alt="Analyzed image copy" src={'data:image/png;base64,'+analyzedRegion.data}/></details>}
           {editing?<div className="space-y-3">
             <label className="block text-xs text-slate-300">Title<input className={input+' mt-1'} maxLength={160} disabled={!!busy} value={reviewed.title} onChange={e=>editField('title',e.target.value)}/></label>
@@ -247,9 +254,9 @@ export function ImageAnalysisPanel({documentVisual,liveCamera,initialPageUrl='',
             <p className="text-sm text-slate-200 whitespace-pre-wrap break-words">{reviewed.summary}</p>
             <div className="border border-slate-700 rounded-lg p-3 space-y-2"><h4 className="text-xs font-semibold text-cyan-200">Visible text</h4><pre className="text-xs text-slate-200 whitespace-pre-wrap break-words max-h-60 overflow-auto">{reviewed.visibleText||'No separately transcribed text.'}</pre></div>
           </>}
-          {([['Visible observations','observations'],['Interpretation (not verified fact)','interpretation'],['Limitations & uncertainties','limitations']] as const).map(([title,key])=><div key={key} className="space-y-2"><h4 className="text-xs font-semibold text-cyan-200">{title}</h4>{editing?<textarea aria-label={title} className={input+' min-h-24'} disabled={!!busy} value={reviewed[key].join('\n')} onChange={e=>editField(key,e.target.value.split('\n'))} placeholder="One item per line (up to 12)"/>:reviewed[key].filter(Boolean).length?<ul className="list-disc pl-5 space-y-1 text-sm text-slate-200">{reviewed[key].filter(Boolean).map((item,i)=><li key={i} className="whitespace-pre-wrap break-words">{item}</li>)}</ul>:<p className="text-xs text-slate-400">None reported.</p>}</div>)}
+          {([[preview.scene?'AI observations (image / scene report)':'Visible observations','observations'],['Interpretation (not verified fact)','interpretation'],['Limitations & uncertainties','limitations']] as const).map(([title,key])=><div key={key} className="space-y-2"><h4 className="text-xs font-semibold text-cyan-200">{title}</h4>{editing?<textarea aria-label={title} className={input+' min-h-24'} disabled={!!busy} value={reviewed[key].join('\n')} onChange={e=>editField(key,e.target.value.split('\n'))} placeholder="One item per line (up to 12)"/>:reviewed[key].filter(Boolean).length?<ul className="list-disc pl-5 space-y-1 text-sm text-slate-200">{reviewed[key].filter(Boolean).map((item,i)=><li key={i} className="whitespace-pre-wrap break-words">{item}</li>)}</ul>:<p className="text-xs text-slate-400">None reported.</p>}</div>)}
           {JSON.stringify(reviewed)!==JSON.stringify(preview.findings)&&<p className="text-xs text-cyan-200">Edited findings will be saved as user-corrected extraction.</p>}
-          <p className="text-xs text-amber-200">Compare against the image before saving. Vision models may misread text or invent details. {liveCamera?'The review ends when this frame or camera session expires.':'The original signed preview expires after 15 minutes.'}</p>
+          <p className="text-xs text-amber-200">Compare against the image before saving. Vision models may misread text or invent details. {liveCamera?'The review ends when this frame, included scene report or camera session expires.':'The original signed preview expires after 15 minutes.'}</p>
           {!liveCamera&&!documentVisual&&!saved&&<details className="rounded-lg border border-cyan-500/25 p-3 space-y-3" open={comparison?true:undefined}>
             <summary className="cursor-pointer font-semibold text-sm text-white">Compare with source text (optional)</summary>
             <p className="text-xs text-slate-400">Compare current findings with one public page, or paste a relevant excerpt from a paper or other document. This is an AI-assisted check, not a guarantee of correctness.</p>
@@ -271,7 +278,7 @@ export function ImageAnalysisPanel({documentVisual,liveCamera,initialPageUrl='',
             onClick={()=>{try{documentVisual.onAdd(cleaned(),preview);}catch(e){setError((e as Error).message);}}}>
             Add reviewed findings to document
           </button> : !saved?<div className="rounded-lg border border-cyan-500/25 p-3 space-y-2">
-            {liveCamera?<p className="text-xs text-emerald-200">Camera findings and the original snapshot will be saved as local-only visual memory in Sources. No cloud or agent sharing is enabled by this action.</p>:target?<p className="text-xs text-slate-300">Append an approved reanalysis without changing the note's existing permissions or earlier findings.</p>:<label className="flex items-start gap-2 text-xs text-slate-200"><input type="checkbox" checked={privateNote} disabled={!!busy} onChange={e=>setPrivateNote(e.target.checked)}/><span>Mark this note local-only under the current privacy policy. Uncheck to use ordinary vault permissions.</span></label>}
+            {liveCamera?<p className="text-xs text-emerald-200">{preview.scene?'Approved findings, original camera image and scene inspection receipt will be saved locally in Sources. Raw scene JSON is not retained.':'Camera findings and the original snapshot will be saved as local-only visual memory in Sources.'} No cloud or agent sharing is enabled by this action.</p>:target?<p className="text-xs text-slate-300">Append an approved reanalysis without changing the note's existing permissions or earlier findings.</p>:<label className="flex items-start gap-2 text-xs text-slate-200"><input type="checkbox" checked={privateNote} disabled={!!busy} onChange={e=>setPrivateNote(e.target.checked)}/><span>Mark this note local-only under the current privacy policy. Uncheck to use ordinary vault permissions.</span></label>}
             <button type="button" className={primary} disabled={!!busy} onClick={save}><CheckCircle2 className="size-4"/>{liveCamera?'Approve & save visual memory':target?'Approve & append reanalysis':'Approve & save to Sources'}</button>
           </div>:<div role="status" className="rounded-lg border border-emerald-500/40 p-3 text-xs space-y-2">
             <p className="text-emerald-200 flex items-center gap-1.5"><CheckCircle2 className="size-4"/>{saved.reanalysis?'Approved reanalysis appended to existing note':'Saved searchable Markdown note and local image copy'}</p><p className="text-slate-400 break-all">{saved.relativePath}</p><p className="text-slate-400 break-all">{saved.attachmentPath}</p>

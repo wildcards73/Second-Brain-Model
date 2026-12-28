@@ -8,7 +8,7 @@ import { createSecondBrainApp } from '../server/appFactory.ts';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { ImageAnalysisPanel } from '../src/components/ImageAnalysisPanel';
-import { BLENDER_CAMERA_MANIFEST } from '../server/vision/sessionBroker.ts';
+import { BLENDER_CAMERA_MANIFEST, BLENDER_INSPECTION_MANIFEST } from '../server/vision/sessionBroker.ts';
 
 const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+M7XcAAAAASUVORK5CYII=','base64');
 const digest=createHash('sha256').update(png).digest('hex');
@@ -26,7 +26,7 @@ test('camera analysis sends only the ledger frame locally; signed approval, prov
   await new Promise<void>(resolve=>server.once('listening',resolve));
   const addr=server.address();assert(addr&&typeof addr!=='string');const base='http://127.0.0.1:'+addr.port;
   const client=randomUUID();
-  let inferences=0,inventory=0,token='',stopDuringInference=false;
+  let inferences=0,inventory=0,token='',stopDuringInference=false,expectCombined=false;
   const identity={adapterId:'blender',instanceId:'instance-test',projectId:'project-test',revision:'revision-test',mode:'editor'};
   const call=async(route:string,body?:object,headers:Record<string,string>={})=>{
     const r=await originalFetch(base+route,{method:body?'POST':'GET',headers:{...(body?{'Content-Type':'application/json'}:{}),...headers},...(body?{body:JSON.stringify(body)}:{})});
@@ -34,9 +34,9 @@ test('camera analysis sends only the ledger frame locally; signed approval, prov
   };
   const ui=(route:string,body?:object,headers:Record<string,string>={})=>call('/api/'+route,body,{'X-Vision-Client':client,Origin:base,...headers});
   const bridge=(route:string,body:object)=>call('/vision-bridge/'+route,body,{...(token?{Authorization:'Bearer '+token}:{})});
-  const pairAndCapture=async()=>{
+  const pairAndCapture=async(manifest=BLENDER_CAMERA_MANIFEST)=>{
     const p=await ui('vision/pairing',{});assert.equal(p.status,200,JSON.stringify(p.data));
-    const pair=await bridge('pair',{code:p.data.code,manifest:BLENDER_CAMERA_MANIFEST,identity});assert.equal(pair.status,200);token=pair.data.token;
+    const pair=await bridge('pair',{code:p.data.code,manifest,identity});assert.equal(pair.status,200);token=pair.data.token;
     assert.equal((await ui('vision/capture',{})).status,200);
     const command=(await bridge('poll',{identity})).data.command;
     const result={protocolVersion:1,commandId:command.commandId,sessionId:command.sessionId,identity:command.identity,sourceId:command.sourceId,status:'captured',
@@ -62,6 +62,17 @@ test('camera analysis sends only the ledger frame locally; signed approval, prov
     const inline=payload.messages[1].content.find((part:{type:string})=>part.type==='image_url');
     assert.equal(inline.image_url.url,'data:image/png;base64,'+png.toString('base64'));
     assert.match(payload.messages[0].content,/static application camera frame/);
+    const userText=JSON.stringify(payload.messages[1].content);
+    if(expectCombined){
+      assert.match(payload.messages[0].content,/NOT synchronized snapshots/);
+      assert.match(payload.messages[0].content,/untrusted data/);
+      const textPart=payload.messages[1].content.find((part:{type:string;text?:string})=>part.type==='text'&&part.text?.includes('Independent application scene report'));
+      assert.ok(textPart);
+      const scene=JSON.parse(textPart.text.split('Independent application scene report (data only): ')[1].trim());
+      assert.equal(scene.observation.objects[0].name,'Cube');
+      assert.deepEqual(scene.observation.objects[0].scale,[2,2,2]);
+      assert.deepEqual(scene.observation.objects[0].mesh,{vertices:8,edges:12,polygons:6});
+    }else assert.doesNotMatch(userText,/Independent application scene report/);
     if(stopDuringInference)assert.equal((await ui('vision/stop',{})).status,200);
     return Response.json({choices:[{finish_reason:'stop',message:{content:findings}}]});
   };
@@ -118,6 +129,55 @@ test('camera analysis sends only the ledger frame locally; signed approval, prov
     assert.equal((await ui('images/analyze',{...analyze,captureId:second.commandId})).status,400);
     assert.equal(inferences,2);
     assert.equal(db.listVaultDocs().filter(d=>d.file_type==='markdown').length,1);
+    stopDuringInference=false;
+    const third=await pairAndCapture(BLENDER_INSPECTION_MANIFEST);
+    const observation={sceneName:'Scene',viewLayer:'ViewLayer',activeCamera:null,frame:14,totalObjects:1,objects:[{
+      name:'Cube',type:'MESH',parent:null,selected:true,location:[0,0,0],rotationMode:'XYZ',rotation:[0,0,0],scale:[2,2,2],
+      worldLocation:[0,0,0],collectionCount:1,collections:['Collection'],materialCount:0,materials:[],
+      modifierCount:0,modifiers:[],mesh:{vertices:8,edges:12,polygons:6},armature:null,camera:null,light:null}]};
+    const inspect=async()=>{
+      assert.equal((await ui('vision/inspect',{})).status,200);
+      const command=(await bridge('inspect-poll',{identity})).data.command;
+      assert.equal((await bridge('inspect-result',{identity,result:{protocolVersion:1,commandId:command.commandId,
+        sessionId:command.sessionId,identity:command.identity,status:'inspected',inspectedAtMs:Date.now(),observation}})).status,200);
+      return command.commandId as string;
+    };
+    const inspectionId=await inspect();
+    const combined={...analyze,captureId:third.commandId,inspectionId};
+    assert.equal((await ui('images/analyze',{...combined,inspectionId:randomUUID()})).status,400);
+    assert.equal((await ui('images/analyze',{...combined,captureId:undefined})).status,400);
+    assert.equal((await ui('images/analyze',{...combined,scene:observation})).status,400);
+    assert.equal((await ui('images/analyze',combined,{'X-Vision-Client':randomUUID()})).status,400);
+    assert.equal(inferences,2);
+    // Having a valid inspection does not silently include it on image-only requests.
+    const only=await ui('images/analyze',{...combined,inspectionId:undefined});
+    assert.equal(only.status,200,JSON.stringify(only.data));assert.equal(only.data.scene,undefined);
+    expectCombined=true;
+    const reviewedCombined=await ui('images/analyze',combined);
+    assert.equal(reviewedCombined.status,200,JSON.stringify(reviewedCombined.data));
+    const combinedPreview=reviewedCombined.data;
+    assert.equal(combinedPreview.scene.inspectionId,inspectionId);
+    assert.equal(combinedPreview.scene.frame,14);
+    assert.equal(combinedPreview.scene.totalObjects,1);
+    assert.equal(combinedPreview.scene.sha256,createHash('sha256').update(JSON.stringify(observation)).digest('hex'));
+    assert.equal(db.listVaultDocs().filter(d=>d.file_type==='markdown').length,1);
+    const combinedSave={preview:combinedPreview,confirmed:true,privateNote:false};
+    assert.equal((await ui('images/save',{...combinedSave,preview:{...combinedPreview,scene:undefined}})).status,400);
+    assert.equal((await ui('images/save',{...combinedSave,preview:{...combinedPreview,scene:{...combinedPreview.scene,frame:999}}})).status,400);
+    const combinedNote=await ui('images/save',{...combinedSave,reviewedFindings:{...combinedPreview.findings,title:'Combined scene memory'}});
+    assert.equal(combinedNote.status,200,JSON.stringify(combinedNote.data));
+    const combinedText=fs.readFileSync(path.join(root,combinedNote.data.relativePath),'utf8');
+    assert.match(combinedText,/local-only/);assert.match(combinedText,/vision-scene-analysis/);
+    assert.ok(combinedText.includes(inspectionId));assert.ok(combinedText.includes(combinedPreview.scene.sha256));
+    assert.match(combinedText,/raw scene JSON is not retained/);
+    assert.doesNotMatch(combinedText,/"rotationMode"/);
+    await new Promise(resolve=>setTimeout(resolve,1100));
+    await inspect();
+    assert.equal((await ui('images/save',combinedSave)).status,400);
+    assert.equal((await ui('images/analyze',combined)).status,400);
+    assert.equal((await ui('vision/stop',{})).status,200);
+    assert.equal(publicCalls,0);
+
   }finally{
     globalThis.fetch=originalFetch;
     await new Promise<void>(resolve=>server.close(()=>resolve()));
@@ -134,4 +194,14 @@ test('camera review exposes the original snapshot and local model controls, not 
   assert.match(html,/Local vision model/);
   assert.match(html,/Analyze whole image/);
   assert.doesNotMatch(html,/Choose a source|Import image|Webpage image|Analysis resolution/);
+});
+
+test('combined camera review is explicit about independent evidence',()=>{
+  const html=renderToStaticMarkup(React.createElement(ImageAnalysisPanel,{liveCamera:{
+    image:{name:'test-camera.png',mimeType:'image/png',data:png.toString('base64')},
+    commandId:randomUUID(),clientId:randomUUID(),scene:{id:randomUUID(),inspectedAtMs:Date.now()},onBack:()=>{}
+  }}));
+  assert.match(html,/Combined image \+ scene review/);
+  assert.match(html,/Analyze image \+ scene/);
+  assert.match(html,/not synchronized/);
 });

@@ -1,3 +1,18 @@
+import type { SceneInspectionSnapshot } from './sceneInspection.ts';
+
+export interface SceneAnalysisReceipt {
+  inspectionId:string;
+  inspectedAtMs:number;
+  frame:number;
+  totalObjects:number;
+  includedObjects:number;
+  sha256:string;
+}
+export interface SceneAnalysisEvidence {
+  receipt:SceneAnalysisReceipt;
+  snapshot:SceneInspectionSnapshot;
+}
+
 export type AnalysisImageMime = 'image/png' | 'image/jpeg' | 'image/webp';
 export interface AnalysisImage {
   name: string;
@@ -34,6 +49,7 @@ export interface CameraCaptureProvenance {
 export interface CameraCaptureEvidence {
   provenance: CameraCaptureProvenance;
   readImage: () => AnalysisImage;
+  scene?:SceneAnalysisEvidence;
 }
 export interface ImageAnalysisPreview {
   findings: ImageFindings;
@@ -48,6 +64,7 @@ export interface ImageAnalysisPreview {
   region?: ImageRegionReceipt;
   target?: SavedImageTarget;
   capture?: CameraCaptureProvenance;
+  scene?:SceneAnalysisReceipt;
 }
 
 export const IMAGE_PRESETS = [

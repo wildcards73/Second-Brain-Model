@@ -3,7 +3,7 @@ import { AdapterRegistry, PLANNED_ADAPTERS, parseAdapterManifest } from './adapt
 import { CaptureLedger, VISION_LIMITS, type ImageValidator, type VerifiedCapture } from './protocol.ts';
 import { SCENE_INSPECTION_LIMITS as INSPECT_LIMITS, type SceneInspectCommand, type SceneInspectionSnapshot } from '../../src/types/sceneInspection.ts';
 import { acceptSceneInspection } from './sceneInspection.ts';
-import type { CameraCaptureProvenance } from '../../src/types/imageAnalysis.ts';
+import type { CameraCaptureProvenance, SceneAnalysisEvidence } from '../../src/types/imageAnalysis.ts';
 import type { AdapterManifest, CaptureCommand, VisionIdentity, VisionSource } from '../../src/types/vision.ts';
 
 export const BLENDER_CAMERA_MANIFEST: AdapterManifest = {
@@ -191,6 +191,17 @@ export class VisionSessionBroker {
     const a=this.owned(owner);
     if(!a.inspection||a.inspection.id!==id)throw new Error('Inspection no longer available');
     return structuredClone(a.inspection);
+  }
+  // Both IDs must be live in the same owned, negotiated session.
+  sceneAnalysisEvidence(owner:string,captureId:string,inspectionId:string):SceneAnalysisEvidence {
+    this.captureProvenance(owner,captureId);
+    const snapshot=this.sceneInspection(owner,inspectionId);
+    const serialized=JSON.stringify(snapshot.observation);
+    // Bound model context separately from the more generous inspection transport.
+    if(Buffer.byteLength(serialized)>16*1024)throw new Error('Scene inventory exceeds the combined analysis budget. Use image-only analysis.');
+    return {snapshot,receipt:{inspectionId:snapshot.id,inspectedAtMs:snapshot.inspectedAtMs,
+      frame:snapshot.observation.frame,totalObjects:snapshot.observation.totalObjects,
+      includedObjects:snapshot.observation.objects.length,sha256:digest(serialized).toString('hex')}};
   }
   captureProvenance(owner: string, id: string): CameraCaptureProvenance {
     const a = this.owned(owner);
