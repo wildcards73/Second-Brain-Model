@@ -2,7 +2,9 @@
 
 Open **My Brain → Web, YouTube & Sources → Documents**. Choose one local PDF with selectable text, Word DOCX, or UTF-8 TXT file. Review and correct the text, then approve it to create a searchable Markdown note under Sources. Discarding a preview leaves the vault unchanged. Switching tabs discards unsaved edits. Preview approval expires after 15 minutes and is bound to the file, local session and vault. Separate imports can create separate notes.
 
-The first installation needs the pinned unpdf package through npm. After installation the extraction runs locally, including with LM Studio and Hermes stopped. No model or network service is required. The worker reads the PDF text layer with page markers, Word document body, or plain text. Check column order, unusual fonts, missing text, and Word formatting before saving. Legacy DOC, encrypted files, and Word headers and footers are excluded.
+Install dependencies once with npm install --include=dev. The pinned pdfjs-dist package provides local standard fonts and character maps for unpdf. After installation the extraction runs locally, including with LM Studio and Hermes stopped. No model or network service is required. The worker reads the PDF text layer with page markers, Word document body, or plain text. Check column order, unusual fonts, missing text, and Word formatting before saving. Legacy DOC, encrypted files, and Word headers and footers are excluded.
+
+If the terminal reports a missing standardFontDataUrl, verify the pdfjs-dist installation and restart. A TrueType undefined function warning concerns font hints in the PDF. Check the affected page against the original for missing or misplaced characters. Repeated identical hint warnings from text extraction are grouped within one-minute windows.
 
 Limits are 10 MiB per file, 200 PDF pages, 8 MB of decompressed Word body XML, 150,000 extracted characters and 30 seconds of extraction. Split larger files before importing. For PDFs without selectable text, open a page for visual analysis or add your own description.
 
@@ -45,7 +47,7 @@ Image requests require a loaded local model reporting vision support. Confirmati
 
 ## Phase 3C — Knowledge Chat
 
-In **Ask & Chat**, select **Knowledge Chat** even if the main provider is Hermes. This temporary workspace uses the local LM Studio inventory independently. Leaving it or selecting **New chat & refresh** clears its history. The last ten exchanges are displayed in memory.
+In **Ask & Chat**, select **Knowledge Chat** even if the main provider is Hermes. This workspace uses the local LM Studio inventory independently. New conversations start in temporary mode. Choose **Save chat** to keep one.
 
 Enter a question and select **Review sources**. Automatic search ranks indexed Markdown using the local full-text index, including reviewed imports. Use **Attach sources** to restrict retrieval to one to three saved items, especially for scans or comparisons. Automatic discovery relies on indexed words and may miss text present only in an image. Hidden or unsearchable items are excluded.
 
@@ -55,7 +57,7 @@ Expand a text reference to see the exact passage or select a visual reference to
 
 ## Phase 3C.2 — Learning preferences
 
-Use **Learning** in Knowledge Chat or Ask This Document. Both panels load the same preference on this browser. Only the mode name is stored for this feature. If browser storage is unavailable the selection is temporary.
+Use **Learning** in Knowledge Chat or Ask This Document. Both panels load the same default preference on this browser. Saved chats use their own preference. If browser storage is unavailable the selection is temporary.
 
 - **Adaptive** starts with the immediate topic and distinguishes the next major milestone. It can offer a choice between prerequisites and continuing.
 - **Guided Learning** emphasizes prerequisites, supporting material and a readiness check before moving on.
@@ -64,3 +66,23 @@ Use **Learning** in Knowledge Chat or Ask This Document. Both panels load the sa
 The preference guides instructional answers for diagrams, manuals, training and similar material. A discussion does not record progress or establish mastery. Check the cited material to verify the model's interpretation, especially when connectors or headings are ambiguous.
 
 After a cited learning answer in Knowledge Chat, **Review prerequisites** and **Continue along the main path** prepare editable follow-ups. Review the selected evidence before confirming. Changing the preference clears the current preview. Ask This Document still handles each question independently, so include the current topic when replying there.
+
+## Phase 3D — Saved Knowledge Chat
+
+In **Ask & Chat → Knowledge Chat**, start a new conversation and ask a question. Choose **Save chat**, check the title and privacy notice, then choose **Save locally**. Subsequent completed exchanges autosave to that chat. Choose **New chat** to return to temporary mode. Leave sensitive conversations temporary to avoid saving them in chat history.
+
+**History** searches titles, questions and answers within the current vault. Select a result to resume. Open **Rename** to edit the title or save a copy. A changed learning preference is saved with the next response or through **Save changes**. Changes from another tab prevent a stale overwrite. Delete requires confirmation and removes the saved record without changing the original notes. Copies and backups are separate.
+
+The local Second Brain server can display saved answers and cited text without LM Studio or internet access. A model is required for new answers. Cited text is a historical snapshot that can outlive a deleted or edited source. Visual citations reopen the original attachment after verification. A stale source may require starting a new topic and selecting current sources.
+
+SQLite stores the title, questions, answers, cited text, source metadata, model and learning settings. Uncited passage bodies and image bytes are excluded. Chats are separate from searchable vault notes. A configured master password protects chat payloads using existing app encryption. Without one, payloads are plaintext. Enabling protection also migrates existing records. Vault identifiers, timestamps and revision counters remain available to the database. A chat can contain up to 100 exchanges and a 4 MiB stored payload. Save before leaving the workspace.
+
+## Phase 3D.1 — Returning to a topic
+
+In Knowledge Chat, **Context → Auto** treats short questions such as “Where do I begin?” as follow-ups when there are no manual attachments. To return to a different exchange, select its question in **Context** before reviewing sources. This works after reopening a saved chat. Review includes only that exchange as conversational context. The new answer is appended and earlier answers are preserved. Use **New topic** for a separate search.
+
+For “top 3 items on the roadmap”, the default interpretation is the first three topics in path order. Ask explicitly for a priority ranking or related tracks if that is the intended meaning. Check the suggested page and change it when needed.
+
+## Phase 3D.2 — Follow-up context in saved chats
+
+For a general starting-point question, Auto follows saved reply links to the question that introduced the topic. In older chats it looks back through recognizable short follow-ups. Other short follow-ups prefer recent answers that still cite the topic's sources. Check the question number and source names before sending. **Follow up** uses the latest exchange, and the numbered entries let you select a different exchange. Manual attachments and **New topic** bypass automatic history selection. Only one exchange is included in a follow-up request. Existing answers remain in the conversation.

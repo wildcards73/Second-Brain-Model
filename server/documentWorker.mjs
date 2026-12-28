@@ -95,6 +95,8 @@ async function readPdf() {
     globalThis.ImageData = canvas.ImageData;
   }
   const { getDocumentProxy } = await import('unpdf');
+  // unpdf resolves standard_fonts and packed CMaps from the pinned local pdfjs-dist.
+  // Keep system font substitution and network fetching disabled for both paths.
   const doc = await getDocumentProxy(bytes, { useSystemFonts: false, useWorkerFetch: false, disableFontFace: true });
   if (doc.numPages > 200) reject('PDF exceeds 200 pages. Split it before importing.');
   for (let i = 1; i <= doc.numPages; i++) visuals.push('Page ' + i);

@@ -246,6 +246,12 @@ export class LocalBrainDatabase {
         last_error TEXT
       );
 
+      CREATE TABLE IF NOT EXISTS knowledge_chats (
+        id TEXT PRIMARY KEY, vault TEXT NOT NULL, revision INTEGER NOT NULL,
+        updated TEXT NOT NULL, payload TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS knowledge_chats_vault ON knowledge_chats(vault,updated DESC);
+
       CREATE TABLE IF NOT EXISTS chat_sessions (
         id TEXT PRIMARY KEY,
         title TEXT NOT NULL,

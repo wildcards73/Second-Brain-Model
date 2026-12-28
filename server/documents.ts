@@ -1,3 +1,5 @@
+import {createInterface} from 'node:readline';
+import {knowledgeHistory} from './knowledgeHistory.ts';
 import {knowledgeChat} from './knowledgeChat.ts';
 import { askDocument, localDocumentModels } from './documentQuestions.ts';
 import { savedDocuments } from './savedDocuments.ts';
@@ -19,14 +21,32 @@ export function extractDocument(bytes: Buffer, ext: string): Promise<string> {
   return processDocument(bytes, ext, false).then(result => result.text);
 }
 
+// PDF.js workers are short-lived. Rate-limit only repeated TrueType hint diagnostics
+// in the parent so reopening a document does not flood the terminal.
+export function pdfWarningReporter(write:(line:string)=>void,now=Date.now){
+  const seen=new Set<string>();
+  let reset=now()+60000;
+  return (line:string)=>{
+    if(!/^Warning: TT: undefined function: \d{1,5}$/.test(line))return write(line);
+    const time=now();
+    if(time>=reset){seen.clear();reset=time+60000;}
+    if(seen.has(line))return;
+    if(seen.size<128)seen.add(line);
+    write(line);
+  };
+}
+const reportPdfWarning=pdfWarningReporter(line=>console.warn(line));
+
 type Extraction = {pageTexts?:string[]; text:string; visuals:string[]; image?:Omit<AnalysisImage,'name'>};
 function processDocument(bytes:Buffer, ext:string, inventory:boolean, visual?:number):Promise<Extraction> {
   if (ext === 'pdf' && visual !== undefined) return renderPdfPage(bytes, visual);
   return new Promise((resolve, reject) => {
     const worker = new Worker(new URL('./documentWorker.mjs', import.meta.url), {
+      stderr:ext==='pdf',
       workerData: { bytes: Uint8Array.from(bytes), ext, inventory, visual }, execArgv: [],
       resourceLimits: { maxOldGenerationSizeMb: 192 },
     });
+    if(ext==='pdf')createInterface({input:worker.stderr,crlfDelay:Infinity}).on('line',reportPdfWarning);
     const timer = setTimeout(() => {
       reject(new Error('Extraction timed out. Try a smaller document.'));
       void worker.terminate();
@@ -51,7 +71,7 @@ export function installDocuments(app: Express, vault: VaultManager, security: Se
   const savedFiles=savedDocuments(db,vault,hidden);
   const previews = new Map<string, { binding: string; expires: number; textHash: string; count:number }>();
   let busy = false;
-  app.post(['/api/documents/catalog','/api/documents/knowledge-preview','/api/documents/knowledge-ask','/api/documents/models', '/api/documents/ask', '/api/documents/list', '/api/documents/open', '/api/documents/page', '/api/documents/preview', '/api/documents/visual', '/api/documents/save'], async (req, res) => {
+  app.post(['/api/documents/history','/api/documents/catalog','/api/documents/knowledge-preview','/api/documents/knowledge-ask','/api/documents/models', '/api/documents/ask', '/api/documents/list', '/api/documents/open', '/api/documents/page', '/api/documents/preview', '/api/documents/visual', '/api/documents/save'], async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     if (!sameOrigin(req, res)) return;
     if (!['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress || '') ||
@@ -69,6 +89,11 @@ export function installDocuments(app: Express, vault: VaultManager, security: Se
         return vaultHash(vault);
       };
       const id = guard();
+      if(req.path.endsWith('/history')){
+        if(req.body?.vault!==id)throw new Error('Active vault changed. Reopen Knowledge Chat.');
+        res.json(knowledgeHistory(db,security,id,req.body));
+        return;
+      }
       if(req.path.endsWith('/list')) {
         res.json({items:savedFiles.list()});
         return;
@@ -79,7 +104,7 @@ export function installDocuments(app: Express, vault: VaultManager, security: Se
         res.json(inventory);
         return;
       }
-      if(req.path.endsWith('/catalog')){res.json({items:chat.catalog()});return;}
+      if(req.path.endsWith('/catalog')){res.json({items:chat.catalog(),vault:id,protected:security.isConfigured()});return;}
       if(req.path.endsWith('/knowledge-preview')||req.path.endsWith('/knowledge-ask')){
         if(busy)throw new Error('Document processor busy. Try again shortly.');
         const controller=new AbortController();
