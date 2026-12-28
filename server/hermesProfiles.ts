@@ -9,7 +9,7 @@ import type { HermesProfile, HermesProfilePurpose, HermesProfiles } from '../src
 
 type Registered = Omit<HermesProfile, 'keyConfigured' | 'routing'> & { routing: 'shared' | 'standalone'; key: string };
 type Settings = { profiles: Registered[]; researchDefault: string | null };
-const purposes = ['general','research','knowledge','development','mobile','custom'] as const;
+const purposes = ['general','research','knowledge','learning','learning_web','development','mobile','custom'] as const;
 const slug = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 const uuid = /^[a-f0-9-]{36}$/;
 const keyValid = (key: unknown): key is string => typeof key === 'string' && key.length >= 1 && key.length <= 4096 && /^[\x21-\x7e]+$/.test(key);

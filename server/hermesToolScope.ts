@@ -1,3 +1,4 @@
+import {researchTutorReady} from '../src/types/hermesTutor.ts';
 import type { HermesToolInventory, HermesToolScope } from '../src/types/hermes.ts';
 
 const knowledge = ['get_system_status', 'search_knowledge', 'get_note', 'list_folders', 'create_note', 'update_note'].map(name => 'mcp__second_brain__' + name);
@@ -24,10 +25,18 @@ export function parseToolInventory(raw: unknown): HermesToolInventory {
 }
 
 export const isProfileScope = (scope: HermesToolScope | undefined) => scope === 'profile_research' || scope === 'profile_knowledge' || scope === 'profile_organizer';
-export const allowedScopeTools = (scope: HermesToolScope) => new Set(scope === 'profile_organizer' ? [...organizer,'tool_search','tool_describe'] : [...knowledge, ...(['research','profile_research'].includes(scope) ? web : [])]);
+export const allowedScopeTools = (scope: HermesToolScope) => new Set(scope === 'tutor_web' ? ['web_search','web_extract'] : scope === 'tutor' ? [] : scope === 'profile_organizer' ? [...organizer,'tool_search','tool_describe'] : [...knowledge, ...(['research','profile_research'].includes(scope) ? web : [])]);
 
 export function scopeProblem(scope: HermesToolScope, inventory: HermesToolInventory, requireStorage = false): string | undefined {
   if (scope === 'unrestricted') return;
+  if (scope === 'tutor_web') return researchTutorReady(inventory) && !requireStorage ? undefined :
+    'Research Tutor blocked. Only the web toolset with web_search and web_extract is allowed. Check the separate profile.';
+  if (scope === 'tutor') {
+    if (!inventory.available) return 'Learning Agent needs a current tool inventory. Test this connection again.';
+    if (inventory.toolNames.length || inventory.enabledToolsets.length)
+      return 'Learning Agent blocked. Disable tools and connectors for this profile in Hermes, then test again.';
+    return;
+  }
   if (scope === 'profile_organizer' && requireStorage) return 'Organizer tasks cannot write notes or require a storage receipt.';
   if (!inventory.available) return 'Tool inventory unavailable. Strict scope cannot be verified. Update/check Hermes or deliberately choose unrestricted.';
   const allowed = allowedScopeTools(scope);

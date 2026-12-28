@@ -487,7 +487,8 @@ test('saved knowledge chats survive restart, respect vault and lock, and reject 
       db.db.close();
     }
     const raw=()=>String(db.db.prepare('SELECT payload FROM knowledge_chats').get()?.payload);
-    return {post,vault,stop,raw};
+    const studyRaw=()=>String(db.db.prepare('SELECT payload FROM learning_plans').get()?.payload);
+    return {post,vault,stop,raw,studyRaw};
   }
   let api=await start();
   try{
@@ -511,14 +512,33 @@ test('saved knowledge chats survive restart, respect vault and lock, and reject 
     await history(edit,400);
     await history({action:'delete',...created,confirmed:true},400);
     await history({action:'open',id:created.id,vault:'other'},400);
+    const study=(body:object,status=200,token='')=>api.post('documents/learning',{vault,...body},status,token);
+    const plan={goal:'Private study goal',cards:[{prompt:'First?',answer:'Learn [S1]',refs:[{id:'S1',text:'Study excerpt',label:'Manual'}],
+      prerequisite:true,status:'New',due:0,interval:0}]};
+    const make={action:'save',plan,confirmed:true};
+    await study({...make,confirmed:false},400);
+    await study({...make,vault:'wrong'},400);
+    await study({...make,plan:{...plan,cards:[]}},400);
+    const original=await study(make);
+    const rated={...plan,cards:[{...plan.cards[0],reviews:[{at:1000,rating:'Practice'}]}]};
+    const revised=await study({...make,plan:rated,current:original});
+    await study({...make,current:original},400);
+    await study({action:'delete',...original,confirmed:true},400);
+    assert.equal((await study({action:'list'})).items[0].due,1);
+    assert.ok(api.studyRaw().includes(plan.goal));
     const password='TestPassword!2026';
     const auth=await api.post('security/setup',{password,idleTimeoutMinutes:10});
     assert.ok(!api.raw().includes('Updated lesson')&&!api.raw().includes('Cited excerpt'));
     await api.post('security/lock',{},200,auth.token);
+    assert.ok(!api.studyRaw().includes(plan.goal));
+    await study({action:'list'},401,auth.token);
     await history({action:'list'},401,auth.token);
     await api.stop();
     api=await start();
     const {token}=await api.post('security/unlock',{password});
+    assert.deepEqual((await study({action:'open',id:original.id},200,token)).plan,rated);
+    await study({action:'delete',...revised,confirmed:true},200,token);
+    assert.equal((await study({action:'list'},200,token)).items.length,0);
     const reopened=await history({action:'open',id:updated.id},200,token);
     assert.equal(reopened.chat.learning,'guided');
     assert.equal(reopened.chat.turns.length,2);
@@ -583,4 +603,23 @@ test('repeated starting questions recover the original subject in older saved ch
   assert.equal(contextIndex([...history,turn('What is next?','roadmap')],'What is next?','auto',false),5);
   assert.equal(contextIndex([turn(q,'other')],q,'auto',false),-1);
   assert.equal(contextIndex(history,'How do I start with Python?','auto',false),-1);
+});
+
+test('study cards keep cited evidence, prioritize prerequisites and space self-assessed practice',async()=>{
+  const {draftCards,assess,nextCard,finished}=await import('../src/types/study.ts');
+  const cards=draftCards({question:'What comes first?',vault:'local',
+    answer:'Then study **LLMs** with a glossary [S1].\nPrerequisites include Git [S2].\nUncited comment',
+    refs:[{id:'S1',label:'Glossary',text:'Terms'},{id:'S2',label:'Roadmap',text:'Git'}]});
+  assert.equal(cards.length,2);
+  assert.equal(cards[0].refs[0].text,'Git');
+  assert.ok(!cards[1].prompt.includes('LLMs'));
+  const again=assess(cards[0],'Practice',100);
+  assert.equal(again.due,600100);
+  assert.equal(nextCard([again,cards[1]],100),1);
+  const learned=assess(again,'Learning',600100);
+  assert.equal(learned.interval,1);
+  assert.equal(assess(learned,'Learning').interval,3);
+  assert.equal(assess({...learned,interval:81},'Learning').interval,90);
+  assert.ok(!finished(learned));
+  assert.equal(nextCard([assess(learned,'Mastered'),assess(again,'Complete')]),-1);
 });

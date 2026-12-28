@@ -246,6 +246,10 @@ export class LocalBrainDatabase {
         last_error TEXT
       );
 
+      CREATE TABLE IF NOT EXISTS learning_plans (
+        id TEXT PRIMARY KEY, vault TEXT NOT NULL, revision INTEGER NOT NULL,
+        updated TEXT NOT NULL, payload TEXT NOT NULL
+      );
       CREATE TABLE IF NOT EXISTS knowledge_chats (
         id TEXT PRIMARY KEY, vault TEXT NOT NULL, revision INTEGER NOT NULL,
         updated TEXT NOT NULL, payload TEXT NOT NULL

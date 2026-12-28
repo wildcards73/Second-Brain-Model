@@ -1,3 +1,5 @@
+import { TutorInventory } from './TutorInventory';
+import { tutorPersonality, tutorExample, researchTutorPersonality } from '../types/hermesTutor';
 import { useState } from 'react';
 import { KeyRound, Network, Plus, RefreshCw, Trash2, CheckCircle2, ChevronDown } from 'lucide-react';
 import { apiFetch } from '../utils/securityClient';
@@ -5,7 +7,7 @@ import type { HermesProfile, HermesProfilePurpose, HermesProfiles, HermesRunCapa
 
 const field = 'mt-1 w-full rounded-lg border border-slate-700 bg-[#040d1b] px-2.5 py-2 text-xs text-slate-100 focus:outline-none focus:border-cyan-400';
 const button = 'inline-flex items-center justify-center gap-1.5 rounded-lg border border-cyan-500/30 bg-[#0b1930] px-2.5 py-1.5 text-xs text-cyan-100 hover:border-cyan-300 disabled:opacity-40';
-const purposes: Record<HermesProfilePurpose, string> = { general:'General Assistant', research:'Research Agent', knowledge:'Knowledge Organizer', development:'Game Development', mobile:'Mobile Assistant', custom:'Custom' };
+const purposes: Record<HermesProfilePurpose, string> = { general:'General Assistant', research:'Research Agent', knowledge:'Knowledge Organizer', learning:'Learning Agent', learning_web:'Research Tutor', development:'Game Development', mobile:'Mobile Assistant', custom:'Custom' };
 
 async function request<T>(path: string, body?: object): Promise<T> {
   const res = await apiFetch(path, body ? { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body) } : undefined);
@@ -18,6 +20,7 @@ export function HermesProfilesPanel({ data, onRefresh, onSelect, selectedId, onC
   data: HermesProfiles | null; onRefresh: () => Promise<void>; onSelect: (id: string, purpose?: HermesProfilePurpose) => void;
   selectedId: string; onCapability: (cap: HermesRunCapabilities) => void;
 }) {
+  const [guide,setGuide] = useState(false);
   const [open,setOpen] = useState(true);
   const [adding,setAdding] = useState(false);
   const [name,setName] = useState('research');
@@ -40,6 +43,7 @@ export function HermesProfilesPanel({ data, onRefresh, onSelect, selectedId, onC
     finally { setBusy(false); }
   };
   const testProfile = (p: HermesProfile) => void action(async () => {
+    setChecked(previous=>{const next={...previous};delete next[p.id];return next;});
     const cap = await request<HermesRunCapabilities>('/api/hermes/capabilities?profileId='+encodeURIComponent(p.id));
     setChecked(previous => ({...previous,[p.id]:cap}));
     if (p.id === selectedId) onCapability(cap);
@@ -71,6 +75,30 @@ export function HermesProfilesPanel({ data, onRefresh, onSelect, selectedId, onC
         <span>Register profiles created in Hermes; Second Brain never edits Hermes settings or starts gateways.</span>
         <button className={button} type="button" onClick={()=>setAdding(!adding)} disabled={busy}><Plus className="size-3.5"/>{adding?'Close form':'Register profile'}</button>
       </div>
+      <button type="button" className={button} aria-expanded={guide} onClick={()=>setGuide(!guide)}>Set up Learning Agent</button>
+      {guide && <section className="space-y-2 rounded-lg border border-cyan-700/40 p-3 text-xs text-slate-200">
+        <h4 className="font-semibold text-cyan-200">Learning Agent · Text-only tutor</h4>
+        <p>1. In Hermes Desktop create a fresh agent named Learning Agent. Use the actual profile ID shown by Hermes, for example learning-agent. Select LM Studio on loopback and qwen/qwen3.5-9b. Disable cloud fallbacks.</p>
+        <p>2. Leave MCP, messaging, plugins and tools disconnected. Verify the API toolsets separately. An empty checkbox selection can restore defaults. Disable persistent memory for this first test. Leave your other profiles unchanged.</p>
+        <p>3. Paste this into the new profile’s personality (SOUL.md), save and open a fresh session.</p>
+        <textarea readOnly aria-label="Tutor personality" className={field} rows={7} onFocus={e=>e.target.select()} value={tutorPersonality}/>
+        <button type="button" className={button} onClick={()=>void action(async()=>{await navigator.clipboard.writeText(tutorPersonality);setMessage('Personality copied.');})}>Copy personality</button>
+        <details><summary className="cursor-pointer text-cyan-200">Practice request for Hermes Desktop</summary>
+          <p className="select-all whitespace-pre-wrap">{tutorExample}</p></details>
+        <p>4. Enable named routing for this profile in Hermes. Enter only its separate gateway key below. Test the saved connection, then select it for a task. A successful test does not verify model settings or exclude hidden MCP tools.</p>
+        <button type="button" disabled={busy} className={button} onClick={()=>{
+          if(adding&&!window.confirm('Replace the unsaved profile form with Learning Agent settings?'))return;
+          setName('learning-agent');setLabel('Learning Agent');setPurpose('learning');setKey('');setRouting('shared');setAdding(true);
+        }}>Fill Learning Agent form</button>
+        <details className="border-t border-slate-700 pt-2"><summary className="cursor-pointer text-cyan-200">Optional · Set up Research Tutor</summary>
+          <p className="my-2">Create a separate learning-research profile in Hermes with its own gateway key and local model. Disable cloud fallback, mobile and MCP connections. Enable only web_search and web_extract for API tasks. Keep private material out of web requests. Run only from Second Brain for per-task approval.</p>
+          <textarea readOnly aria-label="Research Tutor personality" className={field} rows={5} onFocus={e=>e.target.select()} value={researchTutorPersonality}/>
+          <button type="button" className={button} disabled={busy} onClick={()=>{
+            if(adding&&!window.confirm('Replace the unsaved profile form?'))return;
+            setName('learning-research');setLabel('Research Tutor');setPurpose('learning_web');setKey('');setRouting('shared');setAdding(true);
+          }}>Fill Research Tutor form</button>
+        </details>
+      </section>}
       {error && <div role="alert" className="p-2 rounded border border-rose-500/30 bg-rose-500/10 text-rose-200 text-xs">{error}</div>}
       {message && <p role="status" className="text-xs text-cyan-200">{message}</p>}
       {adding && <form className="rounded-lg border border-slate-700 bg-[#040d1b] p-3 space-y-3" onSubmit={event=>{event.preventDefault();add();}}>
@@ -98,6 +126,7 @@ export function HermesProfilesPanel({ data, onRefresh, onSelect, selectedId, onC
           </div>
           <div className="text-[11px] text-slate-300 break-all">{p.endpoint || 'Endpoint not configured'}</div>
           <div className="text-[11px] text-slate-400">{!p.keyConfigured?'Key missing':checked[p.id]?checked[p.id].runs&&checked[p.id].stop?'Runs API passed test'+(checked[p.id].inventory?.available?' · '+checked[p.id].inventory!.toolNames.length+' reported tools':''):'Connection test failed':'API key configured · not tested here'}</div>
+          {(p.purpose==='learning'||p.purpose==='learning_web')&&<TutorInventory web={p.purpose==='learning_web'} cap={checked[p.id]}/>}
           <div className="flex flex-wrap gap-1.5">
             <button type="button" className={button} onClick={()=>onSelect(p.id,p.purpose)} disabled={busy || p.id===selectedId}>Select for task</button>
             <button type="button" className={button} onClick={()=>testProfile(p)} disabled={busy}><RefreshCw className="size-3"/> Test</button>

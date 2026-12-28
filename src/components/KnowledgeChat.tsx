@@ -1,3 +1,4 @@
+import {LearningAgent} from './LearningAgent';
 import {LearningPreference,useLearningPreference} from './LearningPreference';
 import {learningIntent,learningNames,type LearningMode} from '../types/learning';
 import {nextStep,contextIndex} from '../types/knowledgeContext';
@@ -243,6 +244,12 @@ export function KnowledgeChat({close}:{close:()=>void}){
           {turn.citations.map(p=>p.visual?<button className={button} key={p.id} disabled={!!busy} onClick={()=>view(turn.plan)}>{label(turn.plan,p)} · View image</button>:
             <details key={p.id}><summary className="text-cyan-200 cursor-pointer">{label(turn.plan,p)}</summary>
               <p className="whitespace-pre-wrap p-2">{p.text}</p></details>)}
+          {!turn.clarify&&turn.citations.length>0&&<LearningAgent key={JSON.stringify([saved?.id,i,turn.question,turn.answer])} seed={{vault,question:turn.question,answer:turn.answer,
+            refs:turn.citations.map(p=>{
+              const item=turn.plan.sources.find(s=>s.id===turn.plan.picture?.id);
+              return {id:p.id,label:label(turn.plan,p),text:p.text,
+                image:p.visual&&item?{target:identity(item),index:p.page}:undefined};
+            })}}/>}
         </article>)}
         {last&&!question&&last.citations.length>0&&(learningIntent(last.question)||nextStep(last.question))&&
           <div className="flex flex-wrap gap-2">

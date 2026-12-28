@@ -3473,6 +3473,11 @@ export function createSecondBrainApp(
       res.json(await hermesControl.capabilities(req.query.profileId as string | undefined));
     } catch (error) { hermesError(res, error); }
   });
+  app.get('/api/hermes/lessons', (req,res)=>{
+    res.setHeader('Cache-Control','no-store');
+    try {res.json(hermesControl.lessons(typeof req.query.id==='string'?req.query.id:undefined));}
+    catch(error){hermesError(res,error);}
+  });
   app.get('/api/hermes/tasks', async (req, res) => {
     try {
       res.json(await hermesControl.list(typeof req.query.detailId === 'string' ? req.query.detailId : undefined));
@@ -3487,7 +3492,7 @@ export function createSecondBrainApp(
   });
   app.post('/api/hermes/tasks/:id/start', async (req, res) => {
     if (!assertSameOrigin(req, res)) return;
-    try { res.json(await hermesControl.start(req.params.id, req.body?.confirmed === true)); } catch (error) { hermesError(res, error); }
+    try { res.json(await hermesControl.start(req.params.id, req.body?.confirmed === true, req.body?.webApproved === true)); } catch (error) { hermesError(res, error); }
   });
   app.post('/api/hermes/tasks/:id/stop', async (req, res) => {
     if (!assertSameOrigin(req, res)) return;

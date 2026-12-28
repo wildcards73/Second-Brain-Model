@@ -1,3 +1,4 @@
+import {LearningAgent} from './LearningAgent';
 import type { ApprovalFocus } from '../types/approvals';
 import type { OrganizerBatch } from '../types/organizerChanges';
 import React, { useState } from 'react';
@@ -663,6 +664,7 @@ export const CenterSubViews: React.FC<CenterSubViewsProps> = ({
         visible={agentVisible} profileSelection={profileSelection} onProfileSelectionHandled={onProfileSelectionHandled}
         taskFocus={taskFocus} onTaskFocusHandled={onTaskFocusHandled}>
       <div className="space-y-4">
+        <LearningAgent />
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-cyan-500/20 pb-3">
           <div>
             <h3 className="text-base font-semibold text-white">Native agents</h3>

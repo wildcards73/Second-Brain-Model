@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import {
-  Archive, Bot, CalendarDays, ClipboardCheck, ChartNoAxesCombined, ChevronDown, Compass, FileSearch,
+  Archive, GraduationCap, Bot, CalendarDays, ClipboardCheck, ChartNoAxesCombined, ChevronDown, Compass, FileSearch,
   FolderKanban, FolderSync, Globe, House, ListTodo, Menu, MessageSquare, Network, PanelLeftClose,
   PanelLeftOpen, Settings, Target, type LucideIcon,
 } from 'lucide-react';
@@ -15,6 +15,7 @@ export const workspaceNavigation: Group[] = [
   { label: 'Knowledge', items: [
     { id: 'vault-search', label: 'Notes & Search', icon: FileSearch },
     { id: 'knowledge-map', label: 'Knowledge Map', icon: Network },
+    { id: 'learning', label: 'Learning', icon: GraduationCap },
     { id: 'maintenance', label: 'Maintenance', icon: Archive },
     { id: 'context-engine', label: 'Connected Folders', icon: FolderSync },
   ] },
