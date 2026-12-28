@@ -6,6 +6,7 @@ export type CenterTab =
   | 'maintenance'
   | 'learning'
   | 'sources-web'
+  | 'vision'
   | 'timeline'
   | 'projects'
   | 'goals'
