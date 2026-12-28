@@ -16,6 +16,25 @@ export interface ImageFindings {
   interpretation: string[];
   limitations: string[];
 }
+// Issued from the server's verified capture ledger, never from the browser's claims.
+export interface CameraCaptureProvenance {
+  adapterId: string;
+  instanceId: string;
+  projectId: string;
+  revision: string;
+  mode: 'editor' | 'play' | 'runtime' | 'emulator' | 'device';
+  sessionId: string;
+  commandId: string;
+  sourceId: string;
+  capturedAtMs: number;
+  width: number;
+  height: number;
+  sha256: string;
+}
+export interface CameraCaptureEvidence {
+  provenance: CameraCaptureProvenance;
+  readImage: () => AnalysisImage;
+}
 export interface ImageAnalysisPreview {
   findings: ImageFindings;
   model: string;
@@ -28,6 +47,7 @@ export interface ImageAnalysisPreview {
   analysisMode?: ImageAnalysisMode;
   region?: ImageRegionReceipt;
   target?: SavedImageTarget;
+  capture?: CameraCaptureProvenance;
 }
 
 export const IMAGE_PRESETS = [
