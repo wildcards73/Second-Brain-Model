@@ -1,0 +1,102 @@
+import React, { useEffect, useRef, useState } from 'react';
+import { Camera, ShieldCheck, Link2, Square, Download } from 'lucide-react';
+import { apiFetch } from '../utils/securityClient';
+
+type Status = { adapters:{adapterId:string;label:string;available:boolean}[];
+  state:'idle'|'pairing'|'connected'; occupied:boolean; pending:boolean; expiresAt?:number;
+  message?:string; frame?:{id:string;mime:string;width:number;height:number;capturedAtMs:number;sha256:string} };
+type Frame = {id:string;mime:string;data:string};
+const button = 'inline-flex items-center gap-2 rounded-lg border border-cyan-500/35 bg-[#0b1930] px-3 py-2 text-xs font-semibold text-cyan-100 hover:border-cyan-300 disabled:opacity-40';
+const panel = 'rounded-xl border border-cyan-500/25 bg-[#071321] p-4 space-y-3';
+
+export function VisionInteractionCenter({simulation}:{simulation:boolean}) {
+  const [client] = useState(()=>crypto.randomUUID());
+  const [status,setStatus] = useState<Status|null>(null);
+  const [frame,setFrame] = useState<Frame|null>(null);
+  const [code,setCode] = useState('');
+  const [error,setError] = useState('');
+  const [busy,setBusy] = useState(false);
+  const owned = useRef(false);
+  const running = useRef(false);
+  const epoch = useRef(0);
+  const frameId = useRef('');
+  const call = async <T,>(path:string,post=false,signal?:AbortSignal):Promise<T> => {
+    const r = await apiFetch('/api/vision/'+path,{method:post?'POST':'GET',
+      headers:{'X-Vision-Client':client,...(post?{'Content-Type':'application/json'}:{})},
+      ...(post?{body:'{}'}:{}),signal,cache:'no-store'});
+    const data = await r.json();
+    if (!r.ok) throw new Error(data.error || 'Vision request failed');
+    return data as T;
+  };
+  useEffect(()=>{
+    if(simulation) return;
+    const controller = new AbortController();
+    let timer:ReturnType<typeof setTimeout>;
+    const update = async () => {
+      const n = epoch.current;
+      try {
+        if (!running.current) {
+          const next = await call<Status>('status',false,controller.signal);
+          if(controller.signal.aborted||n!==epoch.current||running.current)return;
+          setStatus(next);
+          if(next.state!=='pairing')setCode('');
+          if(!next.frame){frameId.current='';setFrame(null);}
+          else if(next.frame.id!==frameId.current){
+            const image=await call<Frame>('frame/'+encodeURIComponent(next.frame.id),false,controller.signal);
+            if(!controller.signal.aborted&&n===epoch.current&&!running.current){frameId.current=image.id;setFrame(image);}
+          }
+        }
+      }catch(e){
+        if(!controller.signal.aborted&&n===epoch.current){setStatus(null);setFrame(null);frameId.current='';setCode('');setError(e instanceof Error?e.message:'Connection unavailable');}
+      }finally{if(!controller.signal.aborted)timer=setTimeout(update,1200);}
+    };
+    void update();
+    return ()=>{
+      controller.abort();clearTimeout(timer);
+      if(owned.current) void apiFetch('/api/vision/stop',{method:'POST',headers:{'X-Vision-Client':client,'Content-Type':'application/json'},body:'{}',keepalive:true}).catch(()=>{});
+    };
+  },[client,simulation]);
+  const action = async (path:string) => {
+    if(running.current)return;
+    running.current=true;epoch.current++;setBusy(true);setError('');
+    try{
+      if(path==='pairing'){
+        owned.current=true;
+        const p=await call<{code:string}>('pairing',true);setCode(p.code);
+      } else {
+        await call(path,true);setCode('');setFrame(null);frameId.current='';
+        if(path==='stop')owned.current=false;
+      }
+      setStatus(await call<Status>('status'));
+    }catch(e){setError(e instanceof Error?e.message:'Action failed');}
+    finally{running.current=false;setBusy(false);}
+  };
+  if(simulation)return <div className="p-4 text-sm text-slate-300">Vision &amp; Interaction is restricted to My Brain. Switch to a personal vault to connect an application.</div>;
+  const image = frame && status?.frame?.id===frame.id ? 'data:'+frame.mime+';base64,'+frame.data : null;
+  return <div className="h-full overflow-y-auto p-4 space-y-4 text-slate-200">
+    <div className="flex items-center gap-2 text-sm text-cyan-200"><ShieldCheck className="size-5"/> Local camera snapshots · Read-only · No automatic analysis or storage</div>
+    <div className="grid gap-4 xl:grid-cols-[minmax(240px,320px)_minmax(0,1fr)]">
+      <section className={panel}>
+        <h2 className="font-semibold text-white">Applications</h2>
+        {(status?.adapters??[{adapterId:'blender',label:'Blender',available:true},{adapterId:'unity',label:'Unity',available:false},{adapterId:'unreal',label:'Unreal Engine',available:false},{adapterId:'roblox',label:'Roblox Studio',available:false},{adapterId:'android-studio',label:'Android Studio',available:false}]).map(a=>
+          <div key={a.adapterId} className="flex justify-between gap-2 rounded-md border border-slate-700/50 p-2 text-sm"><span>{a.label}</span><span className="text-xs text-slate-400">{a.available?'Camera adapter':'Planned'}</span></div>)}
+        <h3 className="font-semibold text-sm text-white">Blender connection</h3>
+        <p role="status" className="text-sm text-slate-300">{status?.state==='connected'?'Connected':status?.state==='pairing'?'Waiting for Blender':status?'Not connected':'Checking local service…'}</p>
+        <button className={button} disabled={busy||!status||status.occupied} onClick={()=>void action('pairing')}><Link2 className="size-4"/> Generate pairing code</button>
+        {code&&<div className="space-y-2"><p className="text-xs text-slate-400">Paste this one-use code into the Blender Second Brain panel within two minutes.</p><input className="w-full rounded bg-[#040d1b] p-2 font-mono text-xs text-white" aria-label="Pairing code" readOnly value={code} onFocus={e=>e.target.select()}/></div>}
+        <button className={button} disabled={busy||!status||status.state==='idle'} onClick={()=>void action('stop')}><Square className="size-3"/> Stop &amp; clear</button>
+        <p className="text-xs text-slate-400">Install adapters/blender/second_brain_vision.py from this repository. One connection, up to 15 minutes. Object interaction is not enabled.</p>
+      </section>
+      <section className={panel}>
+        <div className="flex flex-wrap items-center justify-between gap-2"><h2 className="font-semibold text-white">Camera preview</h2><button className={button} disabled={busy||status?.state!=='connected'||status.pending} onClick={()=>void action('capture')}><Camera className="size-4"/> Request frame</button></div>
+        <div className="min-h-52 grid place-items-center rounded-lg border border-slate-700/50 bg-[#040d1b] overflow-hidden">
+          {image?<img src={image} alt="Verified Blender scene camera capture" className="max-h-[65vh] max-w-full object-contain"/>:<p className="p-5 text-sm text-slate-400 text-center">Pair Blender, request a frame, then click Capture requested frame in its Second Brain panel.</p>}
+        </div>
+        {status?.message&&<p className="text-sm text-cyan-100" role="status">{status.message}</p>}
+        {image&&status?.frame&&<div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-400"><span>{status.frame.width} × {status.frame.height} · {new Date(status.frame.capturedAtMs).toLocaleTimeString()}</span><a className={button} href={image} download={'blender-camera-'+status.frame.id+(frame?.mime==='image/png'?'.png':frame?.mime==='image/jpeg'?'.jpg':'.webp')}><Download className="size-4"/> Download snapshot</a></div>}
+        <p className="text-xs text-slate-400">Preview is held in memory only. Download is explicit. Local model analysis and visual memory integration follow in Phase 1A.2.</p>
+      </section>
+    </div>
+    {error&&<p role="alert" className="rounded border border-amber-400/40 p-3 text-sm text-amber-200">{error}</p>}
+  </div>;
+}
