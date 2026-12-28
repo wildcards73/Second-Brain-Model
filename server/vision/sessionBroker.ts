@@ -1,12 +1,17 @@
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
-import { AdapterRegistry, PLANNED_ADAPTERS } from './adapterRegistry.ts';
+import { AdapterRegistry, PLANNED_ADAPTERS, parseAdapterManifest } from './adapterRegistry.ts';
 import { CaptureLedger, VISION_LIMITS, type ImageValidator, type VerifiedCapture } from './protocol.ts';
+import { SCENE_INSPECTION_LIMITS as INSPECT_LIMITS, type SceneInspectCommand, type SceneInspectionSnapshot } from '../../src/types/sceneInspection.ts';
+import { acceptSceneInspection } from './sceneInspection.ts';
 import type { CameraCaptureProvenance } from '../../src/types/imageAnalysis.ts';
 import type { AdapterManifest, CaptureCommand, VisionIdentity, VisionSource } from '../../src/types/vision.ts';
 
 export const BLENDER_CAMERA_MANIFEST: AdapterManifest = {
   adapterId: 'blender', adapterVersion: '1.0.0', protocolVersion: 1,
   modes: ['editor'], sourceKinds: ['camera'], operations: ['capture'],
+};
+export const BLENDER_INSPECTION_MANIFEST: AdapterManifest = {
+  ...BLENDER_CAMERA_MANIFEST, adapterVersion:'1.1.0', operations:['capture','inspect'],
 };
 const CAMERA: VisionSource = { id: 'scene-camera', kind: 'camera', label: 'Active scene camera' };
 const digest = (value: string) => createHash('sha256').update(value).digest();
@@ -16,7 +21,7 @@ const opaque = /^[a-zA-Z0-9_-]{1,96}$/;
 type Scope = { owner: string; valid: () => boolean };
 type Pairing = { scope: Scope; code: Buffer; expiresAt: number; attempts: number };
 type Frame = Extract<VerifiedCapture, {status: 'captured'}>;
-type Active = { scope: Scope; token: Buffer; identity: VisionIdentity; ledger: CaptureLedger;
+type Active = { inspectionEnabled:boolean; sessionId:string; inspectCount:number; lastInspectAt:number; inspectionCommand?:SceneInspectCommand; inspectionDelivered:boolean; inspection?:SceneInspectionSnapshot; scope: Scope; token: Buffer; identity: VisionIdentity; ledger: CaptureLedger;
   expiresAt: number; command?: CaptureCommand; delivered: boolean; frame?: Frame; message: string };
 function identity(input: unknown): VisionIdentity {
   if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error('Invalid application identity');
@@ -36,6 +41,7 @@ function same(a: VisionIdentity, b: VisionIdentity) {
 /** One explicitly paired camera. No persistence, inference, agent or mutation APIs. */
 export class VisionSessionBroker {
   private readonly registry = new AdapterRegistry();
+  private readonly inspectionRegistry = new AdapterRegistry();
   private pairing?: Pairing;
   private active?: Active;
   private readonly clock: () => number;
@@ -44,6 +50,7 @@ export class VisionSessionBroker {
     this.clock = clock;
     this.validateImage = validateImage;
     this.registry.registerTrusted(BLENDER_CAMERA_MANIFEST);
+    this.inspectionRegistry.registerTrusted(BLENDER_INSPECTION_MANIFEST);
   }
   revoke() {
     this.active?.ledger.revoke();
@@ -60,6 +67,9 @@ export class VisionSessionBroker {
     if (this.active?.command && now >= this.active.command.deadlineMs) {
       this.active.command = undefined;
       this.active.message = 'Capture timed out. Request another frame.';
+    }
+    if(this.active?.inspectionCommand && now>=this.active.inspectionCommand.deadlineMs){
+      this.active.inspectionCommand=undefined;this.active.message='Inspection timed out. Request another inspection.';
     }
   }
   begin(scope: Scope) {
@@ -82,13 +92,15 @@ export class VisionSessionBroker {
     // Consume the code even if the manifest or identity is invalid.
     this.pairing = undefined;
     const i = identity(rawIdentity);
-    const m = this.registry.negotiate(manifest);
+    const parsed=parseAdapterManifest(manifest);
+    const registry=parsed.adapterVersion===BLENDER_INSPECTION_MANIFEST.adapterVersion?this.inspectionRegistry:this.registry;
+    const m = registry.negotiate(parsed);
     const sessionId = randomUUID();
-    const ledger = new CaptureLedger({registry:this.registry, authenticatedIdentity:i,
+    const ledger = new CaptureLedger({registry, authenticatedIdentity:i,
       negotiatedManifest:m, sessionId, authorizedSources:[CAMERA], validateImage:this.validateImage, clock:this.clock});
     const token = randomBytes(32).toString('hex');
     const expiresAt = this.clock() + VISION_LIMITS.sessionMs;
-    this.active = {scope:p.scope, token:digest(token), identity:i, ledger, expiresAt, delivered:false, message:'Camera connected'};
+    this.active = {inspectionEnabled:m.operations.includes('inspect'),sessionId,inspectCount:0,lastInspectAt:-Infinity,inspectionDelivered:false,scope:p.scope, token:digest(token), identity:i, ledger, expiresAt, delivered:false, message:'Camera connected'};
     return {token, expiresAt};
   }
   private adapter(token: unknown, rawIdentity: unknown): Active {
@@ -112,12 +124,14 @@ export class VisionSessionBroker {
     return {adapters: PLANNED_ADAPTERS.map(x=>({...x, available:x.adapterId==='blender'})),
       state: a ? 'connected' : p ? 'pairing' : 'idle',
       occupied: Boolean(this.active || this.pairing),
-      expiresAt: a?.expiresAt ?? p?.expiresAt, pending: Boolean(a?.command),
+      expiresAt: a?.expiresAt ?? p?.expiresAt, pending: Boolean(a?.command), inspectionEnabled:Boolean(a?.inspectionEnabled), inspectionPending:Boolean(a?.inspectionCommand),
+      inspection:a?.inspection?{id:a.inspection.id,inspectedAtMs:a.inspection.inspectedAtMs}:undefined,
       message: a?.message, frame: a?.frame ? {id:a.frame.commandId, mime:a.frame.mime,
         width:a.frame.width, height:a.frame.height, capturedAtMs:a.frame.capturedAtMs, sha256:a.frame.sha256} : undefined};
   }
   request(owner: string) {
     const a = this.owned(owner);
+    if(a.inspectionCommand)throw new Error('Inspection already pending');
     a.command = a.ledger.issue(a.identity,CAMERA.id,1280,720);
     a.delivered = false;
     a.frame?.bytes.fill(0); a.frame = undefined;
@@ -144,6 +158,39 @@ export class VisionSessionBroker {
       throw e;
     }
     return {accepted:true};
+  }
+  requestInspection(owner:string){
+    const a=this.owned(owner),now=this.clock();
+    if(!a.inspectionEnabled||a.command||a.inspectionCommand||a.inspectCount>=INSPECT_LIMITS.commands||
+      now-a.lastInspectAt<INSPECT_LIMITS.minIntervalMs)throw new Error('Inspection unavailable, busy or budget exceeded');
+    a.inspectionCommand={protocolVersion:1,kind:'inspect',commandId:randomUUID(),sessionId:a.sessionId,
+      identity:{...a.identity},deadlineMs:Math.min(now+INSPECT_LIMITS.deadlineMs,a.expiresAt)};
+    a.inspectionDelivered=false;a.inspectCount++;a.lastInspectAt=now;a.inspection=undefined;
+    a.message='Inspection requested. Click Inspect requested scene in Blender.';
+    return {commandId:a.inspectionCommand.commandId};
+  }
+  pollInspection(token:unknown,rawIdentity:unknown){
+    const a=this.adapter(token,rawIdentity);
+    if(!a.inspectionEnabled)throw new Error('Inspection not negotiated');
+    if(!a.inspectionCommand||a.inspectionDelivered)return {command:null};
+    a.inspectionDelivered=true;
+    return {command:{...a.inspectionCommand,identity:{...a.inspectionCommand.identity}}};
+  }
+  submitInspection(token:unknown,rawIdentity:unknown,result:unknown){
+    const a=this.adapter(token,rawIdentity);
+    if(!a.inspectionEnabled||!a.inspectionCommand||!a.inspectionDelivered)throw new Error('No delivered inspection command');
+    try{
+      const snapshot=acceptSceneInspection(result,a.inspectionCommand,a.lastInspectAt,this.clock());
+      a.inspectionCommand=undefined;
+      if(snapshot){a.inspection=snapshot;a.message='Scene inspection received and validated';}
+      else a.message='Blender inspection failed. Check Object Mode.';
+    }catch(e){this.revoke();throw e;}
+    return {accepted:true};
+  }
+  sceneInspection(owner:string,id:string):SceneInspectionSnapshot{
+    const a=this.owned(owner);
+    if(!a.inspection||a.inspection.id!==id)throw new Error('Inspection no longer available');
+    return structuredClone(a.inspection);
   }
   captureProvenance(owner: string, id: string): CameraCaptureProvenance {
     const a = this.owned(owner);

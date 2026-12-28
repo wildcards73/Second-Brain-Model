@@ -2,10 +2,13 @@ import React, { useEffect, useRef, useState } from 'react';
 import { Camera, ShieldCheck, Link2, Square, Download } from 'lucide-react';
 import { apiFetch } from '../utils/securityClient';
 import { ImageAnalysisPanel } from './ImageAnalysisPanel';
+import { SceneInspectionPanel } from './SceneInspectionPanel';
+import type { SceneInspectionSnapshot } from '../types/sceneInspection';
 import type { AnalysisImageMime } from '../types/imageAnalysis';
 
 type Status = { adapters:{adapterId:string;label:string;available:boolean}[];
   state:'idle'|'pairing'|'connected'; occupied:boolean; pending:boolean; expiresAt?:number;
+  inspectionEnabled:boolean; inspectionPending:boolean; inspection?:{id:string;inspectedAtMs:number};
   message?:string; frame?:{id:string;mime:string;width:number;height:number;capturedAtMs:number;sha256:string} };
 type Frame = {id:string;mime:AnalysisImageMime;data:string};
 const button = 'inline-flex items-center gap-2 rounded-lg border border-cyan-500/35 bg-[#0b1930] px-3 py-2 text-xs font-semibold text-cyan-100 hover:border-cyan-300 disabled:opacity-40';
@@ -15,6 +18,7 @@ export function VisionInteractionCenter({simulation,onVaultChanged,onOpenVaultNo
   const [client] = useState(()=>crypto.randomUUID());
   const [status,setStatus] = useState<Status|null>(null);
   const [frame,setFrame] = useState<Frame|null>(null);
+  const [inspection,setInspection] = useState<SceneInspectionSnapshot|null>(null);
   const [code,setCode] = useState('');
   const [reviewId,setReviewId] = useState<string|null>(null);
   const [error,setError] = useState('');
@@ -23,6 +27,7 @@ export function VisionInteractionCenter({simulation,onVaultChanged,onOpenVaultNo
   const running = useRef(false);
   const epoch = useRef(0);
   const frameId = useRef('');
+  const inspectionId=useRef('');
   const call = async <T,>(path:string,post=false,signal?:AbortSignal):Promise<T> => {
     const r = await apiFetch('/api/vision/'+path,{method:post?'POST':'GET',
       headers:{'X-Vision-Client':client,...(post?{'Content-Type':'application/json'}:{})},
@@ -48,9 +53,14 @@ export function VisionInteractionCenter({simulation,onVaultChanged,onOpenVaultNo
             const image=await call<Frame>('frame/'+encodeURIComponent(next.frame.id),false,controller.signal);
             if(!controller.signal.aborted&&n===epoch.current&&!running.current){frameId.current=image.id;setFrame(image);}
           }
+          if(!next.inspection){inspectionId.current='';setInspection(null);}
+          else if(next.inspection.id!==inspectionId.current){
+            const snapshot=await call<SceneInspectionSnapshot>('inspection/'+encodeURIComponent(next.inspection.id),false,controller.signal);
+            if(!controller.signal.aborted&&n===epoch.current&&!running.current){inspectionId.current=snapshot.id;setInspection(snapshot);}
+          }
         }
       }catch(e){
-        if(!controller.signal.aborted&&n===epoch.current){setStatus(null);setFrame(null);setReviewId(null);frameId.current='';setCode('');setError(e instanceof Error?e.message:'Connection unavailable');}
+        if(!controller.signal.aborted&&n===epoch.current){setStatus(null);setFrame(null);setReviewId(null);frameId.current='';setInspection(null);inspectionId.current='';setCode('');setError(e instanceof Error?e.message:'Connection unavailable');}
       }finally{if(!controller.signal.aborted)timer=setTimeout(update,1200);}
     };
     void update();
@@ -67,7 +77,9 @@ export function VisionInteractionCenter({simulation,onVaultChanged,onOpenVaultNo
         owned.current=true;
         const p=await call<{code:string}>('pairing',true);setCode(p.code);
       } else {
-        await call(path,true);setCode('');setFrame(null);setReviewId(null);frameId.current='';
+        await call(path,true);setCode('');
+        if(path==='capture'||path==='stop'){setFrame(null);setReviewId(null);frameId.current='';}
+        if(path==='inspect'||path==='stop'){setInspection(null);inspectionId.current='';}
         if(path==='stop')owned.current=false;
       }
       setStatus(await call<Status>('status'));
@@ -78,7 +90,7 @@ export function VisionInteractionCenter({simulation,onVaultChanged,onOpenVaultNo
   const image = frame && status?.frame?.id===frame.id ? 'data:'+frame.mime+';base64,'+frame.data : null;
   const reviewing=Boolean(image&&frame&&reviewId===frame.id);
   return <div className="h-full overflow-y-auto p-4 space-y-4 text-slate-200">
-    <div className="flex items-center gap-2 text-sm text-cyan-200"><ShieldCheck className="size-5"/> Local camera snapshots · Read-only · No automatic analysis or storage</div>
+    <div className="flex items-center gap-2 text-sm text-cyan-200"><ShieldCheck className="size-5"/> Local camera and scene snapshots · Read-only · No automatic analysis or storage</div>
     <div className="grid gap-4 xl:grid-cols-[minmax(240px,320px)_minmax(0,1fr)]">
       <section className={panel}>
         <h2 className="font-semibold text-white">Applications</h2>
@@ -92,7 +104,7 @@ export function VisionInteractionCenter({simulation,onVaultChanged,onOpenVaultNo
         <p className="text-xs text-slate-400">Install adapters/blender/second_brain_vision.py from this repository. One connection, up to 15 minutes. Object interaction is not enabled.</p>
       </section>
       <section className={panel}>
-        <div className="flex flex-wrap items-center justify-between gap-2"><h2 className="font-semibold text-white">Camera preview</h2><button className={button} disabled={busy||reviewing||status?.state!=='connected'||status.pending} onClick={()=>void action('capture')}><Camera className="size-4"/> Request frame</button></div>
+        <div className="flex flex-wrap items-center justify-between gap-2"><h2 className="font-semibold text-white">Camera preview</h2><button className={button} disabled={busy||reviewing||status?.state!=='connected'||status.pending||status.inspectionPending} onClick={()=>void action('capture')}><Camera className="size-4"/> Request frame</button></div>
         {reviewing&&frame?<ImageAnalysisPanel key={frame.id} liveCamera={{
           image:{name:'blender-camera-'+frame.id+(frame.mime==='image/png'?'.png':frame.mime==='image/jpeg'?'.jpg':'.webp'),mimeType:frame.mime,data:frame.data},
           commandId:frame.id,clientId:client,onBack:()=>setReviewId(null)
@@ -107,6 +119,16 @@ export function VisionInteractionCenter({simulation,onVaultChanged,onOpenVaultNo
         </>}
       </section>
     </div>
+    <section className={panel}>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div><h2 className="font-semibold text-white">Structured scene inspection</h2><p className="text-xs text-slate-400 mt-1">Read actual object properties from the paired Blender scene. No model calls, automatic storage or object modification.</p></div>
+        <button className={button} disabled={busy||reviewing||status?.state!=='connected'||!status.inspectionEnabled||status.pending||status.inspectionPending}
+          onClick={()=>{if(window.confirm('Request a bounded read-only inventory of the current Blender scene? Object, collection, material and bone names and numeric properties will be transferred locally. Nothing is saved or sent to an AI model.'))void action('inspect');}}>Request scene inspection</button>
+      </div>
+      {status?.state==='connected'&&!status.inspectionEnabled&&<p className="text-xs text-amber-200">This camera-only adapter still works. Install Blender bridge version 1.1.0 and pair again to inspect scene properties.</p>}
+      {status?.inspectionPending&&<p role="status" className="text-sm text-cyan-100">Click Inspect requested scene in Blender within 30 seconds.</p>}
+      {!status?.inspectionPending&&inspection&&status?.inspection?.id===inspection.id?<SceneInspectionPanel snapshot={inspection}/>:!status?.inspectionPending&&<p className="text-sm text-slate-400">No scene inspection received.</p>}
+    </section>
     {error&&<p role="alert" className="rounded border border-amber-400/40 p-3 text-sm text-amber-200">{error}</p>}
   </div>;
 }
